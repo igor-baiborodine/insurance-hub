@@ -122,7 +122,9 @@ tooling fixtures are removed after successful, failed, and interrupted sessions.
 The service has no generated mocks or Go workspace. Its schema migrations run only from the
 operator command `./cmd/migrate`, never from the serving image or during startup; the server does
 not migrate the schema.
-Use the [deployment runbook](deployment-runbook.md) for deployment validation and operator commands.
+Use the [deployment runbook](deployment-runbook.md) for deployment validation and operator
+commands. Use the [observability runbook](observability-runbook.md) for monitoring validation,
+guarded QA provisioning and read-back, bounded diagnosis and restoration.
 
 ### Go file selection
 
