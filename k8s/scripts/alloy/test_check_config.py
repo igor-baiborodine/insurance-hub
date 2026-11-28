@@ -59,6 +59,7 @@ def test_source_policy_registers_each_active_go_service_log_stream() -> None:
     assert 'service_json_logs "product"' in config
     assert 'service_json_logs "policy_search"' in config
     assert 'service_json_logs "policy"' in config
+    assert 'service_json_logs "payment"' in config
 
 
 def test_service_log_registrations_match_their_owning_deployments() -> None:
@@ -258,6 +259,10 @@ class TestMetricPolicy:
                 },
             ),
             (
+                "insurance_hub.alpha.statement.imports",
+                {"insurance_hub.alpha.statement.outcome": "review"},
+            ),
+            (
                 "insurance_hub.alpha.handshakes",
                 {"insurance_hub.alpha.handshake.outcome": "accepted"},
             ),
@@ -369,6 +374,7 @@ class TestSpanPolicy:
             "alpha",
             {
                 "insurance_hub.alpha.event.type": "terminated",
+                "insurance_hub.alpha.statement.outcome": "review",
                 "insurance_hub.alpha.dependency": "elasticsearch",
                 "insurance_hub.alpha.stage": "projection",
                 "insurance_hub.alpha.lookup.outcome": "complete",
@@ -380,6 +386,7 @@ class TestSpanPolicy:
         )
         assert {
             "insurance_hub.alpha.event.type": "terminated",
+            "insurance_hub.alpha.statement.outcome": "review",
             "insurance_hub.alpha.dependency": "elasticsearch",
             "insurance_hub.alpha.stage": "projection",
             "insurance_hub.alpha.lookup.outcome": "complete",

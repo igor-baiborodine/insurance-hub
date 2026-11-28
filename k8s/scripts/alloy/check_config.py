@@ -356,12 +356,15 @@ def validate_source_policy(config: str, values: str, makefile: str, operations: 
 
     trace_transform = _block(config, 'otelcol.processor.transform "service_trace_policies"')
     metric_filter = _block(config, 'otelcol.processor.filter "service_metric_policies"')
-    for field in (r"event\\.type", "dependency"):
+    for field in (r"event\\.type", r"statement\\.outcome", "dependency"):
         if field not in trace_transform:
             raise ValidationError(f"shared Go span policy must retain bounded {field}")
     for instrument in (
         "events",
         r"event\\.duration",
+        r"statement\\.imports",
+        r"statement\\.import\\.duration",
+        r"statement\\.worker\\.",
         "dependencies",
         r"dependency\\.(duration|ready)",
     ):
@@ -637,6 +640,7 @@ def sanitize_go_span(service_domain: str, attributes: Mapping[str, object]) -> d
         f"insurance_hub.{service_domain}.outcome",
         f"insurance_hub.{service_domain}.database.stage",
         f"insurance_hub.{service_domain}.event.type",
+        f"insurance_hub.{service_domain}.statement.outcome",
         f"insurance_hub.{service_domain}.dependency",
         f"insurance_hub.{service_domain}.stage",
         f"insurance_hub.{service_domain}.lookup.outcome",
@@ -692,6 +696,13 @@ def sanitize_datapoint(
             f"{application_prefix}.event.type",
             f"{application_prefix}.outcome",
         )
+    elif metric_name in {
+        f"{application_prefix}.statement.imports",
+        f"{application_prefix}.statement.import.duration",
+        f"{application_prefix}.statement.worker.enabled",
+        f"{application_prefix}.statement.worker.in_flight_age",
+    }:
+        dimensions = (f"{application_prefix}.statement.outcome",)
     elif metric_name in {
         f"{application_prefix}.dependencies",
         f"{application_prefix}.dependency.duration",

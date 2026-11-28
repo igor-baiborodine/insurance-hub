@@ -276,6 +276,16 @@ spec:
         assert "discovery.kubernetes.qa_service_pods.targets" not in config
         assert "local.file_match.fixture_service_logs.targets" in config
 
+    def test_disposable_config_supports_payment_registration(self) -> None:
+        source = (Path(__file__).parents[2] / "overlays/qa/infra/alloy/config.alloy").read_text(
+            encoding="utf-8"
+        )
+
+        config = backend_harness.build_alloy_config(source, "payment", "/fixture/service.log")
+
+        assert 'service_json_logs "payment"' in config
+        assert '"__meta_kubernetes_pod_container_name" = "payment-api"' in config
+
     def test_synthetic_fixture_follows_service_conventions(self) -> None:
         payload = backend_harness.synthetic_metric_payload(7, 2_000_000_000)
         resource = payload["resourceMetrics"][0]["resource"]["attributes"]
