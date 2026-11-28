@@ -363,6 +363,7 @@ def test_policy_probe_uses_fixed_identity_over_inherited_values() -> None:
 
 
 def test_payment_probe_uses_fixed_identity_and_disabled_dependency_configuration() -> None:
+    # given
     args = type(
         "Args",
         (),
@@ -373,12 +374,14 @@ def test_payment_probe_uses_fixed_identity_and_disabled_dependency_configuration
         },
     )()
 
+    # when
     with mock.patch.dict(
         os.environ,
         {"SERVICE_NAME": "foreign-service", "KAFKA_GROUP": "serving-group"},
     ):
         values = probe_payment.environment(args)
 
+    # then
     assert values["SERVICE_NAME"] == "payment-service"
     assert values["DEPLOYMENT_ENVIRONMENT"] == "qa"
     assert values["SERVICE_VERSION"] == "git-492000000000"
@@ -389,6 +392,7 @@ def test_payment_probe_uses_fixed_identity_and_disabled_dependency_configuration
 
 
 def test_payment_probe_timeout_reclaims_owned_process(tmp_path: Path) -> None:
+    # given
     ownership = tmp_path / "owned"
     args = type(
         "Args",
@@ -406,6 +410,7 @@ def test_payment_probe_timeout_reclaims_owned_process(tmp_path: Path) -> None:
     process = mock.Mock(pid=4492)
     process.wait.side_effect = subprocess.TimeoutExpired("probe", 60)
 
+    # when / then
     with (
         mock.patch.object(probe_payment, "run"),
         mock.patch.object(probe_payment.subprocess, "Popen", return_value=process),
