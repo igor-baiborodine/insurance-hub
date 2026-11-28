@@ -41,8 +41,8 @@ following this runbook.
 ## Signal and safety boundary
 
 Payment exports bounded request, dependency-readiness, registration and statement signals plus Go
-runtime and process instruments. The two deployed Go workers remain intentionally disabled during
-C08. `enabled=0` is a known state, not missing data. A completed statement outcome `idle` is also
+runtime and process instruments. The two deployed Go workers are configured to stay disabled.
+`enabled=0` is a known state, not missing data. A completed statement outcome `idle` is also
 healthy. Missing worker samples, an absent runtime series and an enabled worker with increasing
 in-flight age are different states.
 
@@ -277,8 +277,8 @@ For a live uncertain commit, obtain separate read-only authorization, describe o
 `payment-service` and the affected topic partition, and compare its committed-next offset with the
 protected database existence check owned by the Payment database operator. Retain only the
 partition, bounded offsets and boolean result. If the broker and database facts disagree or the
-database fact cannot be established without exposing an identifier, stop and escalate. C08 grants
-no live offset mutation.
+database fact cannot be established without exposing an identifier, stop and escalate. This
+runbook does not authorize live offset changes.
 
 ### Statement review and archive recovery
 
@@ -339,7 +339,7 @@ not authorize an active deployed schedule.
 
 `PaymentRegistrationStalled` requires registration worker enabled 1 and in-flight age above 120
 seconds for two minutes. `PaymentStatementStalled` requires statement worker enabled 1 and age
-above 300 seconds for two minutes. The deployed C08 candidate must report both enabled gauges as
+above 300 seconds for two minutes. The deployed workers must report both enabled gauges as
 0, and the stall alerts must remain inactive even if an old age sample exists. An `idle` statement
 tick is healthy. Missing worker series is telemetry loss, not disabled or idle. Do not activate a
 worker to test these rules; use the disposable rule and integration fixtures.
