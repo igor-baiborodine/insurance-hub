@@ -15,6 +15,7 @@ from unittest import mock
 import probe_chat
 import probe_dashboard
 import probe_document
+import probe_payment
 import probe_policy
 import probe_pricing
 import probe_product
@@ -359,6 +360,66 @@ def test_policy_probe_uses_fixed_identity_over_inherited_values() -> None:
     assert values["OTEL_ENABLED"] == "true"
     assert values["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4317"
     assert values["GOMEMLIMIT"] == "256MiB"
+
+
+def test_payment_probe_uses_fixed_identity_and_disabled_dependency_configuration() -> None:
+    # given
+    args = type(
+        "Args",
+        (),
+        {
+            "version": "git-492000000000",
+            "instance_id": "payment-probe",
+            "otlp_endpoint": "http://127.0.0.1:4317",
+        },
+    )()
+
+    # when
+    with mock.patch.dict(
+        os.environ,
+        {"SERVICE_NAME": "foreign-service", "KAFKA_GROUP": "serving-group"},
+    ):
+        values = probe_payment.environment(args)
+
+    # then
+    assert values["SERVICE_NAME"] == "payment-service"
+    assert values["DEPLOYMENT_ENVIRONMENT"] == "qa"
+    assert values["SERVICE_VERSION"] == "git-492000000000"
+    assert values["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4317"
+    assert values["EVENT_WORKERS_ENABLED"] == "false"
+    assert values["STATEMENT_IMPORTS_ENABLED"] == "false"
+    assert "KAFKA_GROUP" not in values
+
+
+def test_payment_probe_timeout_reclaims_owned_process(tmp_path: Path) -> None:
+    # given
+    ownership = tmp_path / "owned"
+    args = type(
+        "Args",
+        (),
+        {
+            "service_root": tmp_path,
+            "log_file": tmp_path / "service.log",
+            "ownership_file": ownership,
+            "trace_id": "a" * 32,
+            "version": "git-492000000000",
+            "instance_id": "payment-probe",
+            "otlp_endpoint": "http://127.0.0.1:4317",
+        },
+    )()
+    process = mock.Mock(pid=4492)
+    process.wait.side_effect = subprocess.TimeoutExpired("probe", 60)
+
+    # when / then
+    with (
+        mock.patch.object(probe_payment, "run"),
+        mock.patch.object(probe_payment.subprocess, "Popen", return_value=process),
+        mock.patch.object(probe_payment.alloy_runtime, "terminate_process_group") as terminate,
+        pytest.raises(probe_payment.ProbeError, match="timed out"),
+    ):
+        probe_payment.execute_in_root(args, tmp_path)
+    assert terminate.call_count == 2
+    assert not ownership.exists()
 
 
 def test_policy_probe_timeout_reclaims_owned_process(tmp_path: Path) -> None:

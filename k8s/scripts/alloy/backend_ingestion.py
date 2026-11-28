@@ -1282,6 +1282,96 @@ def validate_policy_metrics(prometheus_port: int) -> None:
     validate_runtime_metrics("policy", prometheus_port)
 
 
+def validate_payment_metrics(prometheus_port: int) -> None:
+    service_name = "payment-service"
+    prefix = "insurance_hub_payment_"
+    event_dimensions = [
+        {
+            f"{prefix}event_type": "registered",
+            f"{prefix}outcome": "success",
+        }
+    ]
+    events = metric_series(
+        prometheus_port,
+        f"{prefix}events_total",
+        service_name,
+        event_dimensions,
+    )
+    if float(events[0]["value"][1]) != 1:
+        raise HarnessError("Payment registration event counter is not exactly one")
+    validate_histogram_inventory(
+        prometheus_port,
+        f"{prefix}event_duration_seconds",
+        service_name,
+        event_dimensions,
+    )
+    event_enabled = metric_series(
+        prometheus_port,
+        f"{prefix}event_worker_enabled",
+        service_name,
+        [{f"{prefix}event_type": "registered"}],
+    )
+    event_age = metric_series(
+        prometheus_port,
+        f"{prefix}event_worker_in_flight_age_seconds",
+        service_name,
+        [{f"{prefix}event_type": "registered"}],
+    )
+    if float(event_enabled[0]["value"][1]) != 1 or float(event_age[0]["value"][1]) != 0:
+        raise HarnessError("Payment registration worker is not enabled and idle after completion")
+
+    statement_dimensions = [
+        {f"{prefix}statement_outcome": outcome} for outcome in ("review", "posted_awaiting_archive")
+    ]
+    imports = metric_series(
+        prometheus_port,
+        f"{prefix}statement_imports_total",
+        service_name,
+        statement_dimensions,
+    )
+    if any(float(result["value"][1]) != 1 for result in imports):
+        raise HarnessError("Payment statement outcome counters are not exactly one each")
+    validate_histogram_inventory(
+        prometheus_port,
+        f"{prefix}statement_import_duration_seconds",
+        service_name,
+        statement_dimensions,
+    )
+    statement_enabled = metric_series(
+        prometheus_port,
+        f"{prefix}statement_worker_enabled",
+        service_name,
+        [{}],
+    )
+    statement_age = metric_series(
+        prometheus_port,
+        f"{prefix}statement_worker_in_flight_age_seconds",
+        service_name,
+        [{}],
+    )
+    if float(statement_enabled[0]["value"][1]) != 1 or float(statement_age[0]["value"][1]) != 0:
+        raise HarnessError("Payment statement worker is not enabled and idle after completion")
+
+    readiness = metric_series(
+        prometheus_port,
+        f"{prefix}dependency_ready",
+        service_name,
+        [
+            {f"{prefix}dependency": dependency}
+            for dependency in (
+                "gateway",
+                "database",
+                "object_store",
+                "registration",
+                "statement",
+            )
+        ],
+    )
+    if any(float(result["value"][1]) != 1 for result in readiness):
+        raise HarnessError("Payment dependency readiness gauges are not one")
+    validate_runtime_metrics("payment", prometheus_port)
+
+
 def validate_dashboard_metrics(prometheus_port: int) -> None:
     service_name = "dashboard-service"
     prefix = "insurance_hub_dashboard_"
@@ -1466,6 +1556,81 @@ def validate_policy_trace(tempo_port: int) -> None:
         ),
         "Policy offer span with its http.route in Tempo",
     )
+
+
+def validate_payment_trace(tempo_port: int) -> None:
+    """Prove the private read and worker outcomes survive trace filtering."""
+    trace = wait_json(
+        f"http://127.0.0.1:{tempo_port}/api/traces/{SERVICE_TRACE_ID}",
+        lambda value: len(trace_spans(value)) >= 6,
+        "connected Payment HTTP, gRPC, and worker spans in Tempo",
+    )
+    spans = trace_spans(trace)
+    http_spans = [span for span in spans if span.get("name") == "GET /payment/accounts"]
+    if len(http_spans) != 1:
+        raise HarnessError(f"Payment HTTP span count is {len(http_spans)}, expected one")
+    http_span = http_spans[0]
+    if (
+        span_attribute(http_span, "http.route") != "/payment/accounts"
+        or span_attribute(http_span, "insurance_hub.payment.operation") != "list_accounts"
+        or span_attribute(http_span, "insurance_hub.payment.transport") != "http"
+        or span_attribute(http_span, "insurance_hub.payment.outcome") != "success"
+    ):
+        raise HarnessError("Payment HTTP completion attributes did not survive trace filtering")
+
+    rpc_spans = [
+        span for span in spans if span.get("name") == "payment.v1.PaymentService/ListAccounts"
+    ]
+    if len(rpc_spans) != 2:
+        raise HarnessError(f"Payment gRPC span count is {len(rpc_spans)}, expected two")
+    client_spans = [
+        span for span in rpc_spans if span.get("parentSpanId") == http_span.get("spanId")
+    ]
+    if len(client_spans) != 1:
+        raise HarnessError("Payment gRPC client span is not connected to the HTTP span")
+    server_spans = [
+        span for span in rpc_spans if span.get("parentSpanId") == client_spans[0].get("spanId")
+    ]
+    if len(server_spans) != 1:
+        raise HarnessError("Payment gRPC server span is not connected to the client span")
+    if (
+        span_attribute(server_spans[0], "insurance_hub.payment.operation") != "list_accounts"
+        or span_attribute(server_spans[0], "insurance_hub.payment.transport") != "grpc"
+        or span_attribute(server_spans[0], "insurance_hub.payment.outcome") != "success"
+    ):
+        raise HarnessError("Payment gRPC completion attributes did not survive trace filtering")
+
+    event_spans = [span for span in spans if span.get("name") == "Kafka policy registration"]
+    statement_spans = [span for span in spans if span.get("name") == "bank statement import"]
+    if (
+        len(event_spans) != 1
+        or span_attribute(event_spans[0], "insurance_hub.payment.outcome") != "success"
+    ):
+        raise HarnessError("Payment registration outcome did not survive trace filtering")
+    statement_outcomes = {
+        span_attribute(span, "insurance_hub.payment.statement.outcome") for span in statement_spans
+    }
+    if statement_outcomes != {"review", "posted_awaiting_archive"}:
+        raise HarnessError(
+            f"Payment statement span outcomes are {statement_outcomes}, expected bounded outcomes"
+        )
+
+    found_payment_resource = False
+    for batch in trace.get("batches", []):
+        resource = {
+            entry["key"]: next(iter(entry.get("value", {}).values()), None)
+            for entry in batch.get("resource", {}).get("attributes", [])
+        }
+        if resource.get("service.name") != "payment-service":
+            continue
+        found_payment_resource = True
+        if (
+            resource.get("service.instance.id") != SERVICE_INSTANCE_ID
+            or resource.get("k8s.pod.uid") != SERVICE_INSTANCE_ID
+        ):
+            raise HarnessError("Payment trace resource does not match the associated Pod identity")
+    if not found_payment_resource:
+        raise HarnessError("Payment trace resource identity is missing")
 
 
 def validate_pricing_diagnosis(
@@ -1788,21 +1953,22 @@ def validate_service_backends(
         "policy": "create_offer",
         "policy-search": "search",
         "pricing": "calculate_price",
+        "payment": "list_accounts",
     }.get(service_domain, "list")
     if service_domain == "chat":
         request_dimensions = []
-    elif service_domain == "dashboard":
+    elif service_domain in {"dashboard", "payment"}:
         request_dimensions = [
             {
-                "insurance_hub_dashboard_operation": operation,
-                "insurance_hub_dashboard_transport": "http",
-                "insurance_hub_dashboard_outcome": "success",
+                f"insurance_hub_{metric_domain}_operation": operation,
+                f"insurance_hub_{metric_domain}_transport": "http",
+                f"insurance_hub_{metric_domain}_outcome": "success",
                 "http_response_status_code": "200",
             },
             {
-                "insurance_hub_dashboard_operation": operation,
-                "insurance_hub_dashboard_transport": "grpc",
-                "insurance_hub_dashboard_outcome": "success",
+                f"insurance_hub_{metric_domain}_operation": operation,
+                f"insurance_hub_{metric_domain}_transport": "grpc",
+                f"insurance_hub_{metric_domain}_outcome": "success",
                 "rpc_response_status_code": "OK",
             },
         ]
@@ -1860,7 +2026,7 @@ def validate_service_backends(
                 f"{len(REQUEST_HISTOGRAM_BOUNDS)} buckets, configured proof expects "
                 f"{request_histogram_buckets}"
             )
-        if service_domain in {"dashboard", "pricing"}:
+        if service_domain in {"dashboard", "payment", "pricing"}:
             validate_histogram_inventory(
                 prometheus_port,
                 f"insurance_hub_{metric_domain}_request_duration_seconds",
@@ -1885,6 +2051,8 @@ def validate_service_backends(
         validate_document_metrics(prometheus_port)
     elif service_domain == "policy":
         validate_policy_metrics(prometheus_port)
+    elif service_domain == "payment":
+        validate_payment_metrics(prometheus_port)
     elif service_domain == "policy-search":
         validate_policy_search_metrics(prometheus_port)
     elif service_domain == "pricing":
@@ -1901,6 +2069,8 @@ def validate_service_backends(
     )
     if service_domain == "policy":
         validate_policy_trace(tempo_port)
+    elif service_domain == "payment":
+        validate_payment_trace(tempo_port)
     wait_json(
         f"http://127.0.0.1:{zipkin_port}/api/v2/trace/{SERVICE_TRACE_ID}",
         lambda value: isinstance(value, list) and len(value) >= 1,
@@ -1921,7 +2091,7 @@ def validate_service_backends(
         3
         if service_domain == "chat"
         else 2
-        if service_domain in {"dashboard", "document", "pricing"}
+        if service_domain in {"dashboard", "document", "payment", "pricing"}
         else 1
     )
     logs = wait_json(
@@ -1943,6 +2113,11 @@ def validate_service_backends(
     }
     if not structured.issubset(returned_fields):
         raise HarnessError(f"{service_domain} Loki structured metadata is incomplete")
+    if service_domain == "payment" and (
+        returned_fields.get("service_instance_id") != SERVICE_INSTANCE_ID
+        or returned_fields.get("k8s_pod_uid") != SERVICE_INSTANCE_ID
+    ):
+        raise HarnessError("Payment Loki metadata does not match the associated Pod identity")
     series_url = f"http://127.0.0.1:{loki_port}/loki/api/v1/series?" + urllib.parse.urlencode(
         {
             "match[]": f'{{service_name="{service_name}"}}',

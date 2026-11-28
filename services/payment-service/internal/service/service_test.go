@@ -184,7 +184,15 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *testing.T) {
 	// given
 	settings := testConfig(t)
+	settings.Kafka.Consume = true
+	settings.Kafka.Group = "payment-service"
+	settings.StatementImports.Enabled = true
 	pool := &fakePool{}
+	reader := sdkmetric.NewManualReader()
+	provider := &recordingProvider{
+		tracerProvider: sdktrace.NewTracerProvider(),
+		meterProvider:  sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+	}
 	var databaseAvailable, objectStoreAvailable atomic.Bool
 	databaseAvailable.Store(true)
 	objectStoreAvailable.Store(true)
@@ -192,8 +200,13 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 		ready:   &objectStoreAvailable,
 		failure: errors.New("object storage unavailable"),
 	}
-	worker := &fakeEventWorker{}
+	connection := newStatefulGatewayConnection(connectivity.Ready)
+	registrationWorker := &fakeEventWorker{}
+	statementWorker := &fakeEventWorker{}
 	deps := testDependencies()
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return provider, nil
+	}
 	deps.openPool = func(context.Context, config.Database) (databasePool, error) {
 		return pool, nil
 	}
@@ -207,10 +220,24 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	deps.newObjectStore = func(config.ObjectStore) (statementObjectStore, error) {
 		return objectStore, nil
 	}
-	var workerSettings paymentkafka.Settings
-	deps.newWorker = func(settings paymentkafka.Settings) (kafkaDependency, error) {
+	deps.newConnection = func(string, telemetryProvider, config.Config) (gatewayConnection, error) {
+		return connection, nil
+	}
+	var workerSettings paymentkafka.RegistrationSettings
+	deps.newRegistrationWorker = func(
+		settings paymentkafka.RegistrationSettings,
+		_ *paymentkafka.RegistrationHandler,
+	) (eventWorker, error) {
 		workerSettings = settings
-		return worker, nil
+		return registrationWorker, nil
+	}
+	deps.newStatementWorker = func(
+		importer.Settings,
+		importer.SourceCatalog,
+		importer.PostedSourceReader,
+		importer.StatementImporter,
+	) (eventWorker, error) {
+		return statementWorker, nil
 	}
 	addresses := make(chan string, 3)
 	deps.listen = func(network, address string) (net.Listener, error) {
@@ -227,22 +254,48 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	health := "http://" + receiveString(t, addresses)
 	client := &http.Client{Timeout: time.Second}
 	waitForHTTPStatus(t, client, health+"/readyz", http.StatusOK)
-	if !worker.preflighted.Load() || workerSettings.ClientID != "payment-service" ||
+	if !registrationWorker.preflighted.Load() || !statementWorker.preflighted.Load() ||
+		workerSettings.ClientID != "payment-service" ||
 		workerSettings.Topic != "policy-registered" ||
 		strings.Join(workerSettings.Brokers, ",") != "kafka.example:9093" ||
 		string(workerSettings.CACert) != "synthetic CA" {
 		t.Fatalf("Kafka worker composed with unexpected settings or no preflight")
 	}
 
-	for _, dependency := range []*atomic.Bool{&databaseAvailable, &objectStoreAvailable} {
+	for _, test := range []struct {
+		name         string
+		setAvailable func(bool)
+	}{
+		{name: "gateway", setAvailable: func(available bool) {
+			state := connectivity.TransientFailure
+			if available {
+				state = connectivity.Ready
+			}
+			connection.setState(state)
+		}},
+		{name: "database", setAvailable: databaseAvailable.Store},
+		{name: "object_store", setAvailable: objectStoreAvailable.Store},
+		{name: "registration", setAvailable: func(available bool) {
+			registrationWorker.unavailable.Store(!available)
+		}},
+		{name: "statement", setAvailable: func(available bool) {
+			statementWorker.unavailable.Store(!available)
+		}},
+	} {
 		// when
-		dependency.Store(false)
+		test.setAvailable(false)
 
 		// then
 		waitForHTTPStatus(t, client, health+"/readyz", http.StatusServiceUnavailable)
 		waitForHTTPStatus(t, client, health+"/livez", http.StatusOK)
-		dependency.Store(true)
+		if got := paymentDependencyReadiness(t, reader); got[test.name] != 0 {
+			t.Errorf("%s readiness during loss = %v", test.name, got)
+		}
+		test.setAvailable(true)
 		waitForHTTPStatus(t, client, health+"/readyz", http.StatusOK)
+		if got := paymentDependencyReadiness(t, reader); got[test.name] != 1 {
+			t.Errorf("%s readiness after recovery = %v", test.name, got)
+		}
 	}
 	cancel()
 	if err := receiveError(t, runResult, "service did not stop"); err != nil {
@@ -251,6 +304,33 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	if !pool.closed.Load() || !objectStore.closed.Load() {
 		t.Fatal("database pool or object storage was not closed during shutdown")
 	}
+}
+
+func paymentDependencyReadiness(
+	t *testing.T,
+	reader *sdkmetric.ManualReader,
+) map[string]int64 {
+	t.Helper()
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	readiness := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			gauge, ok := recorded.Data.(metricdata.Gauge[int64])
+			if recorded.Name != "insurance_hub.payment.dependency.ready" || !ok {
+				continue
+			}
+			for _, point := range gauge.DataPoints {
+				dependency, _ := point.Attributes.Value(
+					"insurance_hub.payment.dependency",
+				)
+				readiness[dependency.AsString()] = point.Value
+			}
+		}
+	}
+	return readiness
 }
 
 func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.T) {
@@ -1281,6 +1361,7 @@ type fakeEventWorker struct {
 	preflighted   atomic.Bool
 	running       atomic.Bool
 	shutdown      atomic.Bool
+	unavailable   atomic.Bool
 	failure       error
 	shutdownCheck func() error
 }
@@ -1291,6 +1372,9 @@ func (worker *fakeEventWorker) Preflight(context.Context) error {
 }
 
 func (worker *fakeEventWorker) Check(context.Context) error {
+	if worker.unavailable.Load() {
+		return errors.New("worker unavailable")
+	}
 	if worker.failure != nil {
 		return worker.failure
 	}
