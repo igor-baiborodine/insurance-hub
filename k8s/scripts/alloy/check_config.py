@@ -340,8 +340,8 @@ def validate_source_policy(config: str, values: str, makefile: str, operations: 
         for line in metric_transform.splitlines()
         if "keep_matching_keys(attributes" in line and "metric.name" in line
     ]
-    if len(metric_dimension_allowlists) != 15:
-        raise ValidationError("shared Go metric policy must contain fifteen dimension allowlists")
+    if len(metric_dimension_allowlists) != 16:
+        raise ValidationError("shared Go metric policy must contain sixteen dimension allowlists")
     if any(
         'resource.attributes["insurance_hub.service.implementation"] == "go"' not in line
         for line in metric_dimension_allowlists
@@ -349,9 +349,24 @@ def validate_source_policy(config: str, values: str, makefile: str, operations: 
         raise ValidationError("metric datapoint allowlists must remain Go-service scoped")
     if re.search(r"insurance_hub\\\\\.[a-z0-9_]+", metric_transform):
         raise ValidationError("shared Go metric policy must not encode one service namespace")
-    if metric_transform.count('resource.attributes["insurance_hub.expected.service.domain"]') < 15:
+    if metric_transform.count('resource.attributes["insurance_hub.expected.service.domain"]') < 16:
         raise ValidationError(
             "metric policy must bind instruments and dimensions to service domain"
+        )
+    event_allowlists = [line for line in metric_dimension_allowlists if r"event\\.duration" in line]
+    statement_allowlists = [
+        line for line in metric_dimension_allowlists if r"statement\\.outcome" in line
+    ]
+    if (
+        len(event_allowlists) != 1
+        or r"statement\\.outcome" in event_allowlists[0]
+        or len(statement_allowlists) != 1
+        or r"statement\\.outcome" not in statement_allowlists[0]
+        or r"event\\.type" in statement_allowlists[0]
+        or "|outcome" in statement_allowlists[0]
+    ):
+        raise ValidationError(
+            "event and statement metric families must keep separate bounded dimensions"
         )
 
     trace_transform = _block(config, 'otelcol.processor.transform "service_trace_policies"')
