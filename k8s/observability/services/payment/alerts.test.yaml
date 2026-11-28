@@ -235,6 +235,9 @@ tests:
               summary: Payment statement worker reported a dependency failure
               description: A statement run reported dependency failure in the last five minutes. Check PostgreSQL and object-store readiness to distinguish causes.
               runbook_action: services/payment-service/observability-runbook.md#statement-dependency-failures
+      - eval_time: 9m
+        alertname: PaymentStatementDependencyFailure
+        exp_alerts: []
     promql_expr_test:
       - expr: 'count(ALERTS{alertname=~"PaymentStatementReview|PaymentStatementPendingArchive|PaymentStatementDependencyFailure",alertstate="firing"}) or vector(0)'
         eval_time: 2m
@@ -246,6 +249,11 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 1
+      - expr: 'count(ALERTS{alertname=~"PaymentStatementReview|PaymentStatementPendingArchive",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 2
       - expr: 'count(ALERTS{alertname=~"PaymentStatement.*",alertstate="firing"}) or vector(0)'
         eval_time: 20m
         exp_samples:

@@ -43,10 +43,10 @@
     "statements": {
       "intervention_outcomes": [
         "review",
-        "posted_awaiting_archive",
-        "dependency_failure"
+        "posted_awaiting_archive"
       ],
       "outcome_window": "15m",
+      "dependency_failure_window": "5m",
       "stalled_seconds": 300,
       "healthy_controls": [
         "idle",
