@@ -311,6 +311,10 @@ func run(
 	if err != nil {
 		return fail(err)
 	}
+	dependencyObserver, err := telemetry.NewDependencyObserver(provider.MeterProvider())
+	if err != nil {
+		return fail(err)
+	}
 	accountReads, err := deps.newAccountReads(runtime.pool)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize account reads: %w", err))
@@ -390,18 +394,40 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
 	}
-	// Readiness includes PostgreSQL, MinIO and each enabled background worker.
+	// Readiness includes PostgreSQL, MinIO and each enabled background worker. Each evaluated
+	// dependency records its result so a withdrawal names the failing boundary.
 	state, err := health.NewState(settings.ProbeTimeout, func(probeCtx context.Context) error {
+		var gatewayErr error
 		if runtime.connection.GetState() != connectivity.Ready {
-			return errors.New("gateway connection is not ready")
+			gatewayErr = errors.New("gateway connection is not ready")
 		}
-		if err := checkDatabase(probeCtx); err != nil {
-			return err
+		dependencyObserver.Record(probeCtx, "gateway", gatewayErr)
+		if gatewayErr != nil {
+			return gatewayErr
 		}
-		if err := runtime.objectStore.Check(probeCtx); err != nil {
-			return err
+		databaseErr := checkDatabase(probeCtx)
+		dependencyObserver.Record(probeCtx, "database", databaseErr)
+		if databaseErr != nil {
+			return databaseErr
 		}
-		return runtime.checkWorker(probeCtx)
+		objectStoreErr := runtime.objectStore.Check(probeCtx)
+		dependencyObserver.Record(probeCtx, "object_store", objectStoreErr)
+		if objectStoreErr != nil {
+			return objectStoreErr
+		}
+		if runtime.worker != nil {
+			registrationErr := runtime.worker.Check(probeCtx)
+			dependencyObserver.Record(probeCtx, "registration", registrationErr)
+			if registrationErr != nil {
+				return registrationErr
+			}
+		}
+		if runtime.statementWorker != nil {
+			statementErr := runtime.statementWorker.Check(probeCtx)
+			dependencyObserver.Record(probeCtx, "statement", statementErr)
+			return statementErr
+		}
+		return nil
 	})
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))

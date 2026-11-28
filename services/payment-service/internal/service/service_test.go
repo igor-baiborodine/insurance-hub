@@ -185,6 +185,11 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	// given
 	settings := testConfig(t)
 	pool := &fakePool{}
+	reader := sdkmetric.NewManualReader()
+	provider := &recordingProvider{
+		tracerProvider: sdktrace.NewTracerProvider(),
+		meterProvider:  sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+	}
 	var databaseAvailable, objectStoreAvailable atomic.Bool
 	databaseAvailable.Store(true)
 	objectStoreAvailable.Store(true)
@@ -194,6 +199,9 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	}
 	worker := &fakeEventWorker{}
 	deps := testDependencies()
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return provider, nil
+	}
 	deps.openPool = func(context.Context, config.Database) (databasePool, error) {
 		return pool, nil
 	}
@@ -234,15 +242,27 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 		t.Fatalf("Kafka worker composed with unexpected settings or no preflight")
 	}
 
-	for _, dependency := range []*atomic.Bool{&databaseAvailable, &objectStoreAvailable} {
+	for _, test := range []struct {
+		name       string
+		dependency *atomic.Bool
+	}{
+		{name: "database", dependency: &databaseAvailable},
+		{name: "object_store", dependency: &objectStoreAvailable},
+	} {
 		// when
-		dependency.Store(false)
+		test.dependency.Store(false)
 
 		// then
 		waitForHTTPStatus(t, client, health+"/readyz", http.StatusServiceUnavailable)
 		waitForHTTPStatus(t, client, health+"/livez", http.StatusOK)
-		dependency.Store(true)
+		if got := paymentDependencyReadiness(t, reader); got[test.name] != 0 {
+			t.Errorf("%s readiness during loss = %v", test.name, got)
+		}
+		test.dependency.Store(true)
 		waitForHTTPStatus(t, client, health+"/readyz", http.StatusOK)
+		if got := paymentDependencyReadiness(t, reader); got[test.name] != 1 {
+			t.Errorf("%s readiness after recovery = %v", test.name, got)
+		}
 	}
 	cancel()
 	if err := receiveError(t, runResult, "service did not stop"); err != nil {
@@ -251,6 +271,33 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	if !pool.closed.Load() || !objectStore.closed.Load() {
 		t.Fatal("database pool or object storage was not closed during shutdown")
 	}
+}
+
+func paymentDependencyReadiness(
+	t *testing.T,
+	reader *sdkmetric.ManualReader,
+) map[string]int64 {
+	t.Helper()
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	readiness := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			gauge, ok := recorded.Data.(metricdata.Gauge[int64])
+			if recorded.Name != "insurance_hub.payment.dependency.ready" || !ok {
+				continue
+			}
+			for _, point := range gauge.DataPoints {
+				dependency, _ := point.Attributes.Value(
+					"insurance_hub.payment.dependency",
+				)
+				readiness[dependency.AsString()] = point.Value
+			}
+		}
+	}
+	return readiness
 }
 
 func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.T) {
