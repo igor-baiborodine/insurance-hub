@@ -178,11 +178,11 @@ groups:
         labels:
           service: payment-service
           severity: warning
-      - alert: PaymentStatementObjectStoreFailure
+      - alert: PaymentStatementDependencyFailure
         annotations:
-          summary: Payment statement import lost an object-store dependency
-          description: A statement run ended in dependency failure during the last five minutes.
-          runbook_action: services/payment-service/observability-runbook.md#object-store-failures
+          summary: Payment statement worker reported a dependency failure
+          description: A statement run reported dependency failure in the last five minutes. Check PostgreSQL and object-store readiness to distinguish causes.
+          runbook_action: services/payment-service/observability-runbook.md#statement-dependency-failures
         expr: |-
           sum(increase(insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="dependency_failure"}[5m])) > 0
         labels:

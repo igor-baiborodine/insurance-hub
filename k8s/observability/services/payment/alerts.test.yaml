@@ -224,8 +224,19 @@ tests:
         values: '1x8 0x36'
       - series: 'insurance_hub_payment_statement_worker_in_flight_age_seconds{service_name="payment-service"}'
         values: '600x8 0x36'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PaymentStatementDependencyFailure
+        exp_alerts:
+          - exp_labels:
+              service: payment-service
+              severity: warning
+            exp_annotations:
+              summary: Payment statement worker reported a dependency failure
+              description: A statement run reported dependency failure in the last five minutes. Check PostgreSQL and object-store readiness to distinguish causes.
+              runbook_action: services/payment-service/observability-runbook.md#statement-dependency-failures
     promql_expr_test:
-      - expr: 'count(ALERTS{alertname=~"PaymentStatementReview|PaymentStatementPendingArchive|PaymentStatementObjectStoreFailure",alertstate="firing"}) or vector(0)'
+      - expr: 'count(ALERTS{alertname=~"PaymentStatementReview|PaymentStatementPendingArchive|PaymentStatementDependencyFailure",alertstate="firing"}) or vector(0)'
         eval_time: 2m
         exp_samples:
           - labels: '{}'

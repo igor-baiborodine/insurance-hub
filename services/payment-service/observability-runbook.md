@@ -14,6 +14,7 @@
     - [Database readiness](#database-readiness)
     - [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit)
     - [Statement review and archive recovery](#statement-review-and-archive-recovery)
+    - [Statement dependency failures](#statement-dependency-failures)
     - [Object-store failures](#object-store-failures)
     - [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls)
   - [Disposable incident walkthroughs](#disposable-incident-walkthroughs)
@@ -302,10 +303,31 @@ for review rather than deleting a different version. Rerun the owning integratio
 current evidence. Recovery is receipt state `archived`, the accepted version absent from the input
 prefix, the processed copy present, and unchanged credit count.
 
+### Statement dependency failures
+
+`PaymentStatementDependencyFailure` reports a failed statement tick, not the failing dependency.
+Compare `PaymentDatabaseNotReady` and `PaymentObjectStoreNotReady` with the readiness gauges for
+the affected Pods:
+
+```promql
+insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency=~"database|object_store"}
+```
+
+A reached database check at 0 leads to [Database readiness](#database-readiness). A reached
+object-store check at 0 leads to [Object-store failures](#object-store-failures). A database
+failure can leave the object-store gauge stale. Even if both gauges are 1, a transient connection,
+database transaction or object operation can have failed during the tick. If neither check
+explains the alert, correlate the tick's bounded outcome with the database and object-store
+checks before assigning a cause. Stop and escalate if the cause remains unclear.
+
+Each tick reports only its highest-priority outcome. A `dependency_failure` can mask a review
+or a durable posting awaiting archive from that same tick. After recovery, confirm both
+dependencies are ready and use the [grouped receipt-count query](#statement-review-and-archive-recovery)
+to check for remaining review or archive work. A cleared alert alone does not prove recovery.
+
 ### Object-store failures
 
-`PaymentObjectStoreNotReady` classifies startup/readiness loss;
-`PaymentStatementObjectStoreFailure` identifies a statement tick ending `dependency_failure`.
+`PaymentObjectStoreNotReady` classifies startup/readiness loss.
 Check the Payment MinIO tenant, workload Secret key inventory, CA/hostname trust, scoped
 NetworkPolicy and `payments-import` versioning. Use the workload identity for bounded location,
 list, put/get and exact-version delete checks as defined by the deployment runbook. Confirm denial
@@ -346,7 +368,8 @@ statement controls must produce no worker alert.
 | `PaymentResourcePressure`, `PaymentUnavailable`, `PaymentUnexpectedRestart` | [Resource pressure and unavailability](#resource-pressure-and-unavailability), then [Release identity mismatch](#release-identity-mismatch). |
 | `PaymentTelemetryMissing`, `PaymentTelemetryDeliveryFailure`, `PaymentTelemetryBacklog` | [Missing or failing telemetry](#missing-or-failing-telemetry). |
 | `PaymentDatabaseNotReady` | [Database readiness](#database-readiness). |
-| `PaymentObjectStoreNotReady`, `PaymentStatementObjectStoreFailure` | [Object-store failures](#object-store-failures). |
+| `PaymentObjectStoreNotReady` | [Object-store failures](#object-store-failures). |
+| `PaymentStatementDependencyFailure` | [Statement dependency failures](#statement-dependency-failures). |
 | `PaymentRegistrationHeld`, `PaymentRegistrationCommitFailure` | [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit). |
 | `PaymentRegistrationStalled`, `PaymentStatementStalled` | [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls). |
 | `PaymentStatementReview`, `PaymentStatementPendingArchive` | [Statement review and archive recovery](#statement-review-and-archive-recovery). |
