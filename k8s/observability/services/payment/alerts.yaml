@@ -1,0 +1,202 @@
+groups:
+  - name: insurance-hub-payment-service
+    interval: 30s
+    rules:
+      - alert: PaymentServiceErrorRate
+        annotations:
+          summary: Payment HTTP error rate is elevated
+          description: More than 5% of at least 20 private HTTP requests failed unexpectedly for two minutes.
+          runbook_action: services/payment-service/observability-runbook.md#service-errors-and-latency
+        expr: |-
+          (
+            sum(rate(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome=~"internal_error|deadline_exceeded"}[5m]))
+            /
+            clamp_min(sum(rate(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http"}[5m])), 0.000001)
+          ) > 0.05
+          and sum(increase(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http"}[5m])) >= 20
+        for: 2m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentHighLatency
+        annotations:
+          summary: Payment HTTP latency is elevated
+          description: Private HTTP p95 exceeded 500ms with at least 20 requests for five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#service-errors-and-latency
+        expr: |-
+          histogram_quantile(0.95,
+            sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http"}[5m]))) > 0.5
+          and sum(increase(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http"}[5m])) >= 20
+        for: 5m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentResourcePressure
+        annotations:
+          summary: Payment Pod is under resource pressure
+          description: Go Payment memory exceeded 80% of its limit or CPU exceeded 80% of its limit for five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#resource-pressure-and-unavailability
+        expr: |-
+          sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-payment-api-.*",pod!~"qa-payment-api-legacy-.*",container="payment-api"}) > 107374182.4
+          or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-payment-api-.*",pod!~"qa-payment-api-legacy-.*",container="payment-api"}[5m])) > 0.16
+        for: 5m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentUnavailable
+        annotations:
+          summary: Payment Go candidate is unavailable
+          description: Available Go Payment replicas remain below the desired replica count.
+          runbook_action: services/payment-service/observability-runbook.md#resource-pressure-and-unavailability
+        expr: |-
+          sum(kube_deployment_spec_replicas{namespace="qa-svc",deployment="qa-payment-api"})
+          > sum(kube_deployment_status_replicas_available{namespace="qa-svc",deployment="qa-payment-api"})
+        for: 2m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentTelemetryMissing
+        annotations:
+          summary: Payment runtime telemetry is missing
+          description: The candidate is available but no Payment Go runtime sample arrived for two minutes.
+          runbook_action: services/payment-service/observability-runbook.md#missing-or-failing-telemetry
+        expr: |-
+          sum(kube_deployment_status_replicas_available{namespace="qa-svc",deployment="qa-payment-api"}) > 0
+          and on() absent_over_time(go_goroutine_count{service_name="payment-service",deployment_environment_name="qa",service_implementation="go"}[2m])
+        for: 1m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentTelemetryDeliveryFailure
+        annotations:
+          summary: The shared Payment telemetry path is dropping signals
+          description: A shared Alloy delivery or backend drop counter increased during five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#missing-or-failing-telemetry
+        expr: |-
+          sum(increase(loki_write_dropped_entries_total{job=~".*alloy.*"}[5m])) > 0
+          or sum(increase(prometheus_remote_storage_samples_failed_total{job=~".*alloy.*"}[5m])) > 0
+          or sum(increase(prometheus_remote_storage_samples_dropped_total{job=~".*alloy.*"}[5m])) > 0
+          or sum(increase(otelcol_exporter_send_failed_spans_total{job=~".*alloy.*"}[5m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentTelemetryBacklog
+        annotations:
+          summary: The shared Payment telemetry path has a sustained backlog
+          description: Remote-write lag exceeded 60 seconds with pending samples, or an OTLP exporter queue exceeded 80%.
+          runbook_action: services/payment-service/observability-runbook.md#missing-or-failing-telemetry
+        expr: |-
+          (sum(prometheus_remote_storage_samples_pending{job=~".*alloy.*"}) > 0
+            and time() - (max(prometheus_remote_storage_queue_highest_sent_timestamp_seconds{job=~".*alloy.*"}) or vector(0)) > 60)
+          or sum(otelcol_exporter_queue_size{job=~".*alloy.*"})
+            / clamp_min(sum(otelcol_exporter_queue_capacity{job=~".*alloy.*"}), 1) > 0.8
+        for: 2m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentUnexpectedRestart
+        annotations:
+          summary: Payment restarted unexpectedly
+          description: A Go Payment container restarted during the last 15 minutes.
+          runbook_action: services/payment-service/observability-runbook.md#resource-pressure-and-unavailability
+        expr: |-
+          sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-payment-api-.*",pod!~"qa-payment-api-legacy-.*",container="payment-api"}[15m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentDatabaseNotReady
+        annotations:
+          summary: Payment cannot reach PostgreSQL
+          description: The reached database readiness check remained unhealthy for two minutes.
+          runbook_action: services/payment-service/observability-runbook.md#database-readiness
+        expr: |-
+          min(insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="database"}) < 1
+        for: 2m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentObjectStoreNotReady
+        annotations:
+          summary: Payment cannot reach its statement object store
+          description: The reached object-store readiness check remained unhealthy for two minutes.
+          runbook_action: services/payment-service/observability-runbook.md#object-store-failures
+        expr: |-
+          min(insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="object_store"}) < 1
+        for: 2m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentRegistrationHeld
+        annotations:
+          summary: Payment registration requires operator diagnosis
+          description: A registration was held or its offset commit became uncertain during five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit
+        expr: |-
+          sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome=~"held|commit_uncertain"}[5m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentRegistrationCommitFailure
+        annotations:
+          summary: Payment registration offset commit failed
+          description: A registration offset commit failure was observed during five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit
+        expr: |-
+          sum(increase(insurance_hub_payment_event_commit_failures_total{service_name="payment-service"}[5m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentRegistrationStalled
+        annotations:
+          summary: Payment registration worker is active too long
+          description: The enabled registration worker remained in flight for more than two minutes.
+          runbook_action: services/payment-service/observability-runbook.md#worker-stalls-and-disabled-controls
+        expr: |-
+          max(insurance_hub_payment_event_worker_enabled{service_name="payment-service"}) == 1
+          and max(insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service"}) > 120
+        for: 2m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentStatementReview
+        annotations:
+          summary: Payment statement file requires whole-file review
+          description: A statement run ended in review during the last 15 minutes; no partial credits are expected.
+          runbook_action: services/payment-service/observability-runbook.md#statement-review-and-archive-recovery
+        expr: |-
+          sum(increase(insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="review"}[15m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentStatementPendingArchive
+        annotations:
+          summary: Payment statement posting awaits archive recovery
+          description: A durable posting awaiting archive was observed during the last 15 minutes.
+          runbook_action: services/payment-service/observability-runbook.md#statement-review-and-archive-recovery
+        expr: |-
+          sum(increase(insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="posted_awaiting_archive"}[15m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentStatementObjectStoreFailure
+        annotations:
+          summary: Payment statement import lost an object-store dependency
+          description: A statement run ended in dependency failure during the last five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#object-store-failures
+        expr: |-
+          sum(increase(insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="dependency_failure"}[5m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentStatementStalled
+        annotations:
+          summary: Payment statement worker is active too long
+          description: The enabled statement worker remained in flight for more than five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#worker-stalls-and-disabled-controls
+        expr: |-
+          max(insurance_hub_payment_statement_worker_enabled{service_name="payment-service"}) == 1
+          and max(insurance_hub_payment_statement_worker_in_flight_age_seconds{service_name="payment-service"}) > 300
+        for: 2m
+        labels:
+          service: payment-service
+          severity: warning

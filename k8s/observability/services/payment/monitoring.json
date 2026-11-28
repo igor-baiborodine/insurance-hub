@@ -1,0 +1,272 @@
+{
+  "acceptance": {
+    "path": "acceptance.json"
+  },
+  "alerts": {
+    "common_labels": {
+      "service": "payment-service",
+      "severity": "warning"
+    },
+    "expression_markers": {
+      "PaymentDatabaseNotReady": [
+        "insurance_hub_payment_dependency=\"database\"",
+        "< 1"
+      ],
+      "PaymentHighLatency": [
+        "histogram_quantile(0.95",
+        "insurance_hub_payment_transport=\"http\"",
+        "> 0.5",
+        ">= 20"
+      ],
+      "PaymentObjectStoreNotReady": [
+        "insurance_hub_payment_dependency=\"object_store\"",
+        "< 1"
+      ],
+      "PaymentRegistrationCommitFailure": [
+        "insurance_hub_payment_event_commit_failures_total",
+        "[5m]",
+        "> 0"
+      ],
+      "PaymentRegistrationHeld": [
+        "insurance_hub_payment_events_total",
+        "insurance_hub_payment_outcome=~\"held|commit_uncertain\"",
+        "[5m]",
+        "> 0"
+      ],
+      "PaymentRegistrationStalled": [
+        "insurance_hub_payment_event_worker_enabled",
+        "insurance_hub_payment_event_worker_in_flight_age_seconds",
+        "> 120"
+      ],
+      "PaymentResourcePressure": [
+        "> 107374182.4",
+        "> 0.16",
+        "pod!~\"qa-payment-api-legacy-.*\""
+      ],
+      "PaymentServiceErrorRate": [
+        "insurance_hub_payment_transport=\"http\"",
+        "> 0.05",
+        ">= 20",
+        "[5m]"
+      ],
+      "PaymentStatementObjectStoreFailure": [
+        "insurance_hub_payment_statement_outcome=\"dependency_failure\"",
+        "[5m]",
+        "> 0"
+      ],
+      "PaymentStatementPendingArchive": [
+        "insurance_hub_payment_statement_outcome=\"posted_awaiting_archive\"",
+        "[15m]",
+        "> 0"
+      ],
+      "PaymentStatementReview": [
+        "insurance_hub_payment_statement_outcome=\"review\"",
+        "[15m]",
+        "> 0"
+      ],
+      "PaymentStatementStalled": [
+        "insurance_hub_payment_statement_worker_enabled",
+        "insurance_hub_payment_statement_worker_in_flight_age_seconds",
+        "> 300"
+      ],
+      "PaymentTelemetryBacklog": [
+        "prometheus_remote_storage_samples_pending",
+        "highest_sent_timestamp_seconds",
+        "otelcol_exporter_queue_size",
+        "> 0.8"
+      ],
+      "PaymentTelemetryDeliveryFailure": [
+        "loki_write_dropped_entries_total",
+        "prometheus_remote_storage_samples_failed_total",
+        "prometheus_remote_storage_samples_dropped_total",
+        "otelcol_exporter_send_failed_spans_total"
+      ],
+      "PaymentTelemetryMissing": [
+        "absent_over_time",
+        "go_goroutine_count",
+        "[2m]"
+      ],
+      "PaymentUnavailable": [
+        "kube_deployment_spec_replicas",
+        "kube_deployment_status_replicas_available"
+      ],
+      "PaymentUnexpectedRestart": [
+        "kube_pod_container_status_restarts_total",
+        "[15m]"
+      ]
+    },
+    "for": {
+      "PaymentDatabaseNotReady": "2m",
+      "PaymentHighLatency": "5m",
+      "PaymentObjectStoreNotReady": "2m",
+      "PaymentRegistrationCommitFailure": null,
+      "PaymentRegistrationHeld": null,
+      "PaymentRegistrationStalled": "2m",
+      "PaymentResourcePressure": "5m",
+      "PaymentServiceErrorRate": "2m",
+      "PaymentStatementObjectStoreFailure": null,
+      "PaymentStatementPendingArchive": null,
+      "PaymentStatementReview": null,
+      "PaymentStatementStalled": "2m",
+      "PaymentTelemetryBacklog": "2m",
+      "PaymentTelemetryDeliveryFailure": null,
+      "PaymentTelemetryMissing": "1m",
+      "PaymentUnavailable": "2m",
+      "PaymentUnexpectedRestart": null
+    },
+    "group_name": "insurance-hub-payment-service",
+    "interval": "30s",
+    "inventory": {
+      "common": [
+        "PaymentServiceErrorRate",
+        "PaymentHighLatency",
+        "PaymentResourcePressure",
+        "PaymentUnavailable",
+        "PaymentTelemetryMissing",
+        "PaymentTelemetryDeliveryFailure",
+        "PaymentTelemetryBacklog",
+        "PaymentUnexpectedRestart"
+      ],
+      "dependencies": {
+        "object_store": [
+          "PaymentObjectStoreNotReady"
+        ],
+        "postgresql": [
+          "PaymentDatabaseNotReady"
+        ]
+      },
+      "workers": {
+        "events": [
+          "PaymentRegistrationHeld",
+          "PaymentRegistrationCommitFailure",
+          "PaymentRegistrationStalled"
+        ],
+        "statements": [
+          "PaymentStatementReview",
+          "PaymentStatementPendingArchive",
+          "PaymentStatementObjectStoreFailure",
+          "PaymentStatementStalled"
+        ]
+      }
+    },
+    "path": "alerts.yaml",
+    "prometheus_rule_name": "payment-service",
+    "required_annotations": [
+      "summary",
+      "description",
+      "runbook_action"
+    ],
+    "test_path": "alerts.test.yaml"
+  },
+  "capabilities": {
+    "dependencies": [
+      "object_store",
+      "postgresql"
+    ],
+    "workers": [
+      "events",
+      "statements"
+    ]
+  },
+  "dashboard": {
+    "application_selector": "service_name=\"payment-service\"",
+    "editable": false,
+    "minimum_prometheus_targets": 34,
+    "outcomes": {
+      "common": {
+        "availability": [
+          "Readiness and restarts"
+        ],
+        "investigation": [
+          "Failed request and worker investigation logs",
+          "Payment traces",
+          "Investigation workflow"
+        ],
+        "pod_resources": [
+          "Pod CPU and memory"
+        ],
+        "requests": [
+          "Request rate",
+          "Service error rate",
+          "Request latency percentiles"
+        ],
+        "runtime": [
+          "Go runtime"
+        ],
+        "telemetry_delivery": [
+          "Telemetry delivery health"
+        ]
+      },
+      "dependencies": {
+        "object_store": [
+          "Object-store readiness"
+        ],
+        "postgresql": [
+          "Database readiness"
+        ]
+      },
+      "workers": {
+        "events": [
+          "Registration outcomes and commit failures",
+          "Registration duration percentiles",
+          "Registration worker state"
+        ],
+        "statements": [
+          "Statement outcomes",
+          "Statement duration percentiles",
+          "Statement worker state"
+        ]
+      }
+    },
+    "path": "dashboard.json",
+    "refresh": "30s",
+    "required_markers": [
+      "\"type\": \"loki\"",
+      "\"type\": \"tempo\"",
+      "trace_id",
+      "Disabled workers report zero",
+      "idle",
+      "missing telemetry",
+      "shared Alloy pipeline",
+      "insurance_hub_payment_transport=\\\"http\\\"",
+      "posted_awaiting_archive",
+      "pod!~\\\"qa-payment-api-legacy-.*\\\""
+    ],
+    "required_query_filters": [
+      "deployment_environment_name=~\"$environment\"",
+      "service_implementation=~\"$implementation\""
+    ],
+    "uid": "insurance-hub-payment-service",
+    "variables": {
+      "environment": "deployment_environment_name",
+      "implementation": "service_implementation"
+    }
+  },
+  "fixture": {
+    "minimum_scrapes_per_series": 4,
+    "path": "fixture.json"
+  },
+  "schema_version": 2,
+  "service": "payment",
+  "service_name": "payment-service",
+  "supported_environments": [
+    "qa"
+  ],
+  "verification": {
+    "expected_signals": {
+      "logs": [
+        "trace_id"
+      ],
+      "metrics": [
+        "insurance_hub_payment_requests_total",
+        "insurance_hub_payment_dependency_ready",
+        "insurance_hub_payment_events_total",
+        "insurance_hub_payment_statement_imports_total"
+      ],
+      "traces": [
+        "payment-service"
+      ]
+    },
+    "probe": "payment"
+  }
+}

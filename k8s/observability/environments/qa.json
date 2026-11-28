@@ -88,6 +88,18 @@
       "prometheus_service": "qa-prometheus-kube-prometh-prometheus",
       "service_namespace": "qa-svc",
       "tempo_service": "qa-tempo"
+    },
+    "payment": {
+      "business_service": "qa-payment-api",
+      "deployment": "qa-payment-api",
+      "flux_kustomization": "qa-svc",
+      "flux_namespace": "flux-system",
+      "flux_source": "insurance-hub",
+      "loki_service": "qa-loki",
+      "management_service": "qa-payment-api-management",
+      "prometheus_service": "qa-prometheus-kube-prometh-prometheus",
+      "service_namespace": "qa-svc",
+      "tempo_service": "qa-tempo"
     }
   },
   "schema_version": 2
