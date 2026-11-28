@@ -175,7 +175,7 @@ class TestMonitoringTooling:
         with pytest.raises(monitoring_assets.AssetError, match=diagnostic):
             monitoring_assets.load_assets(root, "qa", "catalog")
 
-    def test_second_service_can_declare_elasticsearch_and_event_capabilities(
+    def test_second_service_can_declare_dependency_and_worker_capabilities(
         self, tmp_path: Path
     ) -> None:
         # given
@@ -188,7 +188,7 @@ class TestMonitoringTooling:
         contract.update({"service": "search", "service_name": "search-service"})
         contract["capabilities"] = {
             "dependencies": ["elasticsearch"],
-            "workers": ["events"],
+            "workers": ["events", "statements"],
         }
         contract["dashboard"].update(
             {
@@ -197,11 +197,19 @@ class TestMonitoringTooling:
                 "outcomes": {
                     "common": {key: [f"Search {key}"] for key in monitoring_assets.COMMON_OUTCOMES},
                     "dependencies": {"elasticsearch": ["Search dependency"]},
-                    "workers": {"events": ["Search worker"]},
+                    "workers": {
+                        "events": ["Search worker"],
+                        "statements": ["Statement worker"],
+                    },
                 },
             }
         )
-        alert_names = ["SearchCommon", "SearchDependency", "SearchWorker"]
+        alert_names = [
+            "SearchCommon",
+            "SearchDependency",
+            "SearchWorker",
+            "StatementWorker",
+        ]
         contract["alerts"].update(
             {
                 "prometheus_rule_name": "search-service",
@@ -210,7 +218,10 @@ class TestMonitoringTooling:
                 "inventory": {
                     "common": [alert_names[0]],
                     "dependencies": {"elasticsearch": [alert_names[1]]},
-                    "workers": {"events": [alert_names[2]]},
+                    "workers": {
+                        "events": [alert_names[2]],
+                        "statements": [alert_names[3]],
+                    },
                 },
                 "for": {name: None for name in alert_names},
                 "expression_markers": {name: ["vector(0)"] for name in alert_names},
@@ -231,11 +242,14 @@ class TestMonitoringTooling:
 
         # then
         assert assets.contract.capabilities.dependencies == ("elasticsearch",)
-        assert assets.contract.capabilities.workers == ("events",)
+        assert assets.contract.capabilities.workers == ("events", "statements")
         assert assets.contract.dashboard.outcomes.dependencies == {
             "elasticsearch": ("Search dependency",)
         }
-        assert assets.contract.dashboard.outcomes.workers == {"events": ("Search worker",)}
+        assert assets.contract.dashboard.outcomes.workers == {
+            "events": ("Search worker",),
+            "statements": ("Statement worker",),
+        }
 
     def test_document_dependencies_allow_cross_dependency_alerts_in_common_inventory(
         self, tmp_path: Path

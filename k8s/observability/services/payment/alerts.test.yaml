@@ -1,0 +1,291 @@
+rule_files:
+  - /fixture/alerts.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - name: Payment request error rate fires and recovers
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome="success"}'
+        values: '0+9x30'
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome="internal_error"}'
+        values: '0+1x16 16+0x14'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentServiceErrorRate",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentServiceErrorRate",alertstate="firing"}) or vector(0)'
+        eval_time: 14m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Payment latency fires with traffic and recovers
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome="success"}'
+        values: '0+10x40'
+      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http",le="0.5"}'
+        values: '0+1x20 20+10x20'
+      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http",le="1"}'
+        values: '0+10x40'
+      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http",le="+Inf"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentHighLatency",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentHighLatency",alertstate="firing"}) or vector(0)'
+        eval_time: 19m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Payment pressure, unavailability and restart alerts fire and recover
+    interval: 30s
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="qa-svc",pod="qa-payment-api-fixture",container="payment-api"}'
+        values: '120000000x14 50000000x32'
+      - series: 'container_cpu_usage_seconds_total{namespace="qa-svc",pod="qa-payment-api-fixture",container="payment-api"}'
+        values: '0+0.01x46'
+      - series: 'kube_deployment_spec_replicas{namespace="qa-svc",deployment="qa-payment-api"}'
+        values: '1x46'
+      - series: 'kube_deployment_status_replicas_available{namespace="qa-svc",deployment="qa-payment-api"}'
+        values: '0x8 1x38'
+      - series: 'kube_pod_container_status_restarts_total{namespace="qa-svc",pod="qa-payment-api-fixture",container="payment-api"}'
+        values: '0+1x4 4+0x42'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentResourcePressure",alertstate="firing"}) or vector(0)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentResourcePressure",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PaymentUnavailable",alertstate="firing"}) or vector(0)'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentUnavailable",alertstate="firing"}) or vector(0)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PaymentUnexpectedRestart",alertstate="firing"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentUnexpectedRestart",alertstate="firing"}) or vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Payment missing telemetry fires only for an available candidate and recovers
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="qa-svc",deployment="qa-payment-api"}'
+        values: '1x22'
+      - series: 'go_goroutine_count{service_name="payment-service",deployment_environment_name="qa",service_implementation="go"}'
+        values: '_x10 18x12'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentTelemetryMissing",alertstate="firing"}) or vector(0)'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentTelemetryMissing",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Shared telemetry failure and backlog alerts fire and recover
+    interval: 30s
+    input_series:
+      - series: 'prometheus_remote_storage_samples_failed_total{job="qa-alloy"}'
+        values: '0+1x10 10+0x24'
+      - series: 'prometheus_remote_storage_samples_pending{job="qa-alloy"}'
+        values: '1x10 0x24'
+      - series: 'prometheus_remote_storage_queue_highest_sent_timestamp_seconds{job="qa-alloy"}'
+        values: '0x34'
+      - series: 'otelcol_exporter_queue_size{job="qa-alloy"}'
+        values: '0x34'
+      - series: 'otelcol_exporter_queue_capacity{job="qa-alloy"}'
+        values: '2048x34'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentTelemetryDeliveryFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentTelemetryDeliveryFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PaymentTelemetryBacklog",alertstate="firing"}) or vector(0)'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentTelemetryBacklog",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Payment dependency readiness alerts fire independently and recover
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="database"}'
+        values: '1x4 0x10 1x10'
+      - series: 'insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="object_store"}'
+        values: '1x14 0x10'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentDatabaseNotReady",alertstate="firing"}) or vector(0)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentObjectStoreNotReady",alertstate="firing"}) or vector(0)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PaymentDatabaseNotReady",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PaymentObjectStoreNotReady",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  - name: Registration intervention alerts fire and recover
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="held"}'
+        values: '0+1x4 4+0x20'
+      - series: 'insurance_hub_payment_event_commit_failures_total{service_name="payment-service"}'
+        values: '0+1x4 4+0x20'
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service"}'
+        values: '1x8 0x16'
+      - series: 'insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service"}'
+        values: '180x8 0x16'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname=~"PaymentRegistrationHeld|PaymentRegistrationCommitFailure|PaymentRegistrationStalled",alertstate="firing"}) or vector(0)'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'count(ALERTS{alertname=~"PaymentRegistrationHeld|PaymentRegistrationCommitFailure|PaymentRegistrationStalled",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Disabled registration worker does not fire on stale age
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service"}'
+        values: '0x20'
+      - series: 'insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service"}'
+        values: '600x20'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname=~"PaymentRegistration.*",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Statement intervention alerts fire and clear after their windows
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="review"}'
+        values: '0+1x4 4+0x40'
+      - series: 'insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="posted_awaiting_archive"}'
+        values: '0+1x4 4+0x40'
+      - series: 'insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="dependency_failure"}'
+        values: '0+1x4 4+0x40'
+      - series: 'insurance_hub_payment_statement_worker_enabled{service_name="payment-service"}'
+        values: '1x8 0x36'
+      - series: 'insurance_hub_payment_statement_worker_in_flight_age_seconds{service_name="payment-service"}'
+        values: '600x8 0x36'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PaymentStatementDependencyFailure
+        exp_alerts:
+          - exp_labels:
+              service: payment-service
+              severity: warning
+            exp_annotations:
+              summary: Payment statement worker reported a dependency failure
+              description: A statement run reported dependency failure in the last five minutes. Check PostgreSQL and object-store readiness to distinguish causes.
+              runbook_action: services/payment-service/observability-runbook.md#statement-dependency-failures
+      - eval_time: 9m
+        alertname: PaymentStatementDependencyFailure
+        exp_alerts: []
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname=~"PaymentStatementReview|PaymentStatementPendingArchive|PaymentStatementDependencyFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'count(ALERTS{alertname="PaymentStatementStalled",alertstate="firing"}) or vector(0)'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname=~"PaymentStatementReview|PaymentStatementPendingArchive",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'count(ALERTS{alertname=~"PaymentStatement.*",alertstate="firing"}) or vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Idle and disabled statement worker controls remain healthy
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_statement_imports_total{service_name="payment-service",insurance_hub_payment_statement_outcome="idle"}'
+        values: '0+1x20'
+      - series: 'insurance_hub_payment_statement_worker_enabled{service_name="payment-service"}'
+        values: '0x20'
+      - series: 'insurance_hub_payment_statement_worker_in_flight_age_seconds{service_name="payment-service"}'
+        values: '600x20'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname=~"PaymentStatement.*",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Wrong service selectors do not fire Payment worker alerts
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_events_total{service_name="other-service",insurance_hub_payment_outcome="held"}'
+        values: '0+1x20'
+      - series: 'insurance_hub_payment_statement_imports_total{service_name="other-service",insurance_hub_payment_statement_outcome="dependency_failure"}'
+        values: '0+1x20'
+    promql_expr_test:
+      - expr: 'count(ALERTS{service="payment-service",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "evidence": {
+    "source": "Disposable promtool rule tests and collected fixture queries for the Payment asset set",
+    "limitation": "These settings are bounded operator thresholds, not production SLOs or capacity evidence. Live series, rule evaluation and dashboard data are qualified separately in QA. Worker outcome rules require an observed outcome; disabled and genuinely idle workers remain healthy. Shared Alloy failure and backlog remain shared infrastructure health."
+  },
+  "resource_budget": {
+    "cpu_limit_cores": 0.2,
+    "memory_limit_bytes": 134217728,
+    "cpu_alert_cores": 0.16,
+    "memory_alert_bytes": 107374182.4
+  },
+  "rules": {
+    "request_error_ratio": {
+      "window": "5m",
+      "minimum_requests": 20,
+      "threshold": 0.05,
+      "for": "2m"
+    },
+    "request_latency_p95": {
+      "window": "5m",
+      "minimum_requests": 20,
+      "threshold_seconds": 0.5,
+      "for": "5m"
+    },
+    "dependency_readiness": {
+      "dependencies": [
+        "database",
+        "object_store"
+      ],
+      "threshold": 1,
+      "for": "2m"
+    },
+    "registration": {
+      "held_outcomes": [
+        "held",
+        "commit_uncertain"
+      ],
+      "outcome_window": "5m",
+      "stalled_seconds": 120,
+      "disabled_control": "worker enabled equals zero suppresses the stalled alert"
+    },
+    "statements": {
+      "intervention_outcomes": [
+        "review",
+        "posted_awaiting_archive"
+      ],
+      "outcome_window": "15m",
+      "dependency_failure_window": "5m",
+      "stalled_seconds": 300,
+      "healthy_controls": [
+        "idle",
+        "disabled"
+      ]
+    },
+    "telemetry": {
+      "missing_window": "2m",
+      "remote_write_lag_seconds": 60,
+      "queue_ratio": 0.8
+    }
+  },
+  "delivery": {
+    "rule_evaluation_interval_seconds": 30,
+    "expected_signal_seconds": 30,
+    "expected_recovery_seconds": 120
+  }
+}

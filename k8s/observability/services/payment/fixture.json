@@ -1,0 +1,270 @@
+{
+  "common_labels": {
+    "deployment_environment_name": "qa",
+    "service_implementation": "go",
+    "service_name": "payment-service"
+  },
+  "dashboard_variables": {
+    "environment": "qa",
+    "implementation": "go"
+  },
+  "schema_version": 1,
+  "series": [
+    {
+      "name": "insurance_hub_payment_requests_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "success", "insurance_hub_payment_transport": "http"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "insurance_hub_payment_requests_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "internal_error", "insurance_hub_payment_transport": "http"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_request_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_transport": "http", "le": "0.5"},
+      "value": {"kind": "linear", "initial": 0, "step": 8}
+    },
+    {
+      "name": "insurance_hub_payment_request_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_transport": "http", "le": "1"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "insurance_hub_payment_request_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_transport": "http", "le": "+Inf"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "insurance_hub_payment_dependency_ready",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "gateway"},
+      "value": 1
+    },
+    {
+      "name": "insurance_hub_payment_dependency_ready",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "database"},
+      "value": 1
+    },
+    {
+      "name": "insurance_hub_payment_dependency_ready",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "object_store"},
+      "value": 1
+    },
+    {
+      "name": "insurance_hub_payment_dependency_ready",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "registration"},
+      "value": 1
+    },
+    {
+      "name": "insurance_hub_payment_dependency_ready",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "statement"},
+      "value": 1
+    },
+    {
+      "name": "insurance_hub_payment_events_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered", "insurance_hub_payment_outcome": "success"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_events_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered", "insurance_hub_payment_outcome": "held"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_events_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered", "insurance_hub_payment_outcome": "commit_uncertain"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_event_commit_failures_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_event_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered", "le": "0.5"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_event_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered", "le": "1"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_event_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered", "le": "+Inf"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_event_worker_enabled",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_event_worker_in_flight_age_seconds",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_statement_imports_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_statement_outcome": "idle"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_statement_imports_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_statement_outcome": "review"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_statement_imports_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_statement_outcome": "posted_awaiting_archive"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_statement_imports_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_statement_outcome": "dependency_failure"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_statement_import_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_statement_outcome": "idle", "le": "0.5"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_statement_import_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_statement_outcome": "idle", "le": "1"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_statement_import_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_statement_outcome": "idle", "le": "+Inf"},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "insurance_hub_payment_statement_worker_enabled",
+      "use_common_labels": true,
+      "labels": {},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_statement_worker_in_flight_age_seconds",
+      "use_common_labels": true,
+      "labels": {},
+      "value": 0
+    },
+    {
+      "name": "go_goroutine_count",
+      "use_common_labels": true,
+      "labels": {},
+      "value": 18
+    },
+    {
+      "name": "go_memory_used_bytes",
+      "use_common_labels": true,
+      "labels": {},
+      "value": 33554432
+    },
+    {
+      "name": "go_memory_gc_cycles_total",
+      "use_common_labels": true,
+      "labels": {},
+      "value": {"kind": "linear", "initial": 0, "step": 1}
+    },
+    {
+      "name": "container_cpu_usage_seconds_total",
+      "labels": {"container": "payment-api", "namespace": "qa-svc", "pod": "qa-payment-api-fixture"},
+      "value": {"kind": "linear", "initial": 0, "step": 0.01}
+    },
+    {
+      "name": "container_memory_working_set_bytes",
+      "labels": {"container": "payment-api", "namespace": "qa-svc", "pod": "qa-payment-api-fixture"},
+      "value": 52428800
+    },
+    {
+      "name": "kube_deployment_spec_replicas",
+      "labels": {"deployment": "qa-payment-api", "namespace": "qa-svc"},
+      "value": 1
+    },
+    {
+      "name": "kube_deployment_status_replicas_available",
+      "labels": {"deployment": "qa-payment-api", "namespace": "qa-svc"},
+      "value": 1
+    },
+    {
+      "name": "kube_pod_status_ready",
+      "labels": {"condition": "true", "namespace": "qa-svc", "pod": "qa-payment-api-fixture"},
+      "value": 1
+    },
+    {
+      "name": "kube_pod_container_status_restarts_total",
+      "labels": {"container": "payment-api", "namespace": "qa-svc", "pod": "qa-payment-api-fixture"},
+      "value": 0
+    },
+    {
+      "name": "loki_write_dropped_entries_total",
+      "labels": {"job": "qa-alloy"},
+      "value": 0
+    },
+    {
+      "name": "prometheus_remote_storage_samples_failed_total",
+      "labels": {"job": "qa-alloy"},
+      "value": 0
+    },
+    {
+      "name": "prometheus_remote_storage_samples_dropped_total",
+      "labels": {"job": "qa-alloy"},
+      "value": 0
+    },
+    {
+      "name": "prometheus_remote_storage_samples_pending",
+      "labels": {"job": "qa-alloy"},
+      "value": 0
+    },
+    {
+      "name": "prometheus_remote_storage_queue_highest_sent_timestamp_seconds",
+      "labels": {"job": "qa-alloy"},
+      "value": {"kind": "unix_time"}
+    },
+    {
+      "name": "otelcol_exporter_queue_size",
+      "labels": {"job": "qa-alloy"},
+      "value": 0
+    },
+    {
+      "name": "otelcol_exporter_queue_capacity",
+      "labels": {"job": "qa-alloy"},
+      "value": 2048
+    },
+    {
+      "name": "otelcol_exporter_send_failed_spans_total",
+      "labels": {"job": "qa-alloy"},
+      "value": 0
+    }
+  ]
+}

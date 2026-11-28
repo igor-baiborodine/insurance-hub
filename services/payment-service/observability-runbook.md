@@ -1,0 +1,413 @@
+<!-- START doctoc generated TOC please keep comment here to allow auto update -->
+<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
+
+- [Payment observability runbook](#payment-observability-runbook)
+  - [Signal and safety boundary](#signal-and-safety-boundary)
+  - [Source and disposable validation](#source-and-disposable-validation)
+  - [QA preflight and stop conditions](#qa-preflight-and-stop-conditions)
+  - [Guarded provisioning and read-back](#guarded-provisioning-and-read-back)
+  - [Investigation workflow](#investigation-workflow)
+    - [Release identity mismatch](#release-identity-mismatch)
+    - [Service errors and latency](#service-errors-and-latency)
+    - [Resource pressure and unavailability](#resource-pressure-and-unavailability)
+    - [Missing or failing telemetry](#missing-or-failing-telemetry)
+    - [Database readiness](#database-readiness)
+    - [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit)
+    - [Statement review and archive recovery](#statement-review-and-archive-recovery)
+    - [Statement dependency failures](#statement-dependency-failures)
+    - [Object-store failures](#object-store-failures)
+    - [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls)
+  - [Disposable incident walkthroughs](#disposable-incident-walkthroughs)
+  - [Alert response index](#alert-response-index)
+  - [Restoration and cleanup](#restoration-and-cleanup)
+  - [Evidence limits](#evidence-limits)
+
+<!-- END doctoc generated TOC please keep comment here to allow auto update -->
+
+# Payment observability runbook
+
+This runbook owns source validation, disposable alert/query exercises, guarded QA monitoring
+provisioning, read-back, diagnosis and restoration for the private Go Payment candidate. Use
+service key `payment`, environment `qa`, Kubernetes context `qa-insurance-hub`, service namespace
+`qa-svc` and monitoring namespace `qa-monitoring`.
+
+The application Deployment is `qa-payment-api`. The monitoring resources are PrometheusRule
+`qa-payment-service`, ConfigMap `qa-payment-dashboard`, and Grafana dashboard UID
+`insurance-hub-payment-service`. These monitoring objects are repository-owned and separate from
+the Flux-owned workload. Do not edit Grafana in the UI, patch generated resources, suspend Flux,
+change Java routing, activate either Go worker, reset Kafka progress or mutate financial data while
+following this runbook.
+
+## Signal and safety boundary
+
+Payment exports bounded request, dependency-readiness, registration and statement signals plus Go
+runtime and process instruments. The two deployed Go workers are configured to stay disabled.
+`enabled=0` is a known state, not missing data. A completed statement outcome `idle` is also
+healthy. Missing worker samples, an absent runtime series and an enabled worker with increasing
+in-flight age are different states.
+
+The readiness probe checks dependencies in order and stops at the first failure. A later gauge can
+therefore retain its prior value while an earlier dependency is down. Use the gauge to classify a
+failing `/readyz`, then confirm the named dependency; never treat every retained gauge as a fresh
+complete dependency inventory.
+
+Labels and alert annotations contain only fixed service identity, operation, transport, outcome,
+dependency, event type and statement outcome values. Do not query or retain account or policy
+identifiers, amounts, rows, object keys, event payloads, credentials, database URLs, arbitrary
+errors or Kafka record values. Keep `trace_id` in logs and traces, never as a metric label.
+
+The thresholds in `k8s/observability/services/payment/acceptance.json` are learning-project
+operating limits, not production SLOs or capacity evidence. Shared Alloy exporter failures, drops,
+lag and queues describe the shared delivery path; they do not by themselves prove a Payment fault.
+
+## Source and disposable validation
+
+From the repository root, validate the exact reviewed source before a QA operation:
+
+```sh
+make python-observability-check
+make -C k8s monitoring-assets-check ENV_NAME=qa SVC_NAME=payment
+make -C k8s test-monitoring ENV_NAME=qa SVC_NAME=payment
+make -C k8s test-observability-backends OBSERVABILITY_SERVICE_DOMAIN=payment
+make -C services/payment-service test-integration
+```
+
+The asset check validates typed inventory, the pinned chart render, Prometheus syntax and rule
+fixtures. The monitoring integration queries every dashboard expression against collected
+disposable Prometheus data. The backend probe sends the real bounded Payment metrics, logs and
+traces through disposable Alloy, Prometheus, Loki and Tempo processes. The Payment integration
+target uses isolated PostgreSQL, Kafka and MinIO resources, group
+`payment-service-qualification`, synthetic accounts and an isolated `payments-import` bucket.
+These commands do not apply QA resources or touch the serving group.
+
+Record the source revision, specification digest, commands and cleanup. A source check or fixture
+pass is not live QA evidence.
+
+## QA preflight and stop conditions
+
+Live QA inspection and mutation require separate scopes. Immediately before either, start from a
+clean checkout of the exact reviewed revision and capture the target identities. Keep the evidence
+directory outside the repository and do not place credentials in it.
+
+```sh
+export PAYMENT_MONITORING_SOURCE_REVISION="$(git rev-parse --verify 'HEAD^{commit}')"
+export MONITORING_EVIDENCE_DIR="$(mktemp -d)"
+test -z "$(git status --porcelain)"
+test "$(kubectl config current-context)" = qa-insurance-hub
+
+kubectl --context qa-insurance-hub -n flux-system get \
+  gitrepository/insurance-hub -o json \
+  > "$MONITORING_EVIDENCE_DIR/flux-source.json"
+kubectl --context qa-insurance-hub -n flux-system get \
+  kustomization/qa-svc -o json \
+  > "$MONITORING_EVIDENCE_DIR/flux-qa-svc.json"
+kubectl --context qa-insurance-hub -n qa-svc get \
+  deployment/qa-payment-api -o json \
+  > "$MONITORING_EVIDENCE_DIR/payment-deployment.json"
+kubectl --context qa-insurance-hub -n qa-monitoring get \
+  prometheusrule/qa-payment-service -o json --ignore-not-found \
+  > "$MONITORING_EVIDENCE_DIR/prior-rule.json"
+kubectl --context qa-insurance-hub -n qa-monitoring get \
+  configmap/qa-payment-dashboard -o json --ignore-not-found \
+  > "$MONITORING_EVIDENCE_DIR/prior-dashboard.json"
+
+if test -s "$MONITORING_EVIDENCE_DIR/prior-rule.json"; then
+  test -s "$MONITORING_EVIDENCE_DIR/prior-dashboard.json"
+else
+  test ! -s "$MONITORING_EVIDENCE_DIR/prior-dashboard.json"
+fi
+```
+
+For existing objects, retain their UIDs and stable `spec`/`data` payloads before any write:
+
+```sh
+jq -S '{apiVersion,kind,metadata:{name:.metadata.name,namespace:.metadata.namespace,uid:.metadata.uid},spec}' \
+  "$MONITORING_EVIDENCE_DIR/prior-rule.json" \
+  > "$MONITORING_EVIDENCE_DIR/prior-rule-source.json"
+jq -S '{apiVersion,kind,metadata:{name:.metadata.name,namespace:.metadata.namespace,uid:.metadata.uid},data}' \
+  "$MONITORING_EVIDENCE_DIR/prior-dashboard.json" \
+  > "$MONITORING_EVIDENCE_DIR/prior-dashboard-source.json"
+sha256sum "$MONITORING_EVIDENCE_DIR"/prior-*-source.json
+```
+
+For first installation, create `prior-rule.absent` and `prior-dashboard.absent` only after both
+read-backs are empty. Stop when only one object exists.
+
+Before continuing, use the [deployment runbook](deployment-runbook.md#flux-owned-qa) to establish
+the full Flux source/applied revision, semantic and source image tags, registry digest, Pod image
+ID, OCI source revision, runtime `service.version`, Pod UID, and both disabled worker settings.
+Stop for an unexpected context, namespace, revision, Deployment/Pod/image identity, active worker,
+monitoring name/UID/source, mutable Grafana provider, unexplained firing alert, missing signal,
+sensitive query, or an operation that would modify shared monitoring, Java resources, financial
+data, broker progress or another service's assets.
+
+## Guarded provisioning and read-back
+
+Render and inspect the exact candidates before requesting live-write authorization:
+
+```sh
+make --no-print-directory -C k8s \
+  prometheus-rules-render ENV_NAME=qa SVC_NAME=payment \
+  > "$MONITORING_EVIDENCE_DIR/candidate-rule.yaml"
+make --no-print-directory -C k8s \
+  grafana-dashboard-render ENV_NAME=qa SVC_NAME=payment \
+  > "$MONITORING_EVIDENCE_DIR/candidate-dashboard.yaml"
+sha256sum \
+  "$MONITORING_EVIDENCE_DIR/candidate-rule.yaml" \
+  "$MONITORING_EVIDENCE_DIR/candidate-dashboard.yaml" \
+  > "$MONITORING_EVIDENCE_DIR/candidate-render.sha256"
+kubectl --context qa-insurance-hub -n qa-monitoring apply --dry-run=server \
+  -f "$MONITORING_EVIDENCE_DIR/candidate-rule.yaml"
+kubectl --context qa-insurance-hub -n qa-monitoring apply --dry-run=server \
+  -f "$MONITORING_EVIDENCE_DIR/candidate-dashboard.yaml"
+```
+
+Confirm exact resource names, namespace `qa-monitoring`, rule group
+`insurance-hub-payment-service`, selector `payment-service`, 30-second rule/dashboard intervals,
+immutable dashboard setting and exclusion of `qa-payment-api-legacy-*`. Rendering and server dry
+run are source/admission evidence, not application or live-signal evidence.
+
+Only with authorization for these two exact QA resources, apply through their owners:
+
+```sh
+make -C k8s prometheus-rules-apply ENV_NAME=qa SVC_NAME=payment
+make -C k8s grafana-dashboard-apply ENV_NAME=qa SVC_NAME=payment
+```
+
+Read both objects back, verify their UIDs, re-render the same reviewed source and compare the
+candidate bytes:
+
+```sh
+kubectl --context qa-insurance-hub -n qa-monitoring get \
+  prometheusrule/qa-payment-service -o json \
+  > "$MONITORING_EVIDENCE_DIR/applied-rule.json"
+kubectl --context qa-insurance-hub -n qa-monitoring get \
+  configmap/qa-payment-dashboard -o json \
+  > "$MONITORING_EVIDENCE_DIR/applied-dashboard.json"
+make --no-print-directory -C k8s \
+  prometheus-rules-render ENV_NAME=qa SVC_NAME=payment \
+  > "$MONITORING_EVIDENCE_DIR/rerendered-rule.yaml"
+make --no-print-directory -C k8s \
+  grafana-dashboard-render ENV_NAME=qa SVC_NAME=payment \
+  > "$MONITORING_EVIDENCE_DIR/rerendered-dashboard.yaml"
+cmp "$MONITORING_EVIDENCE_DIR/candidate-rule.yaml" \
+  "$MONITORING_EVIDENCE_DIR/rerendered-rule.yaml"
+cmp "$MONITORING_EVIDENCE_DIR/candidate-dashboard.yaml" \
+  "$MONITORING_EVIDENCE_DIR/rerendered-dashboard.yaml"
+```
+
+Read the active Prometheus group and Grafana dashboard UID through bounded loopback port-forwards.
+The Payment live verifier is completed in Step 6; until that owner supports `payment`, do not
+substitute another service's verifier or claim its result. Preserve live read-back as a Step 6
+gate.
+
+## Investigation workflow
+
+Use a bounded absolute UTC window, normally 15 minutes. Start with **Readiness and restarts**,
+**Request rate**, **Service error rate**, **Request latency percentiles**, and **Telemetry delivery
+health**. Find a safe completion log and follow its `trace_id` to the connected HTTP server, gRPC
+client and gRPC server spans. Separate the boundary before acting; never stop a shared dependency
+to create an incident.
+
+### Release identity mismatch
+
+Run `make go-svc-deploy-status SVC_NAME=payment` with the QA coordinates and identity variables
+from the [deployment runbook](deployment-runbook.md#flux-owned-qa). Compare the full image source,
+semantic/source tags, registry digest, workload pin, Pod image ID, runtime version and Pod UID.
+Record the Flux configuration revision separately. A mismatch, placeholder or mutable-tag-only
+observation leaves qualification open. For stale Flux, DNS or registry symptoms, follow the
+[QA network recovery runbook](../../k8s/base-cluster-how-tos.md#qa-network-recovery) before
+classifying a Payment defect. Recover only through a reviewed release/revert; never patch the Pod.
+
+### Service errors and latency
+
+`PaymentServiceErrorRate` requires at least 20 private HTTP requests and a five-minute unexpected
+error ratio above 5% for two minutes. `PaymentHighLatency` requires the same traffic gate and p95
+above 500ms for five minutes. Split by fixed operation and outcome, confirm the HTTP edge is not
+double-counted with the internal gRPC hop, and open a representative trace. Check dependency
+readiness and Pod resources before changing a threshold. Recovery is the same five-minute window
+at or below the threshold with a current runtime series.
+
+### Resource pressure and unavailability
+
+For `PaymentResourcePressure`, inspect the exact Go Pod CPU/memory, Go runtime, Pod events and
+request/worker activity; Java Pods are excluded. For `PaymentUnavailable` or
+`PaymentUnexpectedRestart`, compare desired/available replicas, readiness, prior container state,
+image identity and Flux revision. Do not infer a dependency cause from an old later-dependency
+gauge. Recovery requires the identified source/image/configuration, a ready Pod, stable UID when
+proving same-process dependency recovery, and the alert cleared.
+
+### Missing or failing telemetry
+
+`PaymentTelemetryMissing` fires only when the Deployment is available and the Payment Go runtime
+series is absent. Verify `OTEL_ENABLED`, `SERVICE_VERSION`, Pod identity, Alloy receiver reachability
+and the effective collector revision. `PaymentTelemetryDeliveryFailure` and
+`PaymentTelemetryBacklog` are shared-pipeline symptoms: isolate Loki, remote write or OTLP export
+without restarting Payment. Recovery requires the runtime series and bounded application signals
+to resume, delivery counters to stop increasing and pending/queue signals to return below their
+limits.
+
+### Database readiness
+
+`PaymentDatabaseNotReady` means the reached database check recorded 0. Confirm `/livez` remains
+200 and `/readyz` is 503 on the same Pod, then inspect `qa-postgres-payment`, the writer Secret key
+inventory, CA, NetworkPolicy and the read-only access checks in the
+[deployment runbook](deployment-runbook.md#access-checks). Do not print the database URL or Secret
+values. A database failure short-circuits later checks, so registration and statement readiness are
+unknown until a complete post-recovery probe. Recovery requires database readiness 1, a complete
+probe with all reached dependencies current and `/readyz` returning `200 ready`.
+
+### Registration hold and uncertain commit
+
+`PaymentRegistrationHeld` distinguishes bounded outcomes `held` and `commit_uncertain`;
+`PaymentRegistrationCommitFailure` records the commit failure separately. Both preserve the
+serving group position. Never print the record, skip it, reset the group or manually advance its
+offset.
+
+For the disposable qualification group, compare start, committed-next and log-end offsets before
+and after the synthetic case. A held record must leave committed-next unchanged. Missing committed
+position and committed position outside partition bounds are preflight failures, not held records.
+The owning integration fixture proves these distinctions:
+
+```sh
+make -C services/payment-service test-integration
+```
+
+For a live uncertain commit, obtain separate read-only authorization, describe only group
+`payment-service` and the affected topic partition, and compare its committed-next offset with the
+protected database existence check owned by the Payment database operator. Retain only the
+partition, bounded offsets and boolean result. If the broker and database facts disagree or the
+database fact cannot be established without exposing an identifier, stop and escalate. This
+runbook does not authorize live offset changes.
+
+### Statement review and archive recovery
+
+`PaymentStatementReview` means the whole file was rejected; expect zero credits for that receipt.
+`PaymentStatementPendingArchive` means posting is already durable and only exact-version archival
+may be retried. Do not repost, rename, delete by current object name or edit a receipt.
+
+Use a read-only grouped receipt query only with database-read authorization and retain counts, not
+source names or hashes:
+
+```sql
+SELECT state, count(*) FROM public.statement_receipt GROUP BY state ORDER BY state;
+SELECT state, count(DISTINCT r.id), count(e.id)
+  FROM public.statement_receipt AS r
+  LEFT JOIN public.accounting_entry AS e ON e.statement_receipt_id = r.id
+  GROUP BY state ORDER BY state;
+```
+
+The disposable archive-recovery fixture interrupts archival after commit, retries the captured
+version and asserts one receipt and one credit before/after recovery. A source replacement is held
+for review rather than deleting a different version. Rerun the owning integration target for
+current evidence. Recovery is receipt state `archived`, the accepted version absent from the input
+prefix, the processed copy present, and unchanged credit count.
+
+### Statement dependency failures
+
+`PaymentStatementDependencyFailure` reports a failed statement tick, not the failing dependency.
+Compare `PaymentDatabaseNotReady` and `PaymentObjectStoreNotReady` with the readiness gauges for
+the affected Pods:
+
+```promql
+insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency=~"database|object_store"}
+```
+
+A reached database check at 0 leads to [Database readiness](#database-readiness). A reached
+object-store check at 0 leads to [Object-store failures](#object-store-failures). A database
+failure can leave the object-store gauge stale. Even if both gauges are 1, a transient connection,
+database transaction or object operation can have failed during the tick. If neither check
+explains the alert, correlate the tick's bounded outcome with the database and object-store
+checks before assigning a cause. Stop and escalate if the cause remains unclear.
+
+Each tick reports only its highest-priority outcome. A `dependency_failure` can mask a review
+or a durable posting awaiting archive from that same tick. After recovery, confirm both
+dependencies are ready and use the [grouped receipt-count query](#statement-review-and-archive-recovery)
+to check for remaining review or archive work. A cleared alert alone does not prove recovery.
+
+### Object-store failures
+
+`PaymentObjectStoreNotReady` classifies startup/readiness loss.
+Check the Payment MinIO tenant, workload Secret key inventory, CA/hostname trust, scoped
+NetworkPolicy and `payments-import` versioning. Use the workload identity for bounded location,
+list, put/get and exact-version delete checks as defined by the deployment runbook. Confirm denial
+on a known outside bucket. Never repeat the accepted current-name delete capability and never
+retain an object key. Recovery requires readiness 1 and a later bounded statement outcome; it does
+not authorize an active deployed schedule.
+
+### Worker stalls and disabled controls
+
+`PaymentRegistrationStalled` requires registration worker enabled 1 and in-flight age above 120
+seconds for two minutes. `PaymentStatementStalled` requires statement worker enabled 1 and age
+above 300 seconds for two minutes. The deployed workers must report both enabled gauges as
+0, and the stall alerts must remain inactive even if an old age sample exists. An `idle` statement
+tick is healthy. Missing worker series is telemetry loss, not disabled or idle. Do not activate a
+worker to test these rules; use the disposable rule and integration fixtures.
+
+## Disposable incident walkthroughs
+
+The rule fixture exercises a common incident from healthy HTTP traffic through elevated error
+ratio to recovery, with the 20-request gate and wrong-service controls. Follow
+`PaymentServiceErrorRate` to [Service errors and latency](#service-errors-and-latency), confirm the
+unexpected outcome ratio, then confirm it clears after the five-minute window contains no new
+unexpected failures.
+
+The worker fixtures exercise registration held/commit failure/stall and statement
+review/pending-archive/dependency-failure/stall from healthy through firing to cleared. Follow the
+registration alert to [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit)
+and verify committed-next is unchanged. Follow the pending-archive alert to
+[Statement review and archive recovery](#statement-review-and-archive-recovery) and verify the
+exact-version retry leaves the credit count unchanged. Disabled registration and idle/disabled
+statement controls must produce no worker alert.
+
+## Alert response index
+
+| Alerts | First response |
+| --- | --- |
+| `PaymentServiceErrorRate`, `PaymentHighLatency` | [Service errors and latency](#service-errors-and-latency). |
+| `PaymentResourcePressure`, `PaymentUnavailable`, `PaymentUnexpectedRestart` | [Resource pressure and unavailability](#resource-pressure-and-unavailability), then [Release identity mismatch](#release-identity-mismatch). |
+| `PaymentTelemetryMissing`, `PaymentTelemetryDeliveryFailure`, `PaymentTelemetryBacklog` | [Missing or failing telemetry](#missing-or-failing-telemetry). |
+| `PaymentDatabaseNotReady` | [Database readiness](#database-readiness). |
+| `PaymentObjectStoreNotReady` | [Object-store failures](#object-store-failures). |
+| `PaymentStatementDependencyFailure` | [Statement dependency failures](#statement-dependency-failures). |
+| `PaymentRegistrationHeld`, `PaymentRegistrationCommitFailure` | [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit). |
+| `PaymentRegistrationStalled`, `PaymentStatementStalled` | [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls). |
+| `PaymentStatementReview`, `PaymentStatementPendingArchive` | [Statement review and archive recovery](#statement-review-and-archive-recovery). |
+
+Do not change thresholds, windows or selectors to hide missing or firing data.
+
+## Restoration and cleanup
+
+For application source, image, configuration or network mismatch, stop monitoring acceptance and
+use the deployment recovery procedure. QA workload recovery is a reviewed Git change plus Flux
+reconciliation; never patch or scale the Deployment from this runbook.
+
+To restore existing monitoring objects, first require the captured UIDs to still identify only
+`qa-payment-service` and `qa-payment-dashboard`. In an isolated checkout of the captured accepted
+revision, rerun source validation, render the prior assets and apply only those two exact objects
+through the guarded owners under separate restore authorization. Read back their stable `spec` and
+`data` payloads and compare them byte-for-byte with `prior-rule-source.json` and
+`prior-dashboard-source.json`. Follow the live restore with the reviewed repository revert needed
+for durable source ownership.
+
+For a proven first installation, deletion needs separate authorization for exactly the Payment
+PrometheusRule and ConfigMap. Verify exact absence and continued shared-monitoring health. Do not
+delete Grafana/Prometheus releases, PVCs, Alloy, the Payment workload, Java resources, dependencies,
+Kafka progress, statement receipts, accounting entries or another service's assets.
+
+Stop foreground UIs and port-forwards with Ctrl+C and verify their owned processes ended. Remove
+the local evidence directory only after retaining the sanitized ticket evidence required by the
+workflow. Never use broad process, namespace or Kubernetes selectors for cleanup.
+
+## Evidence limits
+
+Retain reviewed base/head/source identities, rendered hashes, server admission and
+apply/read-back results, resource UIDs, full application source/image/tag/digest/runtime/Pod chain,
+Flux source/applied revisions, both worker modes, bounded query/alert outcomes, recovery result and
+owned cleanup. Record source, fixture, disposable and live evidence separately.
+
+Do not retain credentials, Secret values, database URLs, raw errors, event bodies, policy/account
+identifiers, amounts, object keys, statement rows or Kafka record values. Another service's pass,
+a source-only check, a mutable image tag or an enabled/disabled observation is not proof of Payment
+qualification. This runbook grants no live write, worker activation, Java retirement, offset
+mutation or financial-data authority.
