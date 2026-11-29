@@ -1139,7 +1139,10 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
             payment.verify_gateway_route(target, transferred=routing == "unlabeled")
 
 
-@pytest.mark.parametrize("previous_state", ["stopped", "unobserved", "pod", "endpoint"])
+@pytest.mark.parametrize(
+    "previous_state",
+    ["stopped", "unobserved", "pod", "endpoint", "absent", "absent-pod", "absent-endpoint"],
+)
 def test_transfer_requires_the_previous_owner_to_be_stopped(
     monkeypatch: pytest.MonkeyPatch, previous_state: str
 ) -> None:
@@ -1150,14 +1153,16 @@ def test_transfer_requires_the_previous_owner_to_be_stopped(
     target = payment.Target()
 
     def read(*args: str) -> dict:
-        if args == ("get", "deployment", "qa-payment-api-legacy"):
+        if args == ("get", "deployment", "qa-payment-api-legacy", "--ignore-not-found"):
+            if previous_state.startswith("absent"):
+                return {}
             return {
                 "metadata": {"generation": 5},
                 "spec": {"replicas": 0},
                 "status": {"observedGeneration": 4 if previous_state == "unobserved" else 5},
             }
         if args[:2] == ("get", "pods"):
-            return {"items": [{}] if previous_state == "pod" else []}
+            return {"items": [{}] if previous_state.endswith("pod") else []}
         assert args == (
             "get",
             "endpointslices",
@@ -1165,12 +1170,12 @@ def test_transfer_requires_the_previous_owner_to_be_stopped(
             "kubernetes.io/service-name=qa-payment-api-legacy",
         )
         endpoint = {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "old"}}
-        return {"items": [{"endpoints": [endpoint] if previous_state == "endpoint" else []}]}
+        return {"items": [{"endpoints": [endpoint] if previous_state.endswith("endpoint") else []}]}
 
     monkeypatch.setattr(target, "json", read)
 
     # when / then
-    if previous_state == "stopped":
+    if previous_state in {"stopped", "absent"}:
         payment.verify_previous_owner_stopped(target)
     else:
         with pytest.raises(DeploymentError, match="previous Payment"):

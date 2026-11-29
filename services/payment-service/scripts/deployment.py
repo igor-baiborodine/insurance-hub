@@ -1033,15 +1033,15 @@ def verify_gateway_route(target: Target, *, transferred: bool = False) -> None:
 
 def verify_previous_owner_stopped(target: Target) -> None:
     name = f"{target.environment}-payment-api-legacy"
-    deployment = target.json("get", "deployment", name)
-    status = deployment.get("status", {})
-    generation = deployment["metadata"]["generation"]
-    require(
-        deployment["spec"].get("replicas") == 0
-        and status.get("observedGeneration") == generation
-        and status.get("replicas", 0) == 0,
-        "previous Payment Deployment is not stopped",
-    )
+    deployment = target.json("get", "deployment", name, "--ignore-not-found")
+    if deployment:
+        status = deployment.get("status", {})
+        require(
+            deployment["spec"].get("replicas") == 0
+            and status.get("observedGeneration") == deployment["metadata"]["generation"]
+            and status.get("replicas", 0) == 0,
+            "previous Payment Deployment is not stopped",
+        )
     selector = ",".join(f"{key}={value}" for key, value in JAVA_SELECTOR.items())
     require(
         not target.json("get", "pods", "-l", selector)["items"]
