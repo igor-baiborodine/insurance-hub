@@ -899,9 +899,12 @@ def test_java_route_selects_only_ready_java_pods(
         payment.verify_java_route(target, go_pod)
 
 
-@pytest.mark.parametrize("logged", [True, False], ids=["database-ready", "database-unverified"])
-def test_workload_verification_checks_database_readiness(
-    monkeypatch: pytest.MonkeyPatch, logged: bool
+@pytest.mark.parametrize(
+    "scenario",
+    ["database-ready", "database-unverified", "transferred", "stale", "partial", "unreported"],
+)
+def test_workload_verification_checks_startup_and_database_readiness(
+    monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     # given
     monkeypatch.setenv("DEPLOY_ENV", "local-dev")
@@ -911,6 +914,9 @@ def test_workload_verification_checks_database_readiness(
     target = payment.Target()
     target.namespace = "payment-smoke-0123456789ab"
     items = {"ConfigMap": {"data": {"SERVICE_VERSION": "git-0123456789ab"}}}
+    transferred = not scenario.startswith("database-")
+    if transferred:
+        items["ConfigMap"]["data"].update(dict.fromkeys(payment.WORKER_FLAGS, "true"))
     pod = {"metadata": {"name": "go-0", "uid": "uid-0"}}
     started = {
         "msg": "service started",
@@ -921,6 +927,11 @@ def test_workload_verification_checks_database_readiness(
         "deployment_environment_name": "local-dev",
         "service_implementation": "go",
     }
+    if transferred and scenario != "unreported":
+        started.update(
+            event_workers_enabled=scenario in {"transferred", "partial"},
+            statement_imports_enabled=scenario == "transferred",
+        )
 
     class Forward:
         def __init__(self, spec: object, **_kwargs: object) -> None:
@@ -941,10 +952,12 @@ def test_workload_verification_checks_database_readiness(
 
     monkeypatch.setattr(target, "live", lambda *_args, **_kwargs: pod)
     ready = {"msg": "payment database ready", "database_role": "go_payment_writer"}
-    logs = "\n".join(json.dumps(record) for record in [started, *([ready] if logged else [])])
+    records = [started] if scenario == "database-unverified" else [started, ready]
+    logs = "\n".join(json.dumps(record) for record in records)
     monkeypatch.setattr(target, "kubectl", lambda *_args, **_kwargs: logs)
     monkeypatch.setattr(target, "json", lambda *_args, **_kwargs: pytest.fail("Java lookup"))
     monkeypatch.setattr(payment, "OwnedPortForward", Forward)
+    monkeypatch.setattr(payment, "loopback_port", lambda: 12345)
     monkeypatch.setattr(payment, "response", answer)
     monkeypatch.setattr(payment, "verify_direct_rpc", lambda *_args: None)
     java: list[dict] = []
@@ -956,10 +969,18 @@ def test_workload_verification_checks_database_readiness(
     )
     monkeypatch.setattr(payment, "verify_go_service", lambda _target, value: go.append(value))
 
-    if not logged:
+    if scenario == "database-unverified":
         # when / then
         with pytest.raises(DeploymentError, match="writer database connection"):
             payment.verify_workload(target, items)
+        return
+    if transferred:
+        # when / then
+        if scenario == "transferred":
+            assert payment.verify_workload(target, items) == pod
+        else:
+            with pytest.raises(DeploymentError, match="did not start with both workers enabled"):
+                payment.verify_workload(target, items)
         return
 
     # when

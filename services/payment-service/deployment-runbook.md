@@ -28,7 +28,9 @@ health uses port 8081. There is no public Payment ingress or workload token.
 Before readiness, the service checks PostgreSQL as `go_payment_writer`, lists at most one key
 in `payments-import`, and verifies Kafka topic metadata. When the registration worker is
 enabled, it also checks the serving group's committed progress before consuming. Deploy one
-serving replica and use a rollout that does not overlap worker owners.
+serving replica and use a rollout that does not overlap worker owners. Changes to worker flags
+require a new Pod. Deployment verification checks that the running process reported both
+workers enabled at startup when the desired configuration enables them.
 
 | Target | Context | Namespace | Owner |
 | --- | --- | --- | --- |

@@ -477,6 +477,8 @@ func run(
 		slog.String("grpc_address", runtime.grpcListener.Addr().String()),
 		slog.String("http_address", runtime.businessListener.Addr().String()),
 		slog.String("health_address", runtime.managementListener.Addr().String()),
+		slog.Bool("event_workers_enabled", runtime.worker != nil),
+		slog.Bool("statement_imports_enabled", runtime.statementWorker != nil),
 	)
 
 	var serveErr error

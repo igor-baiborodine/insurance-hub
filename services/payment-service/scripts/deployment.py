@@ -923,13 +923,17 @@ def verify_workload(target: Target, items: dict[str, dict]) -> dict:
         "deployment_environment_name": target.environment,
         "service_implementation": "go",
     }
-    require(
-        any(
-            record.get("msg") == "service started" and expected.items() <= record.items()
-            for record in records
-        ),
-        "Payment runtime identity differs",
-    )
+    startups = [
+        record
+        for record in records
+        if record.get("msg") == "service started" and expected.items() <= record.items()
+    ]
+    require(startups, "Payment runtime identity differs")
+    if transfer_active(items["ConfigMap"]["data"]):
+        require(
+            all(startups[-1].get(flag.lower()) is True for flag in WORKER_FLAGS),
+            "Payment Pod did not start with both workers enabled",
+        )
     # Startup checked PostgreSQL, MinIO and Kafka metadata before readiness from inside this Pod.
     require(
         any(
