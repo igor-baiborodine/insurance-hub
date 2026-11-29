@@ -413,17 +413,20 @@ def test_render_keeps_statement_schedule_isolated_and_inactive(
     assert data["STATEMENT_IMPORT_INTERVAL"] == interval
 
 
-@pytest.mark.parametrize("imports", ["false", "true"])
-def test_render_requires_both_worker_flags_for_transfer(imports: str) -> None:
+@pytest.mark.parametrize("event,imports", [("true", "false"), (None, "true"), ("true", "true")])
+def test_render_requires_both_worker_flags_for_transfer(event: str | None, imports: str) -> None:
     # given
     items = payment.validate_render("qa", payment.render("qa"))
-    items["ConfigMap"]["data"].update(
-        {"EVENT_WORKERS_ENABLED": "true", "STATEMENT_IMPORTS_ENABLED": imports}
-    )
+    data = items["ConfigMap"]["data"]
+    data["STATEMENT_IMPORTS_ENABLED"] = imports
+    if event is None:
+        data.pop("EVENT_WORKERS_ENABLED", None)
+    else:
+        data["EVENT_WORKERS_ENABLED"] = event
     rendered = yaml.safe_dump_all(items.values())
 
     # when / then
-    if imports == "false":
+    if event != imports:
         with pytest.raises(DeploymentError, match="worker flags"):
             payment.validate_render("qa", rendered)
     else:
@@ -893,6 +896,33 @@ def test_gateway_route_rejects_go_payment_upstream(
     # when / then
     with pytest.raises(DeploymentError, match="gateway Payment upstream"):
         payment.check_gateway_route(environment)
+
+
+@pytest.mark.parametrize(
+    "upstream,accepted",
+    [
+        ("http://qa-payment-api.qa-svc.svc.cluster.local:80", True),
+        ("http://qa-payment-api-legacy.qa-svc.svc.cluster.local:80", False),
+    ],
+)
+def test_transferred_gateway_render_requires_private_go_upstream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream: str, accepted: bool
+) -> None:
+    # given
+    override = tmp_path / "application.yml"
+    override.write_text(
+        yaml.safe_dump(
+            {"micronaut": {"http": {"services": {"payment-service": {"urls": [upstream]}}}}}
+        )
+    )
+    monkeypatch.setattr(payment, "GATEWAY_OVERRIDE", str(override))
+
+    # when / then
+    if accepted:
+        payment.check_gateway_route("qa", transferred=True)
+    else:
+        with pytest.raises(DeploymentError, match="must select only the private Go Service"):
+            payment.check_gateway_route("qa", transferred=True)
 
 
 @pytest.mark.parametrize("go_endpoint", [False, True])
