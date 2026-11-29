@@ -10,6 +10,8 @@
 
 # Insurance Hub
 
+Follow the migration from Java to Go in the blog series [Insurance Hub: The Way to Go](https://www.kiroule.com/series/insurance-hub-the-way-to-go/).
+
 [![Go version](https://img.shields.io/github/go-mod/go-version/igor-baiborodine/insurance-hub/main?filename=services%2Fproduct-service%2Fgo.mod&label=Go)](services/product-service/go.mod)
 [![Go Module PR Check](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-pr-mod.yml/badge.svg?event=pull_request)](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-pr-mod.yml)
 [![Go Report Card](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-report-card.yml/badge.svg?branch=main)](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-report-card.yml)
@@ -78,4 +80,4 @@ An offer uses two synchronous calls. Policy reads the product definition from Pr
 2. Start with the [Product README](services/product-service/README.md) for a small end-to-end example. It follows a catalog read from HTTP through gRPC to PostgreSQL and links to the deployment and observability runbooks. The [module guide](docs/go-module-topology.md) covers the other services, shared libraries, scaffold, and CI checks.
 3. To run the platform, use the [cluster setup guide](k8s/base-cluster-how-tos.md) for local-dev on Kind or QA on K3s. The [cluster application guide](k8s/cluster-apps-how-tos.md) covers shared dependencies, Flux delivery in QA, and monitoring with Alloy, Prometheus, Loki, Tempo, and Grafana.
 
-The [business flows](docs/business-flows/) describe the insurance workflows behind the services. The [original application README](legacy/README.md) and the [Insurance Hub: The Way to Go series](https://www.kiroule.com/series/insurance-hub-the-way-to-go/) document the project's starting point and migration history.
+The [business flows](docs/business-flows/) describe the insurance workflows behind the services. The [original application README](legacy/README.md) documents the project's starting point.
