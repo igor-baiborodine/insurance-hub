@@ -4,9 +4,6 @@ metadata:
   name: payment-api
 spec:
   template:
-    metadata:
-      annotations:
-        insurance-hub.io/payment-workers-enabled: "false"
     spec:
       containers:
         - name: payment-api

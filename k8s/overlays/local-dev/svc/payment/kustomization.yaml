@@ -53,13 +53,3 @@ replacements:
           - spec.template.metadata.labels.app\.kubernetes\.io/version
         options:
           create: true
-  - source:
-      kind: ConfigMap
-      name: payment-config
-      fieldPath: data.EVENT_WORKERS_ENABLED
-    targets:
-      - select:
-          kind: Deployment
-          name: payment-api
-        fieldPaths:
-          - spec.template.metadata.annotations.insurance-hub\.io/payment-workers-enabled
