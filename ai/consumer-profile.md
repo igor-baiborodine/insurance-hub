@@ -160,8 +160,8 @@ or modify the dependency to repair a check; change its upstream source through a
 
 ## Legacy Java selection
 
-Select shared Java router/development/formatting/validation and affected architecture/API/test
-routes together with [local Java rules](rules/java-rules.md). `styles.java` is `local`.
+Select the [shared Java router](framework/rules/java/README.md), development, formatting and
+validation rules, and affected architecture, API and test routes. `styles.java` is `local`.
 Google Java Style, its gates and migration are excluded throughout Insurance Hub, including new
 and modified Java/tests. Keep existing module formatting, Micronaut, DTO validation, constructor
 injection, API/service boundaries, JUnit nested groups, `happyPath` and existing scenario naming.

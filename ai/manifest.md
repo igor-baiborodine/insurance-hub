@@ -16,10 +16,10 @@
 selected components and command capabilities; [consumer-profile.md](consumer-profile.md) owns
 Insurance Hub conventions, migration context, tool owners and language selections.
 
-The only local rule files are [infrastructure guidance](rules/infrastructure-rules.md), which
-selects this repository's operational runbooks, and [legacy Java conventions](rules/java-rules.md),
-which retain existing module style and testing conventions. Local rules may extend shared guidance
-or select supported conventions. Resolve apparent conflicts under the root guide before work.
+The [local infrastructure rules](rules/infrastructure-rules.md) select this repository's
+operational runbooks. Java guidance comes from the shared framework and the consumer profile's
+[legacy Java selection](consumer-profile.md#legacy-java-selection). Local rules may extend shared
+guidance or select supported conventions. Resolve apparent conflicts under the root guide before work.
 
 ## Shared source and client discovery
 
