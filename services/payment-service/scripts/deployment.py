@@ -47,7 +47,7 @@ KAFKA_PORT = 9093
 BUSINESS_CLIENT_LABEL = "insurance-hub.io/payment-business-client"
 DATABASE_CONFIG = {"DB_MAX_CONNS": "4", "DB_CONNECT_TIMEOUT": "3s", "DB_QUERY_TIMEOUT": "1s"}
 MINIO_CONFIG = {"MINIO_BUCKET": "payments-import", "MINIO_FETCH_TIMEOUT": "3s"}
-STATEMENT_CONFIG = {"STATEMENT_IMPORTS_ENABLED": "false"}
+WORKER_FLAGS = ("EVENT_WORKERS_ENABLED", "STATEMENT_IMPORTS_ENABLED")
 WRITER_CA_DIRECTORY = "/etc/payment-service/postgres"
 MINIO_CA_DIRECTORY = "/etc/payment-service/minio"
 KAFKA_CA_DIRECTORY = "/etc/payment-service/kafka"
@@ -88,7 +88,6 @@ status=$(curl --silent --show-error --max-time 5 --output /dev/null \
 [ "$status" = 500 ] || exit 1
 echo "Payment missing account response passed"
 """
-# Agents keep reaching Java Payment through the gateway; the Go workload has no gateway upstream.
 JAVA_SELECTOR = {
     "app.kubernetes.io/name": "payment-api-legacy",
     "app.kubernetes.io/component": "api",
@@ -393,7 +392,11 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
     }
     expected_data.update(DATABASE_CONFIG)
     expected_data.update(MINIO_CONFIG)
-    expected_data.update(STATEMENT_CONFIG)
+    # Both workers stay disabled on the private candidate, and both run after transfer.
+    transferred = transfer_active(data)
+    expected_data[WORKER_FLAGS[1]] = "true" if transferred else "false"
+    if WORKER_FLAGS[0] in data:
+        expected_data[WORKER_FLAGS[0]] = expected_data[WORKER_FLAGS[1]]
     expected_data["STATEMENT_IMPORT_INTERVAL"] = "3m" if environment == "local-dev" else "8h"
     expected_data.update(
         {
@@ -475,13 +478,33 @@ def gateway_services(relative: str) -> dict:
     return document.get("micronaut", {}).get("http", {}).get("services", {})
 
 
-def check_gateway_route(environment: str) -> None:
+def transfer_active(data: dict) -> bool:
+    flags = tuple(data.get(flag, "false") for flag in WORKER_FLAGS)
+    require(
+        flags in (("false", "false"), ("true", "true")),
+        "Payment worker flags must both be off or both be on",
+    )
+    return flags == ("true", "true")
+
+
+def payment_upstream(environment: str, namespace: str) -> dict:
+    return {"urls": [f"http://{environment}-payment-api.{namespace}.svc.cluster.local:80"]}
+
+
+def check_gateway_route(environment: str, *, transferred: bool = False) -> None:
     profile = gateway_services(GATEWAY_PROFILE.format(environment=environment))
     override = gateway_services(GATEWAY_OVERRIDE.format(environment=environment))
-    require(
-        "payment-service" not in profile and "payment-service" not in override,
-        "gateway Payment upstream must remain the unchanged Java route",
-    )
+    require("payment-service" not in profile, "gateway profile defines a Payment upstream")
+    if transferred:
+        namespace = target_record(ROOT, service_record(ROOT, "payment"), environment)["namespace"]
+        require(
+            override.get("payment-service") == payment_upstream(environment, namespace),
+            "gateway Payment upstream must select only the private Go Service",
+        )
+    else:
+        require(
+            "payment-service" not in override, "gateway Payment upstream changed before transfer"
+        )
 
 
 def check_render() -> None:
@@ -490,7 +513,7 @@ def check_render() -> None:
     ]
     for environment in ("local-dev", "qa"):
         items = validate_render(environment, render(environment))
-        check_gateway_route(environment)
+        check_gateway_route(environment, transferred=transfer_active(items["ConfigMap"]["data"]))
         if environment == "qa":
             qa_activation(resources, items)
 
@@ -638,6 +661,16 @@ class Target:
         require(len(pods) == 1, "expected exactly one selected Payment Pod")
         pod = pods[0]
         statuses = pod["status"].get("containerStatuses", [])
+        if transfer_active(items["ConfigMap"]["data"]):
+            running_container = pod["spec"]["containers"][0]
+            desired_container = desired["spec"]["containers"][0]
+            require(
+                running_container.get("envFrom") == desired_container.get("envFrom")
+                and not any(
+                    entry.get("name") in WORKER_FLAGS for entry in running_container.get("env", [])
+                ),
+                "Payment Pod worker configuration differs",
+            )
         digest = image_id(self, image)
         require(
             pod["metadata"]["labels"].get(VERSION_LABEL) == version
@@ -812,10 +845,15 @@ def verify_direct_rpc(module_path: str, port: int) -> None:
 
 
 def verify(target: Target, items: dict[str, dict]) -> None:
-    """Accept an environment: the private workload plus Java coexistence."""
+    """Accept the private candidate or the transferred workload, not a mixed state."""
+    transferred = transfer_active(items["ConfigMap"]["data"])
     pod = verify_workload(target, items)
-    verify_gateway_route(target)
-    verify_java_route(target, pod)
+    if transferred:
+        verify_gateway_route(target, transferred=True)
+        verify_previous_owner_stopped(target)
+    else:
+        verify_gateway_route(target)
+        verify_java_route(target, pod)
     verify_go_service(target, pod)
 
 
@@ -930,7 +968,7 @@ def mounted_config(target: Target, pod: dict, path: str) -> dict:
         raise lifecycle.DeploymentError(f"gateway config file {path} is unreadable") from error
 
 
-def verify_gateway_route(target: Target) -> None:
+def verify_gateway_route(target: Target, *, transferred: bool = False) -> None:
     """Observe each serving gateway Pod's effective Payment destination without mutation."""
     service = f"{target.environment}-agent-portal-gateway-legacy"
     names = ready_endpoint_pods(target, service)
@@ -950,16 +988,39 @@ def verify_gateway_route(target: Target) -> None:
             ),
             "gateway environment may override the Payment upstream",
         )
+        upstreams = []
         for path in filter(None, (env.get("MICRONAUT_CONFIG_FILES") or "").split(",")):
             services = mounted_config(target, pod, path.strip())
             services = services.get("micronaut", {}).get("http", {}).get("services", {})
+            if "payment-service" in services:
+                upstreams.append(services["payment-service"])
+        if transferred:
             require(
-                "payment-service" not in services,
-                f"gateway config file {path} overrides the Payment upstream",
+                pod.get("metadata", {}).get("labels", {}).get(BUSINESS_CLIENT_LABEL) == "true"
+                and upstreams == [payment_upstream(target.environment, target.namespace)],
+                "gateway Payment upstream or private caller identity differs",
             )
-    print(
-        f"Gateway Pods {names} use the {target.environment} profile without a Payment upstream "
-        "override"
+        else:
+            require(not upstreams, "gateway config file overrides the Payment upstream")
+    print(f"Gateway Pods {names} match the expected Payment route configuration")
+
+
+def verify_previous_owner_stopped(target: Target) -> None:
+    name = f"{target.environment}-payment-api-legacy"
+    deployment = target.json("get", "deployment", name)
+    status = deployment.get("status", {})
+    generation = deployment["metadata"]["generation"]
+    require(
+        deployment["spec"].get("replicas") == 0
+        and status.get("observedGeneration") == generation
+        and status.get("replicas", 0) == 0,
+        "previous Payment Deployment is not stopped",
+    )
+    selector = ",".join(f"{key}={value}" for key, value in JAVA_SELECTOR.items())
+    require(
+        not target.json("get", "pods", "-l", selector)["items"]
+        and not ready_endpoint_pods(target, name),
+        "previous Payment Pods or ready endpoints still exist",
     )
 
 

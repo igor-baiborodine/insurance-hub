@@ -381,6 +381,23 @@ def test_render_keeps_statement_schedule_isolated_and_inactive(
     assert data["STATEMENT_IMPORT_INTERVAL"] == interval
 
 
+@pytest.mark.parametrize("imports", ["false", "true"])
+def test_render_requires_both_worker_flags_for_transfer(imports: str) -> None:
+    # given
+    items = payment.validate_render("qa", payment.render("qa"))
+    items["ConfigMap"]["data"].update(
+        {"EVENT_WORKERS_ENABLED": "true", "STATEMENT_IMPORTS_ENABLED": imports}
+    )
+    rendered = yaml.safe_dump_all(items.values())
+
+    # when / then
+    if imports == "false":
+        with pytest.raises(DeploymentError, match="worker flags"):
+            payment.validate_render("qa", rendered)
+    else:
+        assert payment.validate_render("qa", rendered) == items
+
+
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 def test_service_specific_namespace_is_rejected(
     monkeypatch: pytest.MonkeyPatch, environment: str
@@ -918,7 +935,9 @@ def test_workload_verification_checks_database_readiness(
     assert go == [pod]
 
 
-@pytest.mark.parametrize("routing", ["java", "config-file", "environment", "profile"])
+@pytest.mark.parametrize(
+    "routing", ["java", "config-file", "environment", "profile", "transferred", "unlabeled"]
+)
 def test_gateway_route_observes_effective_destination_beside_healthy_java(
     monkeypatch: pytest.MonkeyPatch, routing: str
 ) -> None:
@@ -930,6 +949,10 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
     services = {"product-service": {"urls": ["http://qa-product-api.qa-svc.svc.cluster.local:80"]}}
     if routing == "config-file":
         services["payment-service"] = {"urls": ["http://qa-payment-api:80"]}
+    if routing in {"transferred", "unlabeled"}:
+        services["payment-service"] = {
+            "urls": ["http://qa-payment-api.qa-svc.svc.cluster.local:80"]
+        }
     env = [
         {"name": "MICRONAUT_ENVIRONMENTS", "value": "local-dev" if routing == "profile" else "qa"},
         {"name": "MICRONAUT_CONFIG_FILES", "value": "/etc/product-route/application.yml"},
@@ -937,6 +960,9 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
     if routing == "environment":
         env.append({"name": "MICRONAUT_HTTP_SERVICES_PAYMENT_SERVICE_URLS", "value": "http://x"})
     gateway_pod = {
+        "metadata": {
+            "labels": {payment.BUSINESS_CLIENT_LABEL: str(routing != "unlabeled").lower()}
+        },
         "spec": {
             "containers": [
                 {
@@ -947,7 +973,7 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
                 }
             ],
             "volumes": [{"name": "route", "configMap": {"name": "qa-gateway-route"}}],
-        }
+        },
     }
     override = {"micronaut": {"http": {"services": services}}}
 
@@ -983,9 +1009,51 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
     # then
     if routing == "java":
         payment.verify_gateway_route(target)
+        with pytest.raises(DeploymentError, match="Payment upstream"):
+            payment.verify_gateway_route(target, transferred=True)
+    elif routing == "transferred":
+        payment.verify_gateway_route(target, transferred=True)
     else:
         with pytest.raises(DeploymentError, match="Payment upstream"):
-            payment.verify_gateway_route(target)
+            payment.verify_gateway_route(target, transferred=routing == "unlabeled")
+
+
+@pytest.mark.parametrize("previous_state", ["stopped", "unobserved", "pod", "endpoint"])
+def test_transfer_requires_the_previous_owner_to_be_stopped(
+    monkeypatch: pytest.MonkeyPatch, previous_state: str
+) -> None:
+    # given
+    monkeypatch.setenv("DEPLOY_ENV", "qa")
+    monkeypatch.setenv("DEPLOY_CONTEXT", "qa-insurance-hub")
+    monkeypatch.setenv("DEPLOY_SVC_NS", "qa-svc")
+    target = payment.Target()
+
+    def read(*args: str) -> dict:
+        if args == ("get", "deployment", "qa-payment-api-legacy"):
+            return {
+                "metadata": {"generation": 5},
+                "spec": {"replicas": 0},
+                "status": {"observedGeneration": 4 if previous_state == "unobserved" else 5},
+            }
+        if args[:2] == ("get", "pods"):
+            return {"items": [{}] if previous_state == "pod" else []}
+        assert args == (
+            "get",
+            "endpointslices",
+            "-l",
+            "kubernetes.io/service-name=qa-payment-api-legacy",
+        )
+        endpoint = {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "old"}}
+        return {"items": [{"endpoints": [endpoint] if previous_state == "endpoint" else []}]}
+
+    monkeypatch.setattr(target, "json", read)
+
+    # when / then
+    if previous_state == "stopped":
+        payment.verify_previous_owner_stopped(target)
+    else:
+        with pytest.raises(DeploymentError, match="previous Payment"):
+            payment.verify_previous_owner_stopped(target)
 
 
 @pytest.mark.parametrize(
