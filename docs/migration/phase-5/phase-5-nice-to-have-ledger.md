@@ -5,6 +5,8 @@
   - [Maintaining the ledger](#maintaining-the-ledger)
   - [Policy service](#policy-service)
     - [phase-5-N01 Policy command idempotency](#phase-5-n01-policy-command-idempotency)
+  - [Pricing service](#pricing-service)
+    - [phase-5-N02 Analyst-managed tariffs](#phase-5-n02-analyst-managed-tariffs)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
@@ -95,3 +97,45 @@ Focused HTTP and gRPC checks verify identity propagation and sanitized conflicts
 Envoy/Linkerd route proves that retry configuration cannot replay a mutation unless the
 idempotency contract is active. Evidence compares aggregate, version, cover, command, and outbox
 counts without retaining request payloads, command identities, or personal data.
+
+## Pricing service
+
+The [original container diagram](../../go-c4-diagrams/container/insurance-hub-container-diagram.puml)
+proposed Tarantool for tariff storage. Today [Pricing](../../../services/pricing-service/README.md)
+reads ordered rules from PostgreSQL, evaluates their expressions with the
+[Go MVEL library](../../../libs/mvel/README.md), and seeds an embedded catalog during deployment.
+
+| Ledger ID | Improvement | Status | Follow-up ticket or disposition |
+| --- | --- | --- | --- |
+| [phase-5-N02](#phase-5-n02-analyst-managed-tariffs) | Analyst-managed tariffs and final premium calculation | Deferred | Unassigned |
+
+### phase-5-N02 Analyst-managed tariffs
+
+**Requirement.** Give authorized pricing analysts or administrators an editor to draft an ordered
+tariff decision table, compare sample quotes against the active revision, and publish it with an
+effective date. Routine changes to rates, conditions and rule order should take effect without a
+code change or service or library release. Publish each revision atomically, record who published
+it, and retain its ID with the quoted cover premiums and total on the offer. Once the same workflow
+can publish the first live tariff, retire the deployment seeder and keep sample tariffs as fixtures.
+
+Evaluate Tarantool as a rating engine: a stable Lua function would select the applicable revision
+and calculate the final cover premiums and total using exact decimal arithmetic. Analysts would
+edit table entries through the same interface for every revision. Compare this with evaluating the
+same tables in Go over PostgreSQL. Either design could remove Pricing’s dependency on `libs/mvel`
+if the tables express the supported tariffs and preserve their behavior.
+
+**Why deferred.** The current service delivers the accepted quote contract. Analyst publication
+introduces a new business capability. Tarantool would also introduce a datastore and a Lua runtime
+for the team to operate.
+
+**Reconsider when** a pricing owner needs to change a tariff independently of a software release.
+Agree which changes analysts may publish and which date selects the revision for a quote.
+
+**Acceptance evidence.** Compare both approaches against the
+[four reference tariffs](../../../services/pricing-service/internal/administration/testdata/accepted-tariffs.json).
+Check first-matching base rules, ordered markups, half-up rounding per cover after each markup,
+totals, and a representative invalid input. In an analyst walkthrough, change the European travel
+rate for cover C1 from 26 to 27. For two adults, preview a change from 52 to 54 and verify an
+unaffected destination. Publish the revision, reproduce an earlier offer at its original premium,
+and show that a later service deployment preserves the published rules. Record the chosen engine
+and the maintenance and operational trade-offs that justified it.
