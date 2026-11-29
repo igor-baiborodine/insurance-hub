@@ -1,7 +1,7 @@
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
-- [Product Go deployment and database-initialization runbook](#product-go-deployment-and-database-initialization-runbook)
+- [Product deployment and database initialization](#product-deployment-and-database-initialization)
   - [Ownership and release contract](#ownership-and-release-contract)
   - [Time and lifecycle budgets](#time-and-lifecycle-budgets)
   - [Repository and disposable validation](#repository-and-disposable-validation)
@@ -12,25 +12,25 @@
     - [Advance a manifest-only QA source](#advance-a-manifest-only-qa-source)
     - [Retry the same QA release](#retry-the-same-qa-release)
   - [Operate and verify QA](#operate-and-verify-qa)
+  - [Verify API access](#verify-api-access)
   - [Abort, stop, and restoration](#abort-stop-and-restoration)
   - [Credential rotation and revocation](#credential-rotation-and-revocation)
   - [Evidence and handoff](#evidence-and-handoff)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
-# Product Go deployment and database-initialization runbook
+# Product deployment and database initialization
 
-This runbook covers the Product Go API and the explicit Product schema/catalog administration
-introduced by issue #190. Java Product is absent from current local-dev and QA desired state. Its
-historical schema and fixtures remain compatibility evidence, but no Java workload owns startup DDL,
-seeding, fallback, or recovery.
+Use this runbook to provision Product database access, deploy the catalog API, verify a release,
+or recover from an initialization or rollout failure. Run commands from the repository root.
+Prepare the pinned tools and the target cluster using [CONTRIBUTING](../../CONTRIBUTING.md) and
+the [cluster setup guide](../../k8s/cluster-apps-how-tos.md). Use the
+[service resource administration guide](../../docs/migration/phase-4/go-service-resource-administration.md)
+for the shared role and Secret interface.
 
-The API starts with the reader Secret only. Database migration and base-catalog seeding run in a
-separate bounded Job before the matching API release. Merging the administration assets or a QA
-release change does not authorize a live operation. Local-dev and QA validation are separate,
-sequential operations and require the environment scope stated in the issue #190 delivery plan.
-The service-local interface follows the
-[Go service resource administration guide](../go-service-resource-administration.md).
+The API uses only the reader Secret. Database migration and base-catalog seeding run in a separate
+bounded Job before the matching API release. Verify local-dev and QA independently with access to
+the selected environment. Merging repository changes does not authorize manual cluster operations.
 
 ## Ownership and release contract
 
@@ -107,6 +107,7 @@ source revision, image, catalog, roles, and unexpected writers after every switc
 | Data namespace | `local-dev-all` | `qa-data` |
 | CNPG cluster | `local-dev-postgres-product` | `qa-postgres-product` |
 | Database host | `local-dev-postgres-product-rw.local-dev-all.svc.cluster.local` | `qa-postgres-product-rw.qa-data.svc.cluster.local` |
+| Reader Secret | `local-dev-postgres-product-reader-creds` | `qa-postgres-product-reader-creds` |
 | API image | Reviewed local version/revision tag | Published semantic tag and recorded digest |
 
 Export one complete selection. For local-dev:
@@ -127,9 +128,16 @@ export PRODUCT_RESOURCE_READER_SECRET=local-dev-postgres-product-reader-creds
 export PRODUCT_RESOURCE_DB_HOST=local-dev-postgres-product-rw.local-dev-all.svc.cluster.local
 ```
 
-Use the QA column for QA. Set `DEPLOY_SOURCE_REVISION` to the full revision actually reported by
-Flux when running QA status/verification. The deployment tool never changes the active context or
-namespace and rejects coordinates that differ from the selected environment.
+For QA, replace every environment-specific value above with the QA column and set the release
+source and image variables as shown in
+[Operate and verify QA](#operate-and-verify-qa). The deployment tool never changes the active
+context or namespace and rejects coordinates that differ from the selected environment.
+
+```sh
+kubectl config use-context "$DEPLOY_CONTEXT"
+kubectl config set-context --current --namespace="$DEPLOY_SVC_NS"
+kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_DATA_NS" get cluster "$PRODUCT_RESOURCE_CLUSTER"
+```
 
 Before administration, confirm that no unexpected writer/session or role membership can interfere.
 Stop and report a mismatch. Do not scale, fence, delete, or repair an unexpected workload
@@ -181,10 +189,13 @@ operations during startup.
 
 ## Build and initialize local-dev
 
-Build and inspect the intended image, tag it with the local release convention, and load it:
+Set `DEPLOY_IMAGE_REF` to the exact tag selected by the local-dev overlay. Build and inspect the
+image from the source revision named by that tag. If it differs from the deployment checkout,
+build in a separate checkout at that revision and return to the deployment checkout before
+preflight and loading:
 
 ```sh
-make go-svc-image-check SVC_NAME=product
+make go-svc-image-check SVC_NAME=product IMAGE_TAG="${DEPLOY_IMAGE_REF##*:}"
 make go-svc-deploy-check SVC_NAME=product
 make go-svc-deploy-preflight SVC_NAME=product
 make go-svc-image-load SVC_NAME=product
@@ -234,11 +245,10 @@ The administration Kustomize roots are `k8s/apps/svc/product/base/administration
 `k8s/overlays/<environment>/svc/product/administration`. Parent API kustomizations deliberately
 exclude those directories from `resources`; directory nesting does not enroll a Job in API rollout.
 
-The root `k8s/flux/qa/kustomization.yaml` includes only `./flux-system`, so the generated Product
-tuple is dormant. Confirm the release source SHA, image digest, migration/catalog hashes, normalized
+The [QA Flux root](../../k8s/flux/qa/kustomization.yaml) includes the Product bundle. Before
+advancing it, confirm the release source SHA, image digest, migration/catalog hashes, normalized
 timeout, target and credential revisions, Job name, source references, API dependency, and absence
-of mutable tags in the tuple. A successful release workflow does not prove QA pull access or grant
-authorization for activation.
+of mutable tags. A successful release workflow does not prove QA can pull the image.
 
 ### Advance a manifest-only QA source
 
@@ -352,10 +362,12 @@ release bundle through the normal Git workflow, then let Flux reconcile; do not 
 API directly. Observe the exact source, prerequisite, and stable API owners:
 
 ```sh
-kubectl --context qa-insurance-hub -n flux-system get gitrepository qa-product-release-<id>
+release_source='qa-product-release-<id>'
+initialization_job='qa-product-init-<id>-a<attempt>'
+kubectl --context qa-insurance-hub -n flux-system get gitrepository "$release_source"
 kubectl --context qa-insurance-hub -n flux-system get kustomization \
-  qa-product-init-<id>-a<attempt> qa-product-api
-kubectl --context qa-insurance-hub -n qa-svc get job qa-product-init-<id>-a<attempt>
+  "$initialization_job" qa-product-api
+kubectl --context qa-insurance-hub -n qa-svc get job "$initialization_job"
 ```
 
 Require the source revision and applied revisions to match the tuple, the exact Job to complete,
@@ -364,16 +376,48 @@ digest, role proof, schema/history, accepted catalog identity, gateway reads, Ne
 stable resource UIDs. Then run the guarded QA status and verification commands with the complete QA
 selection. Direct QA deployment, image load, and stop remain forbidden.
 
-Set `DEPLOY_IMAGE_DIGEST` to the digest the release workflow recorded for the reviewed release, the
-same value as `qa-product-api`'s `images[0].digest`. Status and verification reject a missing or
-malformed value before reading the cluster. Every running, non-terminating `product-api` Pod must
+Set `DEPLOY_SOURCE_REVISION` to the full Product release source commit reported by Flux and
+`DEPLOY_IMAGE_DIGEST` to the same digest as `qa-product-api`'s `images[0].digest`. Every running, non-terminating `product-api` Pod must
 report that digest as its `imageID`, either bare or repository-qualified (`<repository>@<digest>`):
 
 ```sh
+export DEPLOY_SOURCE_REVISION='<full-product-release-source-commit>'
 export DEPLOY_IMAGE_DIGEST='sha256:<64-hex-release-digest>'
+export DEPLOY_IMAGE_REF="ghcr.io/igor-baiborodine/insurance-hub/product-api@$DEPLOY_IMAGE_DIGEST"
 make go-svc-deploy-status SVC_NAME=product
 make go-svc-deploy-verify SVC_NAME=product
 ```
+
+## Verify API access
+
+The deploy verifier checks rendered and live access resources, the restricted database reader,
+and catalog reads. For a separate HTTP/gRPC probe against a running instance, select the same
+Kubernetes context and service namespace. Start these loopback-only forwards in separate
+terminals with the same environment selection. Change the local ports if they are in use.
+
+```sh
+kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_SVC_NS" port-forward \
+  --address 127.0.0.1 "svc/${DEPLOY_ENV}-product-api" 18080:80 19090:9090
+```
+
+```sh
+kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_SVC_NS" port-forward \
+  --address 127.0.0.1 "svc/${DEPLOY_ENV}-product-api-management" 18081:8081
+```
+
+```sh
+unset PRODUCT_DATABASE_URL
+export PRODUCT_SECURITY_EXPECTED_ENV="$DEPLOY_ENV"
+export PRODUCT_SECURITY_TARGET_CONTEXT="$DEPLOY_CONTEXT"
+export PRODUCT_SECURITY_TARGET_NAMESPACE="$DEPLOY_SVC_NS"
+export PRODUCT_SECURITY_HTTP_ENDPOINT='http://127.0.0.1:18080'
+export PRODUCT_SECURITY_GRPC_ENDPOINT='127.0.0.1:19090'
+export PRODUCT_SECURITY_HEALTH_ENDPOINT='http://127.0.0.1:18081'
+make -C services/product-service security-verify
+```
+
+Close any forwards you opened. Endpoint probes do not establish caller isolation on their own.
+Verify the live NetworkPolicy and gateway allowlist separately using the deploy verifier.
 
 ## Abort, stop, and restoration
 
@@ -390,7 +434,7 @@ For an initialization failure:
 4. Reconcile and prove safe replay plus unchanged pre-existing catalog values.
 
 API rollback selects a previously qualified Go image compatible with migration version 1. It does
-not roll back schema, delete history, reseed over existing rows, or restart Java. Backup restoration
+not roll back schema, delete history, or reseed over existing rows. Backup restoration
 is a separate platform operation. Keep the current and immediately previous successful release and
 all unresolved failures. Prune older release Jobs/sources only after no dependency references them
 and required evidence is retained.
@@ -432,7 +476,7 @@ preserving schema, history, and catalog data. It is not routine cleanup after a 
 
 ## Evidence and handoff
 
-Keep sanitized evidence in the resolved issue #190 artifact directory. Record UTC time, context and
+Keep a sanitized operation record. Include UTC time, context and
 namespaces, CNPG name/UID, target-contract and credential revisions, full source revision, image
 reference/digest/ID, migration/catalog hashes, normalized timeout, release ID and attempt, Flux
 source/applied revisions, Job UID/result, API Pod UIDs, role/SQLSTATE proof, schema/history/catalog

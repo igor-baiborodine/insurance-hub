@@ -21,19 +21,17 @@
 
 # Product observability runbook
 
-This runbook operates the issue #135 Go Product telemetry pilot. The normative signal, identity,
-cardinality, budget, and ownership decisions remain in the
-[Product observability design contract](observability-contract.md). Use this document for
-preflight, staged delivery, verification, investigation, rollback, and evidence collection.
+Use this runbook to validate Product telemetry, provision QA monitoring, investigate alerts, or
+recover from a telemetry regression. Run commands from the repository root. Prepare the pinned
+tools and Docker for disposable checks using [CONTRIBUTING](../../CONTRIBUTING.md). For QA
+work, use the [deployment runbook](deployment-runbook.md) to identify the exact Product release
+and the [cluster procedures](../../k8s/cluster-apps-how-tos.md#observability-qa) for shared monitoring.
 
-The Go Product service remains an internal migration candidate. Product code and QA configuration
-are reconciled from canonical `main` by Flux. Prometheus/Grafana and Alloy are maintained through
-their pinned Helm owners in [`k8s/Makefile`](../../../../k8s/Makefile). Product rules and the
-dashboard are separate repository assets applied through guarded Make targets. Test and
-verification targets and their exclusive variables live in
-[`k8s/tests/validation.mk`](../../../../k8s/tests/validation.mk), which the repository root Makefile
-includes explicitly. Do not edit live ConfigMaps, Prometheus resources, dashboards, or Product
-workloads by hand.
+Flux owns the Product workload. Prometheus/Grafana and Alloy use the Helm targets in
+[`k8s/Makefile`](../../k8s/Makefile); Product rules and dashboards use their guarded apply targets.
+The repository root Makefile includes the validation targets in
+[`k8s/tests/validation.mk`](../../k8s/tests/validation.mk). Do not edit live configuration,
+monitoring assets, or workloads by hand.
 
 ## Signal paths and ownership
 
@@ -42,11 +40,9 @@ flowchart LR
     Product[Go Product] -->|OTLP gRPC: traces and metrics| Alloy[Grafana Alloy]
     Product -->|JSON stdout| PodLog[Pod log files]
     PodLog --> Alloy
-    Gateway[Java gateway Zipkin] --> Alloy
     Alloy -->|OTLP| Tempo[Tempo]
     Alloy -->|remote write| Prometheus[Prometheus]
     Alloy -->|Loki write| Loki[Loki]
-    Alloy -->|transitional Zipkin export| Zipkin[Zipkin]
     Prometheus --> Grafana[Grafana dashboard and alerts]
     Loki --> Grafana
     Tempo --> Grafana
@@ -54,7 +50,7 @@ flowchart LR
 
 | Concern | Durable owner | Live owner |
 | --- | --- | --- |
-| Product instrumentation and configuration | `services/product-service/` and `k8s/apps/svc/product/` overlays | Product release plus Flux `qa-svc` |
+| Product instrumentation and configuration | `services/product-service/` and `k8s/apps/svc/product/` overlays | Product release plus Flux `qa-product-api` |
 | Alloy program, image, chart, and RBAC | `k8s/overlays/qa/infra/alloy/` and `k8s/Makefile` | Helm release `qa-alloy` |
 | Prometheus/Grafana base | `k8s/overlays/qa/infra/prometheus/` and `k8s/Makefile` | Helm release `qa-prometheus` |
 | Product alerts | `k8s/observability/services/product/alerts.yaml` | Guarded `prometheus-rules-apply` target |
@@ -74,7 +70,7 @@ telemetry through the internal Alloy OTLP/gRPC endpoint and requires a fixed ide
 | Setting | Disabled mode | Enabled QA mode |
 | --- | --- | --- |
 | `OTEL_ENABLED` | `false` | `true` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Unset or ignored | Internal `qa-alloy.qa-monitoring.svc` HTTP endpoint |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Unset or ignored | `http://qa-alloy.qa-monitoring.svc.cluster.local:4317` |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | `2s` default | `2s` |
 | `DEPLOYMENT_ENVIRONMENT` | `development` | `qa` |
 | `SERVICE_NAME` | `product-service` default | `product-service` |
@@ -88,15 +84,16 @@ revision remain separate release evidence.
 
 The Go SDK emits six application-owned resource values. Alloy adds the cluster, namespace, Pod,
 and container identity. The active Product identity is `service.name=product-service` with
-`insurance_hub.service.implementation=go`. Historical Java Product telemetry can remain in backend
-retention with the `java` implementation value, but it does not represent a live workload.
+`insurance_hub.service.implementation=go`.
 
 Request metrics allow only `list|get`, `http|grpc`, the eight reviewed outcomes, and their bounded
 HTTP or gRPC status. Completion logs contain constant messages and the reviewed request fields;
 trace and span IDs remain JSON fields. Product codes, raw paths, query strings, caller identity,
 headers, database addresses, SQL parameters, payloads, arbitrary errors, and stack traces are not
-telemetry fields. The exact attribute, log-label, histogram, runtime-metric, and cardinality
-allowlists are in the [identity and field-schema decision](observability-contract.md#identity-and-field-schema-decision).
+telemetry fields. The [Product instrumentation](internal/telemetry/telemetry.go),
+[logger](internal/logger/logger.go), [Alloy pipeline](../../k8s/overlays/qa/infra/alloy/config.alloy),
+and [Product monitoring checks](../../k8s/observability/services/product/monitoring.json) own the
+emitted fields and the backend expectations.
 
 ## Source and local validation
 
@@ -124,10 +121,11 @@ The enabled disposable backend suite runs a real Product process against pinned 
 Tempo, and Alloy components without using QA:
 
 ```sh
-make test-observability-backends
+make test-observability-backends OBSERVABILITY_SERVICE_DOMAIN=product
 ```
 
-Run the fixed acceptance profile in restartable phases. Each phase validates its candidate
+Run the [fixed Product validation profile](../../k8s/observability/services/product/acceptance.json)
+in restartable phases. Leave the service selection at Product. Each phase validates its candidate
 identity and replaces only its own evidence file. The aggregate rejects missing, stale, or mixed
 candidate evidence:
 
@@ -151,23 +149,26 @@ the active Kubernetes context and namespace explicitly:
 ```sh
 kubectl config use-context qa-insurance-hub
 kubectl config set-context --current --namespace=qa-svc
-kubectl --context qa-insurance-hub -n flux-system get gitrepository insurance-hub
-kubectl --context qa-insurance-hub -n flux-system get kustomization qa-svc
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-product-api
+product_source=$(kubectl --context qa-insurance-hub -n flux-system get kustomization \
+  qa-product-api -o jsonpath='{.spec.sourceRef.name}')
+kubectl --context qa-insurance-hub -n flux-system get gitrepository "$product_source"
 ```
 
-Record the full 40-character source revision. Require ready Flux source and Kustomization
-conditions with the same source/applied revision. Require the active Go Product workload,
-restricted reader, internal Services and endpoints, immutable Product image, unchanged
-catalog/schema identity, and Java gateway routing to Go Product. Confirm the retired Java Product
-workload remains absent; do not redeploy it as part of verification. Revalidate the #154 chart and
-application versions, Helm revisions, storage, existing routes, capacity, and rollback points.
+Use the GitRepository named in the Kustomization's `spec.sourceRef.name`. Record the full
+40-character Product release revision and require ready source and Kustomization conditions with
+matching source and applied revisions. Verify the active workload, restricted reader, internal
+Services and endpoints, immutable Product image, catalog/schema identity, and gateway reads.
+Check the installed charts, Helm revisions, storage, existing routes, capacity, and rollback points.
 
-Before telemetry is enabled, run the read-only verifier against the exact disabled revision:
+To verify disabled mode, run the read-only verifier against an explicitly deployed disabled
+revision. QA normally runs with telemetry enabled. Do not disable healthy QA telemetry just to run
+this check; use the disposable suite for normal disabled-mode regression testing.
 
 ```sh
 make verify-product-observability \
   ENV_NAME=qa SVC_NAME=product VERIFY_MODE=disabled \
-  VERIFY_SOURCE_REVISION=<full-40-character-revision>
+  VERIFY_SOURCE_REVISION='<full-40-character-revision>'
 ```
 
 The verifier performs no deployment or backend shutdown. In disabled mode it checks coordinates,
@@ -177,18 +178,18 @@ port-forwards and closes every child on success or failure. Its JSON output cont
 or raw Secret values.
 
 Stop before applying if the checkout is dirty, the selected revision is not reconciled, chart or
-image identities drift, the Go Product workload or Java gateway route is unhealthy, the retired
-Java Product workload is present, clocks are unsynchronized, capacity is insufficient, or an
-existing telemetry route is failing.
+image identities drift, Product or its gateway route is unhealthy, clocks are unsynchronized,
+capacity is insufficient, or an existing telemetry route is failing.
 
 ## Staged apply and enablement
 
 Capture sanitized before-state: Git and Flux revisions, Product image ID and Pod UID, Helm release
 revisions and effective versions, configuration checksums, PVC state, readiness, rule/dashboard
-inventory, existing route counters, and representative Java gateway, Prometheus, Loki, and Tempo
+inventory, existing route counters, and representative Prometheus, Loki, and Tempo
 queries. Never record Secret data or credential-bearing URLs.
 
-Apply each stage separately and retain its evidence before continuing:
+For provisioning or an approved monitoring change, run only the stages being changed. Verify each
+stage before running the next:
 
 ```sh
 # The active context must be qa-insurance-hub. These targets select qa-monitoring.
@@ -203,14 +204,14 @@ normal scrape ingestion, exact ten-rule inventory, dashboard UID
 `insurance-hub-product-service`, file-provider immutability, and unrelated rule/dashboard
 preservation. Replace a Grafana Pod and prove the provisioned dashboard returns unchanged.
 
-After Alloy, verify chart `1.13.1`, Alloy `v1.20.1`, the reviewed config checksum and RBAC, ready
-workload, and zero delivery failures/backlog. Recheck active Java gateway Zipkin input, Tempo and
-transitional Zipkin output, existing Loki logs, Prometheus remote write, configuration reload, and
-synthetic Product signals. Abort if any existing route regresses.
+After Alloy, verify the pinned chart and application versions from its Make owner, the reviewed
+config checksum and RBAC, workload readiness, and zero delivery failures or backlog. Recheck
+existing trace, log, and remote-write routes, configuration reload, and synthetic Product signals. Abort if any existing route regresses.
 
-QA Product enablement is a separate reviewed Git change on canonical `main`. Set the approved
-non-secret configuration in the QA Product overlay, keep the internal Alloy endpoint, and let Flux
-roll the ConfigMap hash. Do not apply Product manifests directly, point Flux at a feature branch,
+For an enablement or configuration change, update the non-secret settings in the
+[QA Product overlay](../../k8s/overlays/qa/svc/product/kustomization.yaml), keep the internal Alloy
+endpoint, and advance the Product release as described in the [deployment runbook](deployment-runbook.md).
+Let Flux roll the ConfigMap hash. Do not apply Product manifests directly, point Flux at a feature branch,
 suspend reconciliation, or combine enablement with an unreleased image.
 
 After Flux reports the reviewed revision applied, return the active namespace to `qa-svc` and run:
@@ -219,12 +220,12 @@ After Flux reports the reviewed revision applied, return the active namespace to
 kubectl config set-context --current --namespace=qa-svc
 make verify-product-observability \
   ENV_NAME=qa SVC_NAME=product VERIFY_MODE=enabled \
-  VERIFY_SOURCE_REVISION=<full-40-character-revision>
+  VERIFY_SOURCE_REVISION='<full-40-character-revision>'
 ```
 
 Enabled verification performs the disabled checks, sends a traced Product list request, and waits
 for the exact Pod identity in Prometheus, a correlated completion log in Loki, the trace in Tempo,
-and zero firing Product pilot alerts. Preserve its output with the Flux revision, new Pod UID and
+and zero firing Product alerts. Preserve its output with the Flux revision, new Pod UID and
 image ID, effective safe settings, and rollout state.
 
 ## Grafana UI workflow
@@ -355,11 +356,11 @@ accepted 120-second recovery budget.
 
 ## Loss, recovery, and cardinality
 
-Exercise backend loss and recovery only in the disposable acceptance environment. The fixed fault
-phase proves Product reads, probes, and shutdown remain available; bounded queues may lose no more
-than the accepted budget; replacement collectors resume without duplicate delivery beyond the
-accepted limits; new trace/log correlation returns within 15 seconds, new metrics within 30
-seconds, and queues return healthy within 120 seconds.
+Exercise backend loss and recovery only in the disposable acceptance environment. Product reads,
+probes, and shutdown must remain available. Use the loss and duplication limits in the
+[Product validation profile](../../k8s/observability/services/product/acceptance.json). New
+trace/log correlation must return within 15 seconds, new metrics within 30 seconds, and queues
+must return to a healthy state within 120 seconds.
 
 Vary Product codes and trace IDs during acceptance and require no change in span-name inventory,
 metric series identity, or Loki stream identity. Enforce 800 Product application/runtime series
@@ -371,22 +372,22 @@ the ceiling from an observed result.
 
 For a Product image or configuration regression, restore `OTEL_ENABLED=false` or the last accepted
 image/configuration through a reviewed Git change on `main`. Let Flux reconcile, then verify
-direct and Java-gateway Product reads, health, endpoints, image/config identity, and telemetry
-cessation. Manual scaling, direct Product apply, and Flux suspension are not durable rollback
-paths. Do not restore the retired Java Product workload.
+direct and gateway Product reads, health, endpoints, image/config identity, and the expected
+telemetry mode. Manual scaling, direct Product apply, and Flux suspension are not durable rollback
+paths.
 
 For an Alloy regression, restore the revision captured immediately before the change:
 
 ```sh
-helm rollback qa-alloy <captured-revision> \
-  --namespace qa-monitoring --wait --timeout 5m
+helm rollback qa-alloy '<captured-revision>' \
+  --kube-context qa-insurance-hub --namespace qa-monitoring --wait --timeout 5m
 ```
 
 For a Prometheus/Grafana regression, use the equivalent rollback for `qa-prometheus`. Helm rollback
 does not restore separately applied Product rules or dashboard assets; check out their accepted
 repository revision and reapply them with the guarded targets. Follow every live rollback with a
 reviewed repository revert so the next install cannot reapply the failed intent. Do not delete or
-roll back shared Loki, Tempo, Zipkin, databases, PVCs, Java gateway resources, or the Product reader
+roll back shared telemetry backends, databases, PVCs, gateway resources, or the Product reader
 Secret.
 
 The read-only verifier owns and closes only the port-forwards it starts. Disposable targets remove
@@ -396,7 +397,7 @@ cleanup on a shared workstation.
 
 ## Evidence checklist
 
-Keep sanitized local records under the active ticket's resolved ignored `ai/artifacts/` directory.
+Keep a sanitized operation record in the approved operational evidence location.
 For each source, disposable, Helm, Flux, and live verification result, record:
 
 - UTC start/end, operator, command, result, and whether the source is local, hosted CI, disposable,
@@ -408,8 +409,7 @@ For each source, disposable, Helm, Flux, and live verification result, record:
 - sanitized backend queries and results, dashboard UID, all ten alert states, route and delivery
   counters, cardinality inventory, workload totals, latency/resource budgets, fault windows, loss,
   duplicates, and recovery times;
-- Java gateway continuity, retired Java Product absence, unchanged catalog/schema identity, cleanup
-  results, residual blockers, and the acceptance criterion supported by each record.
+- gateway continuity, unchanged catalog/schema identity, cleanup results, and unresolved findings.
 
 Exclude passwords, tokens, Secret YAML, credential-bearing URLs, Product payloads, and arbitrary
 error text. Source validation, hosted release, Flux reconciliation, Helm rollout, and backend
