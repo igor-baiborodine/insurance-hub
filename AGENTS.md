@@ -179,8 +179,8 @@ catalog. Their presence alone does not prove a client read the target file.
 - `ai/framework/` is the unmodified pinned submodule owning shared policy, workflows, templates,
   prompts, examples and helpers. Its contributor guide is not exported consumer policy.
 - `ai/profile.json` and `ai/consumer-profile.md` own selections and local bindings.
-- `ai/manifest.md` describes the local integration. `ai/rules/` contains substantive local
-  infrastructure and legacy Java guidance only; shared files have no local forwarding copies.
+- `ai/manifest.md` describes the local integration. `ai/rules/` contains local infrastructure
+  guidance; shared files have no local forwarding copies.
 - `ai/artifacts/` remains local-only ticket evidence under the resolver below.
 
 The end-user Codex references at
