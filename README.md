@@ -10,14 +10,14 @@
 
 # Insurance Hub
 
-Follow the migration from Java to Go in the blog series [Insurance Hub: The Way to Go](https://www.kiroule.com/series/insurance-hub-the-way-to-go/).
-
 [![Go version](https://img.shields.io/github/go-mod/go-version/igor-baiborodine/insurance-hub/main?filename=services%2Fproduct-service%2Fgo.mod&label=Go)](services/product-service/go.mod)
 [![Go Module PR Check](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-pr-mod.yml/badge.svg?event=pull_request)](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-pr-mod.yml)
 [![Go Report Card](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-report-card.yml/badge.svg?branch=main)](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-report-card.yml)
 [![Go coverage on main](https://codecov.io/gh/igor-baiborodine/insurance-hub/branch/main/graph/badge.svg)](https://codecov.io/gh/igor-baiborodine/insurance-hub/branch/main)
 
 Insurance Hub is a learning project that migrates the [Micronaut Microservices POC](https://github.com/asc-lab/micronaut-microservices-poc) from Java to Go. An insurance agent can browse products, price an offer, issue a policy, and retrieve its documents through a Vue portal. Issuing a policy also starts the work of opening its payment account, indexing it for search, and updating sales figures.
+
+> Follow the migration from Java to Go in the blog series [Insurance Hub: The Way to Go](https://www.kiroule.com/series/insurance-hub-the-way-to-go/).
 
 ## Migration status
 
