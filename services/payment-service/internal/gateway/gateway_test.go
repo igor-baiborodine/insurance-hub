@@ -28,7 +28,7 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/telemetry"
 )
 
-func TestHandler_AccountReadsUseLegacyJSONShapes(t *testing.T) {
+func TestHandler_AccountReadsMatchJSONContract(t *testing.T) {
 	t.Run("empty list", func(t *testing.T) {
 		// given
 		client := &fakeClient{
@@ -200,7 +200,7 @@ func TestHandler_EnforcesAccountRouteAdmission(t *testing.T) {
 	}
 }
 
-func TestHandler_MissingAccountUsesSafeLegacyEnvelopeAndStableTelemetry(t *testing.T) {
+func TestHandler_MissingAccountUsesSafeEnvelopeAndStableTelemetry(t *testing.T) {
 	// given
 	const marker = "private-account-marker"
 	var logs bytes.Buffer

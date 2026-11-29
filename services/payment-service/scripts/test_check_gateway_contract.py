@@ -35,7 +35,7 @@ def add_response(swagger: dict[str, Any]) -> None:
 
 
 def remove_required_field(swagger: dict[str, Any]) -> None:
-    swagger["definitions"]["v1LegacyError"]["required"].remove("message")
+    swagger["definitions"]["v1AccountErrorHTTPResponse"]["required"].remove("message")
 
 
 @pytest.mark.parametrize(

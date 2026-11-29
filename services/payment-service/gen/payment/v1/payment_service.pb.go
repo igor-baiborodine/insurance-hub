@@ -336,7 +336,7 @@ func (x *AccountBalance) GetUpdated() int64 {
 	return 0
 }
 
-type LegacyError struct {
+type AccountErrorHTTPResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Links         *ErrorLinks            `protobuf:"bytes,1,opt,name=links,json=_links,proto3" json:"links,omitempty"`
 	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
@@ -344,20 +344,20 @@ type LegacyError struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *LegacyError) Reset() {
-	*x = LegacyError{}
+func (x *AccountErrorHTTPResponse) Reset() {
+	*x = AccountErrorHTTPResponse{}
 	mi := &file_payment_v1_payment_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *LegacyError) String() string {
+func (x *AccountErrorHTTPResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*LegacyError) ProtoMessage() {}
+func (*AccountErrorHTTPResponse) ProtoMessage() {}
 
-func (x *LegacyError) ProtoReflect() protoreflect.Message {
+func (x *AccountErrorHTTPResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_payment_v1_payment_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -369,19 +369,19 @@ func (x *LegacyError) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use LegacyError.ProtoReflect.Descriptor instead.
-func (*LegacyError) Descriptor() ([]byte, []int) {
+// Deprecated: Use AccountErrorHTTPResponse.ProtoReflect.Descriptor instead.
+func (*AccountErrorHTTPResponse) Descriptor() ([]byte, []int) {
 	return file_payment_v1_payment_service_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *LegacyError) GetLinks() *ErrorLinks {
+func (x *AccountErrorHTTPResponse) GetLinks() *ErrorLinks {
 	if x != nil {
 		return x.Links
 	}
 	return nil
 }
 
-func (x *LegacyError) GetMessage() string {
+func (x *AccountErrorHTTPResponse) GetMessage() string {
 	if x != nil {
 		return x.Message
 	}
@@ -508,8 +508,8 @@ const file_payment_v1_payment_service_proto_rawDesc = "" +
 	"\rpolicy_number\x18\x02 \x01(\tR\fpolicyNumber\x12!\n" +
 	"\abalance\x18\x03 \x01(\tB\a\x92A\x04\x9a\x02\x01\x05R\abalance\x12)\n" +
 	"\acreated\x18\x04 \x01(\x03B\x0f\x92A\f\x9a\x02\x01\x03\xa2\x02\x05int64R\acreated\x12)\n" +
-	"\aupdated\x18\x05 \x01(\x03B\x0f\x92A\f\x9a\x02\x01\x03\xa2\x02\x05int64R\aupdated\"p\n" +
-	"\vLegacyError\x12-\n" +
+	"\aupdated\x18\x05 \x01(\x03B\x0f\x92A\f\x9a\x02\x01\x03\xa2\x02\x05int64R\aupdated\"}\n" +
+	"\x18AccountErrorHTTPResponse\x12-\n" +
 	"\x05links\x18\x01 \x01(\v2\x16.payment.v1.ErrorLinksR\x06_links\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage:\x18\x92A\x15\n" +
 	"\x13\xd2\x01\amessage\xd2\x01\x06_links\"E\n" +
@@ -520,19 +520,19 @@ const file_payment_v1_payment_service_proto_rawDesc = "" +
 	"\tErrorLink\x12\x12\n" +
 	"\x04href\x18\x01 \x01(\tR\x04href\x12\x1c\n" +
 	"\ttemplated\x18\x02 \x01(\bR\ttemplated:\x18\x92A\x15\n" +
-	"\x13\xd2\x01\x04href\xd2\x01\ttemplated2\xc7\a\n" +
+	"\x13\xd2\x01\x04href\xd2\x01\ttemplated2\xd4\a\n" +
 	"\x0ePaymentService\x12\xcb\x02\n" +
 	"\fListAccounts\x12\x1f.payment.v1.ListAccountsRequest\x1a .payment.v1.ListAccountsResponse\"\xf7\x01\x92A\xd0\x01:\x10application/jsonJ\xbb\x01\n" +
 	"\x03200\x12\xb3\x01\n" +
 	"+Every Payment account as a bare JSON array.\"\x83\x01\n" +
-	"\x10application/json\x12o[{\"policyAccountNumber\":\"payment-1\",\"policyNumber\":\"policy-1\",\"created\":1704067200000,\"updated\":1704153600000}]\x82\xd3\xe4\x93\x02\x1db\baccounts\x12\x11/payment/accounts\x12\xe6\x04\n" +
-	"\x11GetAccountBalance\x12$.payment.v1.GetAccountBalanceRequest\x1a%.payment.v1.GetAccountBalanceResponse\"\x83\x04\x92A\xcc\x03:\x10application/jsonJ\xd0\x01\n" +
+	"\x10application/json\x12o[{\"policyAccountNumber\":\"payment-1\",\"policyNumber\":\"policy-1\",\"created\":1704067200000,\"updated\":1704153600000}]\x82\xd3\xe4\x93\x02\x1db\baccounts\x12\x11/payment/accounts\x12\xf3\x04\n" +
+	"\x11GetAccountBalance\x12$.payment.v1.GetAccountBalanceRequest\x1a%.payment.v1.GetAccountBalanceResponse\"\x90\x04\x92A\xd9\x03:\x10application/jsonJ\xd0\x01\n" +
 	"\x03200\x12\xc8\x01\n" +
 	"2The Payment account and its current dated balance.\"\x91\x01\n" +
-	"\x10application/json\x12}{\"policyAccountNumber\":\"payment-1\",\"policyNumber\":\"policy-1\",\"balance\":12.34,\"created\":1704067200000,\"updated\":1704153600000}J\xe4\x01\n" +
-	"\x03500\x12\xdc\x01\n" +
-	":The account is missing or the request failed unexpectedly.\x12\x1b\n" +
-	"\x19\x1a\x17.payment.v1.LegacyError\"\x80\x01\n" +
+	"\x10application/json\x12}{\"policyAccountNumber\":\"payment-1\",\"policyNumber\":\"policy-1\",\"balance\":12.34,\"created\":1704067200000,\"updated\":1704153600000}J\xf1\x01\n" +
+	"\x03500\x12\xe9\x01\n" +
+	":The account is missing or the request failed unexpectedly.\x12(\n" +
+	"&\x1a$.payment.v1.AccountErrorHTTPResponse\"\x80\x01\n" +
 	"\x10application/json\x12l{\"_links\":{\"self\":{\"href\":\"/payment/accounts/missing\",\"templated\":false}},\"message\":\"Internal Server Error\"}\x82\xd3\xe4\x93\x02-b\aaccount\x12\"/payment/accounts/{account_number}B]Z[github.com/igor-baiborodine/insurance-hub/services/payment-service/gen/payment/v1;paymentv1b\x06proto3"
 
 var (
@@ -555,14 +555,14 @@ var file_payment_v1_payment_service_proto_goTypes = []any{
 	(*GetAccountBalanceResponse)(nil), // 3: payment.v1.GetAccountBalanceResponse
 	(*Account)(nil),                   // 4: payment.v1.Account
 	(*AccountBalance)(nil),            // 5: payment.v1.AccountBalance
-	(*LegacyError)(nil),               // 6: payment.v1.LegacyError
+	(*AccountErrorHTTPResponse)(nil),  // 6: payment.v1.AccountErrorHTTPResponse
 	(*ErrorLinks)(nil),                // 7: payment.v1.ErrorLinks
 	(*ErrorLink)(nil),                 // 8: payment.v1.ErrorLink
 }
 var file_payment_v1_payment_service_proto_depIdxs = []int32{
 	4, // 0: payment.v1.ListAccountsResponse.accounts:type_name -> payment.v1.Account
 	5, // 1: payment.v1.GetAccountBalanceResponse.account:type_name -> payment.v1.AccountBalance
-	7, // 2: payment.v1.LegacyError.links:type_name -> payment.v1.ErrorLinks
+	7, // 2: payment.v1.AccountErrorHTTPResponse.links:type_name -> payment.v1.ErrorLinks
 	8, // 3: payment.v1.ErrorLinks.self:type_name -> payment.v1.ErrorLink
 	0, // 4: payment.v1.PaymentService.ListAccounts:input_type -> payment.v1.ListAccountsRequest
 	2, // 5: payment.v1.PaymentService.GetAccountBalance:input_type -> payment.v1.GetAccountBalanceRequest
