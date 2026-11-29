@@ -27,6 +27,38 @@ POSTGRES_IMAGE = (
 )
 
 
+def disposable_config_data(serving_data: dict[str, str]) -> dict[str, str]:
+    return {
+        **serving_data,
+        "KAFKA_BROKERS": "local-dev-kafka-kafka-bootstrap.local-dev-all.svc:9093",
+        **dict.fromkeys(payment.WORKER_FLAGS, "false"),
+    }
+
+
+def test_disposable_config_disables_both_workers_even_after_transfer() -> None:
+    # given
+    serving_data = {
+        "EVENT_WORKERS_ENABLED": "true",
+        "STATEMENT_IMPORTS_ENABLED": "true",
+        "KAFKA_BROKERS": "serving.example:9093",
+        "MINIO_BUCKET": "payments-import",
+    }
+
+    # when
+    data = disposable_config_data(serving_data)
+
+    # then
+    assert data == {
+        "EVENT_WORKERS_ENABLED": "false",
+        "STATEMENT_IMPORTS_ENABLED": "false",
+        "KAFKA_BROKERS": "local-dev-kafka-kafka-bootstrap.local-dev-all.svc:9093",
+        "MINIO_BUCKET": "payments-import",
+    }
+    assert (
+        serving_data["EVENT_WORKERS_ENABLED"] == serving_data["STATEMENT_IMPORTS_ENABLED"] == "true"
+    )
+
+
 def disposable_postgres_resources(target: payment.Target) -> tuple[list[dict], tuple[str, dict]]:
     service = "payment-smoke-postgres"
     password = uuid.uuid4().hex
@@ -1233,9 +1265,7 @@ def test_payment_in_owned_disposable_kind_namespace(monkeypatch: pytest.MonkeyPa
     ingress_peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] = (
         target.namespace
     )
-    items["ConfigMap"]["data"]["KAFKA_BROKERS"] = (
-        "local-dev-kafka-kafka-bootstrap.local-dev-all.svc:9093"
-    )
+    items["ConfigMap"]["data"] = disposable_config_data(items["ConfigMap"]["data"])
     database_rule = next(
         rule
         for rule in items["NetworkPolicy"]["spec"]["egress"]

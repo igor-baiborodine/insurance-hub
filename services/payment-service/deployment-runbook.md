@@ -50,13 +50,13 @@ make go-svc-deploy-render SVC_NAME=payment DEPLOY_ENV=qa
 An active QA workload must use a digest-pinned release with a matching runtime version.
 Render checks reject a Service with the wrong selector or mixed worker flags. Runtime
 verification also checks the gateway caller label. Local-dev requires an explicit, source-matched
-image to perform operations. For a read-only workload check, build a local image as below and
-confirm both worker flags are off in the local-dev render before running
+image to perform operations. For a read-only workload check, build a local image as below and run
 `make go-svc-deploy-smoke SVC_NAME=payment` with the image and source revision exported.
-The smoke creates a labeled Kind namespace, seeds a disposable PostgreSQL instance with synthetic
-accounts, and uses copies of the configured MinIO access and Kafka trust inputs for startup
-read checks. It verifies identity, probes and private access, then scales its workload to zero
-and removes the owned namespace. Do not use this smoke to exercise enabled workers.
+The smoke always disables both workers in its copy of the configuration. It creates a labeled
+Kind namespace, seeds a disposable PostgreSQL instance with synthetic accounts, and uses copies
+of the configured MinIO access and Kafka trust inputs for startup read checks. It verifies
+identity, probes and private access, then scales its workload to zero and removes the owned
+namespace. Do not use this smoke to exercise enabled workers.
 
 Run `make -C services/payment-service test-integration` for account-list, account-detail,
 registration transaction and worker-recovery coverage. Those tests provision disposable
