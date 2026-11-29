@@ -1,32 +1,81 @@
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
-- [Insurance Hub (WIP)](#insurance-hub-wip)
+- [Insurance Hub](#insurance-hub)
+  - [Migration status](#migration-status)
+  - [Current container architecture](#current-container-architecture)
+  - [Getting started](#getting-started)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
-# Insurance Hub (WIP)
+# Insurance Hub
 
 [![Go version](https://img.shields.io/github/go-mod/go-version/igor-baiborodine/insurance-hub/main?filename=services%2Fproduct-service%2Fgo.mod&label=Go)](services/product-service/go.mod)
 [![Go Module PR Check](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-pr-mod.yml/badge.svg?event=pull_request)](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-pr-mod.yml)
 [![Go Report Card](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-report-card.yml/badge.svg?branch=main)](https://github.com/igor-baiborodine/insurance-hub/actions/workflows/go-report-card.yml)
 [![Go coverage on main](https://codecov.io/gh/igor-baiborodine/insurance-hub/branch/main/graph/badge.svg)](https://codecov.io/gh/igor-baiborodine/insurance-hub/branch/main)
 
-The Go Report Card badge shows the status of quality checks for all eligible registered Go modules.
-The coverage badge shows cumulative statement coverage on the `main` branch for all registered Go
-modules that publish coverage. Codecov requires each module flag to maintain at least 75% coverage
-after excluding generated code and test support.
+Insurance Hub is a learning project that migrates the [Micronaut Microservices POC](https://github.com/asc-lab/micronaut-microservices-poc) from Java to Go. An insurance agent can browse products, price an offer, issue a policy, and retrieve its documents through a Vue portal. Issuing a policy also starts the work of opening its payment account, indexing it for search, and updating sales figures.
 
-This project is an exercise in migrating the
-original [Micronaut Microservices POC](https://github.com/asc-lab/micronaut-microservices-poc) from
-Java/Micronaut to Go.
+## Migration status
 
-See [System Overview and Migration Analysis](/docs/system-overview-and-migration-analysis.md)
+**Phase 4 is nearly complete.** All eight business services have completed their Go migrations and own their workloads in local-dev and QA. The remaining Phase 4 work brings their configuration, Make targets, tests, and operator documentation into alignment so a developer can move between services more easily. [Phase 4 tracker](https://github.com/igor-baiborodine/insurance-hub/issues/109) · [Phase 4.10 scope](https://github.com/igor-baiborodine/insurance-hub/issues/509)
 
-See [Go Module Topology and Onboarding](/docs/go-module-topology.md) for the registered Go modules,
-their validation and CI coverage, and how to onboard a new module.
+The Vue portal, Micronaut Agent Portal Gateway, and Micronaut Auth service still handle user access. The roadmap places edge and identity modernization, including Envoy and Keycloak, in Phase 5. [System overview and migration roadmap](docs/system-overview-and-migration-analysis.md)
 
-See legacy [README](legacy/README.md)
+## Current container architecture
 
-Read ["Insurance Hub: The Way to Go"](https://www.kiroule.com/series/insurance-hub-the-way-to-go/) 
-series to get more insight into how the migration proceeds.
+The diagram follows the routes configured for QA. Nginx serves the Vue app and sends login, business API requests, and chat connections to three different destinations. Each PostgreSQL-backed service owns its database. The two Elasticsearch clients maintain separate indexes. [Frontend routing](legacy/web-vue/nginx-app.conf) · [QA gateway routes](k8s/overlays/qa/svc/agent-portal-gateway/legacy/application.yml) · [QA service overlays](k8s/overlays/qa/svc/)
+
+```mermaid
+flowchart LR
+    agent(["Insurance agent"])
+    subgraph edge["Agent portal and access"]
+        web["Vue portal / Nginx"]
+        auth["Auth · Micronaut"]
+        gateway["Agent Portal Gateway · Micronaut"]
+    end
+    subgraph services["Go business services"]
+        chat["Chat"]
+        policy["Policy"]
+        product["Product"]
+        pricing["Pricing"]
+        search["Policy Search"]
+        dashboard["Dashboard"]
+        document["Document"]
+        payment["Payment"]
+    end
+    subgraph platform["Messaging, storage and rendering"]
+        kafka[["Apache Kafka"]]
+        pg[("PostgreSQL · service-owned databases")]
+        es[("Elasticsearch")]
+        minio[("MinIO object storage")]
+        renderer["JSReport · PDF rendering"]
+    end
+
+    agent --> web
+    web -->|/login| auth
+    web -->|/api/| gateway
+    web -->|WebSocket| chat
+    gateway -->|HTTP| policy & product & search & dashboard & document & payment
+    policy -->|gRPC| product & pricing
+    policy -->|policy events| kafka
+    kafka -->|registered and terminated| search
+    kafka -->|registered| dashboard & document & payment
+    auth & policy & product & pricing & document & payment --> pg
+    search -->|policy views| es
+    dashboard -->|sales statistics| es
+    document -->|render policy PDF| renderer
+    document -->|store and retrieve PDFs| minio
+    payment -->|import bank statements| minio
+```
+
+An offer uses two synchronous calls. Policy reads the product definition from Product and asks Pricing to calculate the premium from its PostgreSQL tariff catalog. Once a policy is issued, Policy publishes `policy-registered` to Kafka. Document renders the PDF, Payment creates the account and expected debit, and Policy Search and Dashboard update their projections. Policy Search also consumes `policy-terminated`. [Policy](services/policy-service/README.md) · [Document](services/document-service/README.md) · [Payment](services/payment-service/README.md)
+
+## Getting started
+
+1. Follow [CONTRIBUTING](CONTRIBUTING.md#getting-started) to set up the pinned Go and Python toolchains and Docker. Each Go service has its own module and Makefile.
+2. Start with the [Product README](services/product-service/README.md) for a small end-to-end example. It follows a catalog read from HTTP through gRPC to PostgreSQL and links to the deployment and observability runbooks. The [module guide](docs/go-module-topology.md) covers the other services, shared libraries, scaffold, and CI checks.
+3. To run the platform, use the [cluster setup guide](k8s/base-cluster-how-tos.md) for local-dev on Kind or QA on K3s. The [cluster application guide](k8s/cluster-apps-how-tos.md) covers shared dependencies, Flux delivery in QA, and monitoring with Alloy, Prometheus, Loki, Tempo, and Grafana.
+
+The [business flows](docs/business-flows/) describe the insurance workflows behind the services. The [original application README](legacy/README.md) and the [Insurance Hub: The Way to Go series](https://www.kiroule.com/series/insurance-hub-the-way-to-go/) document the project's starting point and migration history.
