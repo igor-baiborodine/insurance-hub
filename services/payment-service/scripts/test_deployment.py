@@ -399,6 +399,44 @@ def test_render_requires_both_worker_flags_for_transfer(imports: str) -> None:
 
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
+@pytest.mark.parametrize("replicas", [0, 1])
+def test_transferred_render_requires_previous_owner_scaled_to_zero(
+    monkeypatch: pytest.MonkeyPatch, environment: str, replicas: int
+) -> None:
+    # given
+    items = payment.validate_render(environment, payment.render(environment))
+    items["ConfigMap"]["data"].update(dict.fromkeys(payment.WORKER_FLAGS, "true"))
+    previous_overlay = f"k8s/overlays/{environment}/svc/payment/legacy"
+    previous = list(yaml.safe_load_all(payment.render_overlay(previous_overlay)))
+    deployment = next(item for item in previous if item["kind"] == "Deployment")
+    deployment["spec"]["replicas"] = replicas
+    original_render = payment.render
+    monkeypatch.setattr(
+        payment,
+        "render",
+        lambda env: (
+            yaml.safe_dump_all(items.values()) if env == environment else original_render(env)
+        ),
+    )
+    render_overlay = payment.render_overlay
+    monkeypatch.setattr(
+        payment,
+        "render_overlay",
+        lambda path: (
+            yaml.safe_dump_all(previous) if path == previous_overlay else render_overlay(path)
+        ),
+    )
+    monkeypatch.setattr(payment, "check_gateway_route", lambda *_args, **_kwargs: None)
+
+    # when / then
+    if replicas:
+        with pytest.raises(DeploymentError, match="render must set replicas to zero"):
+            payment.check_render()
+    else:
+        payment.check_render()
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
 def test_service_specific_namespace_is_rejected(
     monkeypatch: pytest.MonkeyPatch, environment: str
 ) -> None:

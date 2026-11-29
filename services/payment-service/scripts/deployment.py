@@ -204,7 +204,11 @@ def policy_spec(spec: dict) -> dict:
 def render(environment: str) -> str:
     record = service_record(ROOT, "payment")
     target = target_record(ROOT, record, environment)
-    return run([os.environ.get("KUBECTL", "kubectl"), "kustomize", str(ROOT / target["overlay"])])
+    return render_overlay(target["overlay"])
+
+
+def render_overlay(overlay: str) -> str:
+    return run([os.environ.get("KUBECTL", "kubectl"), "kustomize", str(ROOT / overlay)])
 
 
 def validate_render(environment: str, text: str) -> dict[str, dict]:
@@ -507,13 +511,31 @@ def check_gateway_route(environment: str, *, transferred: bool = False) -> None:
         )
 
 
+def check_previous_owner_render(environment: str) -> None:
+    documents = yaml.safe_load_all(render_overlay(f"k8s/overlays/{environment}/svc/payment/legacy"))
+    deployments = [
+        item
+        for item in documents
+        if item
+        and item.get("kind") == "Deployment"
+        and item.get("metadata", {}).get("name") == f"{environment}-payment-api-legacy"
+    ]
+    require(
+        len(deployments) == 1 and deployments[0].get("spec", {}).get("replicas") == 0,
+        f"{environment} previous Payment Deployment render must set replicas to zero",
+    )
+
+
 def check_render() -> None:
     resources = yaml.safe_load((ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text())[
         "resources"
     ]
     for environment in ("local-dev", "qa"):
         items = validate_render(environment, render(environment))
-        check_gateway_route(environment, transferred=transfer_active(items["ConfigMap"]["data"]))
+        transferred = transfer_active(items["ConfigMap"]["data"])
+        check_gateway_route(environment, transferred=transferred)
+        if transferred:
+            check_previous_owner_render(environment)
         if environment == "qa":
             qa_activation(resources, items)
 
