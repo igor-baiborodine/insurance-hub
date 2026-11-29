@@ -20,6 +20,13 @@ It uses one process-owned PostgreSQL pool for catalog reads and dependency-aware
 existing Java gateway routes Product reads to this internal service; the business and management
 listeners remain private ClusterIP endpoints.
 
+**Operations runbooks**
+
+- [Deployment and database initialization](deployment-runbook.md) covers local-dev and QA releases,
+  schema and catalog initialization, access verification, credentials, and recovery.
+- [Observability](observability-runbook.md) covers telemetry validation, QA monitoring,
+  Grafana investigation, alert response, and rollback.
+
 The module path is
 `github.com/igor-baiborodine/insurance-hub/services/product-service`. It resolves with
 `GOWORK=off` and has no filesystem replacement or dependency on the scaffold module. Go 1.27.4 is
@@ -64,6 +71,10 @@ The harness resolves and reads the accepted QA snapshot directly under
 `legacy/product-service/src/test/resources/product-read-baseline/` without copying or changing
 it. Its setup identity creates the legacy table and `go_product_reader`; service tests receive only
 the generated reader URL.
+
+Historical evidence paths in the frozen fixture manifest refer to the
+[pre-relocation documentation snapshot](https://github.com/igor-baiborodine/insurance-hub/tree/f45e2dfa47b09774e9914e2638e32f70e9b72c16/docs/migration/phase-4/product-service).
+The fixture itself is unchanged.
 
 The `migration` suite exercises the real embedded migration and status path against a separate
 disposable `product` database. It checks empty and populated adoption, modified rows, marker and
@@ -185,7 +196,7 @@ disabled mode makes no collector connection, refused export does not affect read
 new spans export after collector recovery, and SIGTERM bounds an in-flight export. Export
 failures produce sanitized, rate-limited warnings. A definite trace-queue overflow emits one
 safe warning, while a failed drain does not turn normal signal termination into a service failure.
-The [Product observability runbook](../../docs/migration/phase-4/product-service/observability-runbook.md)
+The [Product observability runbook](observability-runbook.md)
 records the complete disabled-mode proof, disposable acceptance phases, guarded QA verification,
 signal queries, alert response, staged enablement, recovery, rollback, and evidence requirements.
 
@@ -400,12 +411,9 @@ historical compatibility input.
 
 ### Interim security validation
 
-The [Product security baseline](../../docs/migration/phase-4/product-service/security-baseline.md)
-maps Auth issuance, Java gateway verification, the anonymous gateway-to-Go HTTP hop, direct
-HTTP/gRPC, management, and the separate PostgreSQL reader identity to owners and evidence. Go
-consumes `PRODUCT_DATABASE_URL` but no gateway HMAC signing setting. Auth and the Java gateway keep
-their existing HS256 trust configuration and configured 86,400-second token lifetime; this service
-adds no JWT parser, role check, rotation, or revocation behavior.
+The gateway owns caller authentication. Product accepts private HTTP and gRPC requests without
+parsing JWTs and receives only its restricted PostgreSQL reader credentials. The NetworkPolicy
+controls which workloads may reach the service, and the management listener remains private.
 
 The module's `make -C services/product-service check` runs the direct HTTP/gRPC access matrix as
 part of its full integration gate, enforcing all eighteen accepted case IDs on each transport.
@@ -416,7 +424,7 @@ supported validation path. The
 the broader local checks and evidence are required.
 
 `make -C services/product-service security-verify` is a separate read-only probe for an explicitly
-selected, already running Go target. The [deployment runbook](../../docs/migration/phase-4/product-service/deployment-runbook.md)
+selected, already running Go target. The [deployment runbook](deployment-runbook.md)
 defines its endpoint/context inputs and the rendered/effective resource and read-only role checks.
 Anonymous internal access is a compatibility constraint; `ClusterIP` does not authenticate
 in-cluster callers, so the NetworkPolicy and gateway admission label are part of the deployed
@@ -520,7 +528,7 @@ wire/storage types into the core.
 
 ## Container release and deployment
 
-The [Product Go deployment runbook](../../docs/migration/phase-4/product-service/deployment-runbook.md)
+The [Product Go deployment runbook](deployment-runbook.md)
 owns image publication, local-dev/QA prerequisites, reader provisioning, rollout/rotation recovery,
 database initialization, and Go-only stop/restoration. Use root `go-svc-* SVC_NAME=product` targets
 and the `reader` and `administration` Product role profiles. PR checks build and test.

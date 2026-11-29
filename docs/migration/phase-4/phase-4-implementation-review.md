@@ -538,7 +538,7 @@ Go/Java/browser/OpenAPI consumer tests. No RPC performance gain or wire parity i
 
 **Historical implementation rationale — superseded for transport selection.** The 10 October
 follow-up applied the then-current D19-08 to Product's two catalog-read operations. Issue #131's
-[contract baseline](product-service/contract-baseline.md#binding-field-mapping-and-presence-rules)
+[contract baseline](https://github.com/igor-baiborodine/insurance-hub/blob/f45e2dfa47b09774e9914e2638e32f70e9b72c16/docs/migration/phase-4/product-service/contract-baseline.md#binding-field-mapping-and-presence-rules)
 and the #132 [service architecture](../../../services/product-service/README.md#product-catalog-architecture)
 document the explicit `net/http` adapter alongside versioned unary gRPC used for that pilot.
 The current requirement is generated gRPC-Gateway; the HTTP compatibility cases below remain
@@ -866,7 +866,7 @@ and alerts for the service's domain, workflows and failure modes; the baseline i
 [Product issue #135](https://github.com/igor-baiborodine/insurance-hub/issues/135) supplies the
 implemented reference through its
 [service-owned monitoring assets](../../../k8s/observability/services/product/) and
-[observability runbook](product-service/observability-runbook.md). Preserve its accepted behavior
+[observability runbook](../../../services/product-service/observability-runbook.md). Preserve its accepted behavior
 while deriving new services' thresholds and queries from their own workloads. Source-owned,
 read-only Grafana dashboards and tested Prometheus rules must have collected-data and actual
 environment evidence, including firing, suppression, recovery and useful investigation paths.

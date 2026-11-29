@@ -176,7 +176,7 @@ Before accepting a service's monitoring handoff:
    transfer. Define how dashboard gaps, unexpected firing alerts and domain failures affect the
    observation, abort and rollback decisions.
 
-The [Product observability runbook](product-service/observability-runbook.md) demonstrates the
+The [Product observability runbook](../../../services/product-service/observability-runbook.md) demonstrates the
 existing provisioning, investigation and evidence workflow. Adapt its target coordinates,
 workload and thresholds to the new service. Passing another service's checks or opening an empty dashboard
 does not establish that the new service is operationally observable.
