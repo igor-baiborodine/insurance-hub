@@ -71,7 +71,7 @@
           "500": {
             "description": "The account is missing or the request failed unexpectedly.",
             "schema": {
-              "$ref": "#/definitions/v1LegacyError"
+              "$ref": "#/definitions/v1AccountErrorHTTPResponse"
             },
             "examples": {
               "application/json": {
@@ -145,6 +145,21 @@
         }
       }
     },
+    "v1AccountErrorHTTPResponse": {
+      "type": "object",
+      "properties": {
+        "_links": {
+          "$ref": "#/definitions/v1ErrorLinks"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "_links"
+      ]
+    },
     "v1ErrorLink": {
       "type": "object",
       "properties": {
@@ -178,21 +193,6 @@
           "$ref": "#/definitions/v1AccountBalance"
         }
       }
-    },
-    "v1LegacyError": {
-      "type": "object",
-      "properties": {
-        "_links": {
-          "$ref": "#/definitions/v1ErrorLinks"
-        },
-        "message": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "message",
-        "_links"
-      ]
     },
     "v1ListAccountsResponse": {
       "type": "object",

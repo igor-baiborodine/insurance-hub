@@ -27,6 +27,38 @@ POSTGRES_IMAGE = (
 )
 
 
+def disposable_config_data(serving_data: dict[str, str]) -> dict[str, str]:
+    return {
+        **serving_data,
+        "KAFKA_BROKERS": "local-dev-kafka-kafka-bootstrap.local-dev-all.svc:9093",
+        **dict.fromkeys(payment.WORKER_FLAGS, "false"),
+    }
+
+
+def test_disposable_config_disables_both_workers_even_after_transfer() -> None:
+    # given
+    serving_data = {
+        "EVENT_WORKERS_ENABLED": "true",
+        "STATEMENT_IMPORTS_ENABLED": "true",
+        "KAFKA_BROKERS": "serving.example:9093",
+        "MINIO_BUCKET": "payments-import",
+    }
+
+    # when
+    data = disposable_config_data(serving_data)
+
+    # then
+    assert data == {
+        "EVENT_WORKERS_ENABLED": "false",
+        "STATEMENT_IMPORTS_ENABLED": "false",
+        "KAFKA_BROKERS": "local-dev-kafka-kafka-bootstrap.local-dev-all.svc:9093",
+        "MINIO_BUCKET": "payments-import",
+    }
+    assert (
+        serving_data["EVENT_WORKERS_ENABLED"] == serving_data["STATEMENT_IMPORTS_ENABLED"] == "true"
+    )
+
+
 def disposable_postgres_resources(target: payment.Target) -> tuple[list[dict], tuple[str, dict]]:
     service = "payment-smoke-postgres"
     password = uuid.uuid4().hex
@@ -379,6 +411,64 @@ def test_render_keeps_statement_schedule_isolated_and_inactive(
     data = items["ConfigMap"]["data"]
     assert data["STATEMENT_IMPORTS_ENABLED"] == "false"
     assert data["STATEMENT_IMPORT_INTERVAL"] == interval
+
+
+@pytest.mark.parametrize("event,imports", [("true", "false"), (None, "true"), ("true", "true")])
+def test_render_requires_both_worker_flags_for_transfer(event: str | None, imports: str) -> None:
+    # given
+    items = payment.validate_render("qa", payment.render("qa"))
+    data = items["ConfigMap"]["data"]
+    data["STATEMENT_IMPORTS_ENABLED"] = imports
+    if event is None:
+        data.pop("EVENT_WORKERS_ENABLED", None)
+    else:
+        data["EVENT_WORKERS_ENABLED"] = event
+    rendered = yaml.safe_dump_all(items.values())
+
+    # when / then
+    if event != imports:
+        with pytest.raises(DeploymentError, match="worker flags"):
+            payment.validate_render("qa", rendered)
+    else:
+        assert payment.validate_render("qa", rendered) == items
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+@pytest.mark.parametrize("replicas", [0, 1])
+def test_transferred_render_requires_previous_owner_scaled_to_zero(
+    monkeypatch: pytest.MonkeyPatch, environment: str, replicas: int
+) -> None:
+    # given
+    items = payment.validate_render(environment, payment.render(environment))
+    items["ConfigMap"]["data"].update(dict.fromkeys(payment.WORKER_FLAGS, "true"))
+    previous_overlay = f"k8s/overlays/{environment}/svc/payment/legacy"
+    previous = list(yaml.safe_load_all(payment.render_overlay(previous_overlay)))
+    deployment = next(item for item in previous if item["kind"] == "Deployment")
+    deployment["spec"]["replicas"] = replicas
+    original_render = payment.render
+    monkeypatch.setattr(
+        payment,
+        "render",
+        lambda env: (
+            yaml.safe_dump_all(items.values()) if env == environment else original_render(env)
+        ),
+    )
+    render_overlay = payment.render_overlay
+    monkeypatch.setattr(
+        payment,
+        "render_overlay",
+        lambda path: (
+            yaml.safe_dump_all(previous) if path == previous_overlay else render_overlay(path)
+        ),
+    )
+    monkeypatch.setattr(payment, "check_gateway_route", lambda *_args, **_kwargs: None)
+
+    # when / then
+    if replicas:
+        with pytest.raises(DeploymentError, match="render must set replicas to zero"):
+            payment.check_render()
+    else:
+        payment.check_render()
 
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
@@ -808,6 +898,33 @@ def test_gateway_route_rejects_go_payment_upstream(
         payment.check_gateway_route(environment)
 
 
+@pytest.mark.parametrize(
+    "upstream,accepted",
+    [
+        ("http://qa-payment-api.qa-svc.svc.cluster.local:80", True),
+        ("http://qa-payment-api-legacy.qa-svc.svc.cluster.local:80", False),
+    ],
+)
+def test_transferred_gateway_render_requires_private_go_upstream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream: str, accepted: bool
+) -> None:
+    # given
+    override = tmp_path / "application.yml"
+    override.write_text(
+        yaml.safe_dump(
+            {"micronaut": {"http": {"services": {"payment-service": {"urls": [upstream]}}}}}
+        )
+    )
+    monkeypatch.setattr(payment, "GATEWAY_OVERRIDE", str(override))
+
+    # when / then
+    if accepted:
+        payment.check_gateway_route("qa", transferred=True)
+    else:
+        with pytest.raises(DeploymentError, match="must select only the private Go Service"):
+            payment.check_gateway_route("qa", transferred=True)
+
+
 @pytest.mark.parametrize("go_endpoint", [False, True])
 def test_java_route_selects_only_ready_java_pods(
     monkeypatch: pytest.MonkeyPatch, go_endpoint: bool
@@ -844,9 +961,12 @@ def test_java_route_selects_only_ready_java_pods(
         payment.verify_java_route(target, go_pod)
 
 
-@pytest.mark.parametrize("logged", [True, False], ids=["database-ready", "database-unverified"])
-def test_workload_verification_checks_database_readiness(
-    monkeypatch: pytest.MonkeyPatch, logged: bool
+@pytest.mark.parametrize(
+    "scenario",
+    ["database-ready", "database-unverified", "transferred", "stale", "partial", "unreported"],
+)
+def test_workload_verification_checks_startup_and_database_readiness(
+    monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     # given
     monkeypatch.setenv("DEPLOY_ENV", "local-dev")
@@ -856,6 +976,9 @@ def test_workload_verification_checks_database_readiness(
     target = payment.Target()
     target.namespace = "payment-smoke-0123456789ab"
     items = {"ConfigMap": {"data": {"SERVICE_VERSION": "git-0123456789ab"}}}
+    transferred = not scenario.startswith("database-")
+    if transferred:
+        items["ConfigMap"]["data"].update(dict.fromkeys(payment.WORKER_FLAGS, "true"))
     pod = {"metadata": {"name": "go-0", "uid": "uid-0"}}
     started = {
         "msg": "service started",
@@ -866,6 +989,11 @@ def test_workload_verification_checks_database_readiness(
         "deployment_environment_name": "local-dev",
         "service_implementation": "go",
     }
+    if transferred and scenario != "unreported":
+        started.update(
+            event_workers_enabled=scenario in {"transferred", "partial"},
+            statement_imports_enabled=scenario == "transferred",
+        )
 
     class Forward:
         def __init__(self, spec: object, **_kwargs: object) -> None:
@@ -886,10 +1014,12 @@ def test_workload_verification_checks_database_readiness(
 
     monkeypatch.setattr(target, "live", lambda *_args, **_kwargs: pod)
     ready = {"msg": "payment database ready", "database_role": "go_payment_writer"}
-    logs = "\n".join(json.dumps(record) for record in [started, *([ready] if logged else [])])
+    records = [started] if scenario == "database-unverified" else [started, ready]
+    logs = "\n".join(json.dumps(record) for record in records)
     monkeypatch.setattr(target, "kubectl", lambda *_args, **_kwargs: logs)
     monkeypatch.setattr(target, "json", lambda *_args, **_kwargs: pytest.fail("Java lookup"))
     monkeypatch.setattr(payment, "OwnedPortForward", Forward)
+    monkeypatch.setattr(payment, "loopback_port", lambda: 12345)
     monkeypatch.setattr(payment, "response", answer)
     monkeypatch.setattr(payment, "verify_direct_rpc", lambda *_args: None)
     java: list[dict] = []
@@ -901,10 +1031,18 @@ def test_workload_verification_checks_database_readiness(
     )
     monkeypatch.setattr(payment, "verify_go_service", lambda _target, value: go.append(value))
 
-    if not logged:
+    if scenario == "database-unverified":
         # when / then
         with pytest.raises(DeploymentError, match="writer database connection"):
             payment.verify_workload(target, items)
+        return
+    if transferred:
+        # when / then
+        if scenario == "transferred":
+            assert payment.verify_workload(target, items) == pod
+        else:
+            with pytest.raises(DeploymentError, match="did not start with both workers enabled"):
+                payment.verify_workload(target, items)
         return
 
     # when
@@ -918,7 +1056,9 @@ def test_workload_verification_checks_database_readiness(
     assert go == [pod]
 
 
-@pytest.mark.parametrize("routing", ["java", "config-file", "environment", "profile"])
+@pytest.mark.parametrize(
+    "routing", ["java", "config-file", "environment", "profile", "transferred", "unlabeled"]
+)
 def test_gateway_route_observes_effective_destination_beside_healthy_java(
     monkeypatch: pytest.MonkeyPatch, routing: str
 ) -> None:
@@ -930,6 +1070,10 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
     services = {"product-service": {"urls": ["http://qa-product-api.qa-svc.svc.cluster.local:80"]}}
     if routing == "config-file":
         services["payment-service"] = {"urls": ["http://qa-payment-api:80"]}
+    if routing in {"transferred", "unlabeled"}:
+        services["payment-service"] = {
+            "urls": ["http://qa-payment-api.qa-svc.svc.cluster.local:80"]
+        }
     env = [
         {"name": "MICRONAUT_ENVIRONMENTS", "value": "local-dev" if routing == "profile" else "qa"},
         {"name": "MICRONAUT_CONFIG_FILES", "value": "/etc/product-route/application.yml"},
@@ -937,6 +1081,9 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
     if routing == "environment":
         env.append({"name": "MICRONAUT_HTTP_SERVICES_PAYMENT_SERVICE_URLS", "value": "http://x"})
     gateway_pod = {
+        "metadata": {
+            "labels": {payment.BUSINESS_CLIENT_LABEL: str(routing != "unlabeled").lower()}
+        },
         "spec": {
             "containers": [
                 {
@@ -947,7 +1094,7 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
                 }
             ],
             "volumes": [{"name": "route", "configMap": {"name": "qa-gateway-route"}}],
-        }
+        },
     }
     override = {"micronaut": {"http": {"services": services}}}
 
@@ -983,9 +1130,56 @@ def test_gateway_route_observes_effective_destination_beside_healthy_java(
     # then
     if routing == "java":
         payment.verify_gateway_route(target)
+        with pytest.raises(DeploymentError, match="Payment upstream"):
+            payment.verify_gateway_route(target, transferred=True)
+    elif routing == "transferred":
+        payment.verify_gateway_route(target, transferred=True)
     else:
         with pytest.raises(DeploymentError, match="Payment upstream"):
-            payment.verify_gateway_route(target)
+            payment.verify_gateway_route(target, transferred=routing == "unlabeled")
+
+
+@pytest.mark.parametrize(
+    "previous_state",
+    ["stopped", "unobserved", "pod", "endpoint", "absent", "absent-pod", "absent-endpoint"],
+)
+def test_transfer_requires_the_previous_owner_to_be_stopped(
+    monkeypatch: pytest.MonkeyPatch, previous_state: str
+) -> None:
+    # given
+    monkeypatch.setenv("DEPLOY_ENV", "qa")
+    monkeypatch.setenv("DEPLOY_CONTEXT", "qa-insurance-hub")
+    monkeypatch.setenv("DEPLOY_SVC_NS", "qa-svc")
+    target = payment.Target()
+
+    def read(*args: str) -> dict:
+        if args == ("get", "deployment", "qa-payment-api-legacy", "--ignore-not-found"):
+            if previous_state.startswith("absent"):
+                return {}
+            return {
+                "metadata": {"generation": 5},
+                "spec": {"replicas": 0},
+                "status": {"observedGeneration": 4 if previous_state == "unobserved" else 5},
+            }
+        if args[:2] == ("get", "pods"):
+            return {"items": [{}] if previous_state.endswith("pod") else []}
+        assert args == (
+            "get",
+            "endpointslices",
+            "-l",
+            "kubernetes.io/service-name=qa-payment-api-legacy",
+        )
+        endpoint = {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "old"}}
+        return {"items": [{"endpoints": [endpoint] if previous_state.endswith("endpoint") else []}]}
+
+    monkeypatch.setattr(target, "json", read)
+
+    # when / then
+    if previous_state in {"stopped", "absent"}:
+        payment.verify_previous_owner_stopped(target)
+    else:
+        with pytest.raises(DeploymentError, match="previous Payment"):
+            payment.verify_previous_owner_stopped(target)
 
 
 @pytest.mark.parametrize(
@@ -1106,9 +1300,7 @@ def test_payment_in_owned_disposable_kind_namespace(monkeypatch: pytest.MonkeyPa
     ingress_peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] = (
         target.namespace
     )
-    items["ConfigMap"]["data"]["KAFKA_BROKERS"] = (
-        "local-dev-kafka-kafka-bootstrap.local-dev-all.svc:9093"
-    )
+    items["ConfigMap"]["data"] = disposable_config_data(items["ConfigMap"]["data"])
     database_rule = next(
         rule
         for rule in items["NetworkPolicy"]["spec"]["egress"]

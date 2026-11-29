@@ -58,7 +58,7 @@
         },
         "500": {
           "schema": {
-            "$ref": "#/definitions/v1LegacyError"
+            "$ref": "#/definitions/v1AccountErrorHTTPResponse"
           },
           "example": {
             "_links": {
@@ -128,7 +128,7 @@
         "format": "int64"
       }
     },
-    "v1LegacyError": {
+    "v1AccountErrorHTTPResponse": {
       "_links": {
         "$ref": "#/definitions/v1ErrorLinks"
       },
@@ -151,7 +151,7 @@
     }
   },
   "schema_required": {
-    "v1LegacyError": [
+    "v1AccountErrorHTTPResponse": [
       "message",
       "_links"
     ],

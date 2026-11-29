@@ -51,7 +51,7 @@ service PaymentService {
         value: {
           description: "The account is missing or the request failed unexpectedly."
           schema: {
-            json_schema: {ref: ".payment.v1.LegacyError"}
+            json_schema: {ref: ".payment.v1.AccountErrorHTTPResponse"}
           }
           examples: {
             key: "application/json"
@@ -107,7 +107,7 @@ message AccountBalance {
   }];
 }
 
-message LegacyError {
+message AccountErrorHTTPResponse {
   option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_schema) = {
     json_schema: {
       required: [

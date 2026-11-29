@@ -253,7 +253,7 @@ func safeGatewayError(
 ) {
 	code := status.Code(err)
 	if code == codes.NotFound && accountDetailPath(request.URL.Path) {
-		writeLegacyError(writer, request.URL.EscapedPath())
+		writeNotFoundEnvelope(writer, request.URL.EscapedPath())
 		return
 	}
 	switch code {
@@ -272,23 +272,23 @@ func safeGatewayError(
 	}
 }
 
-type legacyLink struct {
+type envelopeLink struct {
 	Href      string `json:"href"`
 	Templated bool   `json:"templated"`
 }
 
-type legacyLinks struct {
-	Self legacyLink `json:"self"`
+type envelopeLinks struct {
+	Self envelopeLink `json:"self"`
 }
 
-type legacyError struct {
-	Links   legacyLinks `json:"_links"`
-	Message string      `json:"message"`
+type notFoundEnvelope struct {
+	Links   envelopeLinks `json:"_links"`
+	Message string        `json:"message"`
 }
 
-func writeLegacyError(writer http.ResponseWriter, path string) {
-	body := legacyError{
-		Links:   legacyLinks{Self: legacyLink{Href: path}},
+func writeNotFoundEnvelope(writer http.ResponseWriter, path string) {
+	body := notFoundEnvelope{
+		Links:   envelopeLinks{Self: envelopeLink{Href: path}},
 		Message: "Internal Server Error",
 	}
 	encoded, _ := json.Marshal(body)

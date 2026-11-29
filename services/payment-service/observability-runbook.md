@@ -27,7 +27,7 @@
 # Payment observability runbook
 
 This runbook owns source validation, disposable alert/query exercises, guarded QA monitoring
-provisioning, read-back, diagnosis and restoration for the private Go Payment candidate. Use
+provisioning, read-back, diagnosis and restoration for the Payment service. Use
 service key `payment`, environment `qa`, Kubernetes context `qa-insurance-hub`, service namespace
 `qa-svc` and monitoring namespace `qa-monitoring`.
 
@@ -35,16 +35,16 @@ The application Deployment is `qa-payment-api`. The monitoring resources are Pro
 `qa-payment-service`, ConfigMap `qa-payment-dashboard`, and Grafana dashboard UID
 `insurance-hub-payment-service`. These monitoring objects are repository-owned and separate from
 the Flux-owned workload. Do not edit Grafana in the UI, patch generated resources, suspend Flux,
-change Java routing, activate either Go worker, reset Kafka progress or mutate financial data while
+change gateway routing or worker settings, reset Kafka progress or mutate financial data while
 following this runbook.
 
 ## Signal and safety boundary
 
 Payment exports bounded request, dependency-readiness, registration and statement signals plus Go
-runtime and process instruments. The two deployed Go workers are configured to stay disabled.
-`enabled=0` is a known state, not missing data. A completed statement outcome `idle` is also
-healthy. Missing worker samples, an absent runtime series and an enabled worker with increasing
-in-flight age are different states.
+runtime and process instruments. Both workers should report enabled for a serving workload.
+`enabled=0` means a worker is disabled, not that its telemetry is missing. A completed
+statement outcome `idle` is healthy. Missing worker samples, an absent runtime series and an
+enabled worker with increasing in-flight age are different states.
 
 The readiness probe checks dependencies in order and stops at the first failure. A later gauge can
 therefore retain its prior value while an earlier dependency is down. Use the gauge to classify a
@@ -80,7 +80,7 @@ target uses isolated PostgreSQL, Kafka and MinIO resources, group
 `payment-service-qualification`, synthetic accounts and an isolated `payments-import` bucket.
 These commands do not apply QA resources or touch the serving group.
 
-Record the source revision, specification digest, commands and cleanup. A source check or fixture
+Record the source revision, commands and cleanup. A source check or fixture
 pass is not live QA evidence.
 
 ## QA preflight and stop conditions
@@ -135,11 +135,11 @@ read-backs are empty. Stop when only one object exists.
 
 Before continuing, use the [deployment runbook](deployment-runbook.md#flux-owned-qa) to establish
 the full Flux source/applied revision, semantic and source image tags, registry digest, Pod image
-ID, OCI source revision, runtime `service.version`, Pod UID, and both disabled worker settings.
-Stop for an unexpected context, namespace, revision, Deployment/Pod/image identity, active worker,
+ID, OCI source revision, runtime `service.version`, Pod UID, and both worker modes.
+Stop for an unexpected context, namespace, revision, Deployment/Pod/image identity, worker mode,
 monitoring name/UID/source, mutable Grafana provider, unexplained firing alert, missing signal,
-sensitive query, or an operation that would modify shared monitoring, Java resources, financial
-data, broker progress or another service's assets.
+sensitive query, or an operation that would modify shared monitoring, financial data, broker
+progress or another service's assets.
 
 ## Guarded provisioning and read-back
 
@@ -164,8 +164,8 @@ kubectl --context qa-insurance-hub -n qa-monitoring apply --dry-run=server \
 
 Confirm exact resource names, namespace `qa-monitoring`, rule group
 `insurance-hub-payment-service`, selector `payment-service`, 30-second rule/dashboard intervals,
-immutable dashboard setting and exclusion of `qa-payment-api-legacy-*`. Rendering and server dry
-run are source/admission evidence, not application or live-signal evidence.
+immutable dashboard setting and selection of only the `qa-payment-api` workload. Rendering
+and server dry run are source/admission evidence, not application or live-signal evidence.
 
 Only with authorization for these two exact QA resources, apply through their owners:
 
@@ -231,7 +231,7 @@ at or below the threshold with a current runtime series.
 ### Resource pressure and unavailability
 
 For `PaymentResourcePressure`, inspect the exact Go Pod CPU/memory, Go runtime, Pod events and
-request/worker activity; Java Pods are excluded. For `PaymentUnavailable` or
+request/worker activity for that workload only. For `PaymentUnavailable` or
 `PaymentUnexpectedRestart`, compare desired/available replicas, readiness, prior container state,
 image identity and Flux revision. Do not infer a dependency cause from an old later-dependency
 gauge. Recovery requires the identified source/image/configuration, a ready Pod, stable UID when
@@ -339,10 +339,10 @@ not authorize an active deployed schedule.
 
 `PaymentRegistrationStalled` requires registration worker enabled 1 and in-flight age above 120
 seconds for two minutes. `PaymentStatementStalled` requires statement worker enabled 1 and age
-above 300 seconds for two minutes. The deployed workers must report both enabled gauges as
-0, and the stall alerts must remain inactive even if an old age sample exists. An `idle` statement
-tick is healthy. Missing worker series is telemetry loss, not disabled or idle. Do not activate a
-worker to test these rules; use the disposable rule and integration fixtures.
+above 300 seconds for two minutes. Confirm the expected enabled setting and whether the same
+work item is still in flight. An `idle` statement tick is healthy. A disabled worker must not
+trigger a stall alert from an old age sample. Missing worker series indicates telemetry loss,
+not a disabled or idle worker. Use the disposable fixtures to test these rules.
 
 ## Disposable incident walkthroughs
 
@@ -392,12 +392,12 @@ for durable source ownership.
 
 For a proven first installation, deletion needs separate authorization for exactly the Payment
 PrometheusRule and ConfigMap. Verify exact absence and continued shared-monitoring health. Do not
-delete Grafana/Prometheus releases, PVCs, Alloy, the Payment workload, Java resources, dependencies,
+delete Grafana/Prometheus releases, PVCs, Alloy, the Payment workload, dependencies,
 Kafka progress, statement receipts, accounting entries or another service's assets.
 
 Stop foreground UIs and port-forwards with Ctrl+C and verify their owned processes ended. Remove
-the local evidence directory only after retaining the sanitized ticket evidence required by the
-workflow. Never use broad process, namespace or Kubernetes selectors for cleanup.
+the local evidence directory only after retaining the sanitized operational evidence. Never use
+broad process, namespace or Kubernetes selectors for cleanup.
 
 ## Evidence limits
 
@@ -409,5 +409,5 @@ owned cleanup. Record source, fixture, disposable and live evidence separately.
 Do not retain credentials, Secret values, database URLs, raw errors, event bodies, policy/account
 identifiers, amounts, object keys, statement rows or Kafka record values. Another service's pass,
 a source-only check, a mutable image tag or an enabled/disabled observation is not proof of Payment
-qualification. This runbook grants no live write, worker activation, Java retirement, offset
-mutation or financial-data authority.
+qualification. This runbook does not authorize live writes, worker changes, offset changes or
+financial-data operations.

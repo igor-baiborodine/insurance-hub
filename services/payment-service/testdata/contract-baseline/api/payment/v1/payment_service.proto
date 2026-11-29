@@ -38,7 +38,7 @@ message AccountBalance {
   int64 updated = 5;
 }
 
-message LegacyError {
+message AccountErrorHTTPResponse {
   ErrorLinks links = 1 [json_name = "_links"];
   string message = 2;
 }
