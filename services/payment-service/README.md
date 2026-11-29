@@ -2,6 +2,7 @@
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
 - [Payment service](#payment-service)
+  - [Payment lifecycle](#payment-lifecycle)
   - [Prerequisites](#prerequisites)
     - [Mutating and runtime targets](#mutating-and-runtime-targets)
     - [Non-mutating validation targets](#non-mutating-validation-targets)
@@ -11,7 +12,7 @@
   - [Runtime configuration](#runtime-configuration)
   - [Run and stop the service](#run-and-stop-the-service)
   - [Private account RPC and HTTP API](#private-account-rpc-and-http-api)
-  - [Reusable baseline and ownership](#reusable-baseline-and-ownership)
+  - [Service architecture](#service-architecture)
     - [Package map and request walkthrough](#package-map-and-request-walkthrough)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -27,6 +28,44 @@ The service provides versioned private account reads through direct gRPC and a g
 gateway, generated Go and Swagger 2.0 artifacts, typed PostgreSQL/MinIO/Kafka configuration with bounded
 startup checks, safe structured logging, optional trace and metric export, dependency-aware health,
 and bounded signal-driven shutdown.
+
+## Payment lifecycle
+
+A Policy registration creates one account and its expected debit in the same PostgreSQL
+transaction. The registration consumer commits its Kafka offset only after the transaction
+succeeds. Replaying the same registration does not create another account or debit.
+
+Agents list accounts through the authenticated gateway at `GET /api/payments/accounts`.
+Payment's private account detail returns the balance as of the current UTC business date.
+An eligible bank statement credits the account on the statement's effective date and updates
+that dated balance. Whole-file validation precedes posting, and credits and their receipt
+commit together before any archive work.
+
+```mermaid
+flowchart TD
+    registration["Policy registration event"] --> write["Commit account and expected debit"]
+    write --> ack["Acknowledge Kafka offset"]
+    write --> list["Authenticated gateway account list"]
+    write --> balance["Private balance for the UTC business date"]
+    write -. "Write fails" .-> held["Hold registration without skipping the record"]
+    ack -. "Acknowledgement uncertain" .-> held
+    held --> resolve["Resolve source or storage condition"]
+    resolve --> registration
+
+    statement["Eligible versioned statement"] --> validate{"Whole file valid and accounts known?"}
+    validate -->|Yes| credit["Commit credits and posted receipt"]
+    validate -->|"No: retain source"| review["Review statement without posting"]
+    credit --> balance
+    credit --> archive["Verify processed copy and remove exact source version"]
+    archive --> complete["Mark receipt archived"]
+    archive -. "Archive interrupted" .-> resume["Resume archive from receipt without another credit"]
+    resume --> archive
+```
+
+For a held registration, follow the
+[registration response](observability-runbook.md#registration-hold-and-uncertain-commit).
+For an invalid statement or an interrupted archive, follow
+[statement review and archive recovery](observability-runbook.md#statement-review-and-archive-recovery).
 
 ## Prerequisites
 
@@ -96,7 +135,7 @@ require `bootstrap-tools` to have been run explicitly.
 | `make python-toolchain-check` | Exact CPython, pytest, Ruff, and root locked-environment identity without installing or changing packages. | uv 0.13.1 and the provisioned repository environment, or a verified `PYTHON` override containing the root-locked tools. |
 | `make python-check`         | Ruff format/lint plus fast gateway-contract pytest coverage for service-owned Python. | Passing `python-toolchain-check`; no Go tools or network mutation. |
 | `make dockerfile-check` | Exact generated Dockerfile bytes against the validated service configuration and repository-owned fixed template. | Managed Python; no container runtime or mutation. |
-| `make image-check` | Builds the generated Dockerfile from committed source identity, then verifies OCI labels, platform, nonroot user, entrypoint and exposed ports. | Docker Buildx and access to the pinned builder and runtime images unless cached. Use the read-only `make deploy-smoke` for focused startup, dependency, account-list, network-access, liveness and graceful-shutdown qualification in an owned disposable Kind namespace. |
+| `make image-check` | Builds the generated Dockerfile from committed source identity, then verifies OCI labels, platform, nonroot user, entrypoint and exposed ports. | Docker Buildx and access to the pinned builder and runtime images unless cached. Use `make deploy-smoke` for focused startup, dependency, account-list, network-access, liveness and graceful-shutdown qualification in an owned disposable Kind namespace. |
 | `make format-check`         | The same ordered formatter pipeline and selected handwritten files as `format`, reported without rewriting them.                                                                                                                                                           | Verified tools; file selection below.                                                                                                                                              |
 | `make check-deps`           | Reproduces `update-deps` in a temporary standalone module and compares `go.mod` and `go.sum`.                                                                                                                                                                              | Go proxy/checksum access unless cached.                                                                                                                                            |
 | `make format-proto-check`   | Buf formatting for the one owned schema.                                                                                                                                                                                                                                   | Verified tools.                                                                                                                                                                    |
@@ -172,9 +211,9 @@ ownership. Pull requests can rely on these checks:
 - The shared Go PR workflow validates the inventory. When Servicekit changes, it runs this module's
   `shared-fast-*` and `shared-candidate-*` consumer phases.
 
-Main-branch coverage reporting and the Go service release catalog are not configured for Payment;
-each is a separate registration. The shared template remains under `templates/go-service`; this
-module owns only Payment-specific source and operational documentation.
+The [deployment runbook](deployment-runbook.md#flux-owned-qa) describes the cataloged image
+release and QA deployment. The shared template remains under `templates/go-service`; this module
+owns Payment-specific source and operational documentation.
 
 ## Runtime configuration
 
@@ -208,7 +247,7 @@ do not repeat its supplied value.
 | `MINIO_CA_FILE` | required for HTTPS | CA bundle used with hostname verification; insecure TLS is unavailable. |
 | `MINIO_FETCH_TIMEOUT` | `3s` | Positive duration bounding each object-store connection attempt. |
 | `MINIO_MAX_STATEMENT_BYTES` | `1048576` | Integer from 1 through 8388608; bounds one statement snapshot before parsing and hashing. |
-| `STATEMENT_IMPORTS_ENABLED` | `false` | Boolean. The checked-in local-dev and QA workloads keep the statement schedule inactive; enable it only through a reviewed workload change. |
+| `STATEMENT_IMPORTS_ENABLED` | `false` | Boolean. Set to `true` for the single serving importer. Leave off for a read-only instance. |
 | `STATEMENT_IMPORT_INTERVAL` | `8h` | Positive duration. Local-dev binds `3m`; QA binds `8h`. The worker runs one immediate tick, then serializes interval ticks. |
 | `KAFKA_BROKERS` | required | Comma-separated TLS `host:port` bootstrap addresses. |
 | `EVENT_WORKERS_ENABLED` | `false` | Boolean. The default performs metadata-only Kafka checks and joins no group. `true` explicitly enables registration consumption. |
@@ -229,8 +268,7 @@ Identity values use 1–128 ASCII letters, digits, dots, underscores or hyphens.
 the only environment exempt from canonical-version validation. Enabled telemetry requires explicit
 non-development environment/version/instance values and rejects the `local-` instance prefix.
 Kubernetes deployments use the Downward API to inject Pod `metadata.uid`; the existing release
-process derives the matching canonical version from verified full source. See the common
-[Go service identity contract](../../docs/migration/phase-4/go-service-identity-and-validation.md).
+process derives the matching canonical version from verified full source. See [QA release verification](deployment-runbook.md#flux-owned-qa).
 
 Logs are JSON with UTC timestamps and `service_namespace`, `service_name`, `service_version`,
 `service_instance_id`, `deployment_environment_name`, and `service_implementation`. Valid logging
@@ -346,29 +384,13 @@ upstream response metadata have empty allowlists. `REQUEST_TIMEOUT` begins at HT
 the configured HTTP/gRPC limits remain independent. Reflection, CORS, profiling, authentication,
 debug endpoints and production exposure are not enabled by this service.
 
-## Reusable baseline and ownership
+## Service architecture
 
-Payment owns its contracts, runtime wiring and operational boundaries. Product is the reference
-for operational foundations, not a runtime dependency. Both modules own independent runtime code
-and use the repository's shared non-runtime Go Make tooling.
-
-| Foundation | Product reference | Payment adaptation |
-| --- | --- | --- |
-| Go and shared libraries/tools | `go.mod`, `Makefile` | Exact matching shared pins; independent manifests and tool caches. |
-| Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions; generated fixed name, canonical non-development version, safe identity strings and Pod UID deployment input. Existing loopback ports preserved. |
-| Safe structured logs | `servicekit/logger`, `internal/logger/logger.go` | Shared UTC, recursive redaction, redacted error objects and trace correlation; local completion message. |
-| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; local identity policy and metric views. |
-| Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated account gateway, strict HTTP shapes, fixed account operations, bounded transport signals and configurable HTTP/gRPC limits. |
-| Health and lifecycle | `servicekit/health`, `internal/service/service.go` | Channel-, PostgreSQL-, MinIO- and worker-aware readiness, three listener ownership, HTTP-first drain and bounded ordered cleanup. |
-| PostgreSQL | Policy `internal/postgres/pool.go` and composition | The same pgx writer pool: verified TLS, pinned writer login, `search_path=pg_catalog`, startup ping within `DB_CONNECT_TIMEOUT`, the bounded `SELECT 1` readiness check and Payment-owned atomic statement receipt/credit writes. |
-| Object storage | Document `internal/objectstore/reader.go` and composition | The same path-style MinIO client with system roots plus the configured CA, bounded statement snapshots, create-only processed objects, digest verification, conditional source deletion and idle-connection release on shutdown. |
-| Statement scheduling | Dashboard worker lifecycle and composition | One process-owned, non-overlapping worker resumes posted receipts before date-ordered UTC discovery. Local-dev and QA keep it disabled while disposable qualification uses synthetic accounts and the isolated `payments-import` bucket. |
-| Kafka | Dashboard `internal/kafka` and composition | The same TLS trust and bounded CA file. Metadata-only mode joins no group. Explicit consuming mode validates stable committed positions for group `payment-service`, handles one registration at a time and commits only after durable success. |
-| Business architecture | Product application-owned catalog ports and injected adapters | Account reads, policy registration and bank-statement posting/archive recovery are application-owned use cases over PostgreSQL and object ports; transport and storage remain replaceable adapters. |
-
-
-Review this adaptation map whenever Product changes an operational foundation. Adopt compatible
-fixes with behavior tests and update intentional differences explicitly through reviewed changes.
+Payment owns its account-read, registration and statement-import use cases and their storage
+ports. PostgreSQL holds accounts, accounting entries and statement receipts. Kafka supplies
+registration events, and MinIO holds versioned statement originals and processed copies. The
+shared Servicekit library provides configuration, identity, logging, telemetry and health
+primitives.
 
 ### Package map and request walkthrough
 
@@ -433,7 +455,7 @@ either the metadata client or the explicitly enabled registration worker. It als
 statement scheduler only when explicitly enabled, binds all listeners, starts gRPC, derives the
 same-process client target from the bound address and waits for that channel, PostgreSQL, MinIO,
 Kafka and enabled workers to be ready. Consuming mode starts only after its committed positions
-pass preflight; statement scheduling stays inactive in checked-in local-dev and QA workloads.
+pass preflight. The enabled statement scheduler runs an immediate tick, then serializes ticks.
 Each acquired client is registered for cleanup before the next is constructed, so a partial
 startup releases what it already opened. An HTTP account read obtains a bounded HTTP server span,
 uses the generated client across the instrumented connection, obtains client and server spans,
@@ -447,5 +469,5 @@ PostgreSQL pool and finally telemetry within the shared deadline.
 The statement-import path validates one bounded snapshot, commits its review or posted outcome, then
 creates or verifies the matching processed object, removes only matching source bytes and advances
 the receipt to archived. Matching retries can resume from the source or processed copy without new
-credits. The checked-in workloads keep the isolated scheduler disabled; activation requires a
-reviewed workload change.
+credits. See [statement recovery](observability-runbook.md#statement-review-and-archive-recovery)
+for the operator response.
