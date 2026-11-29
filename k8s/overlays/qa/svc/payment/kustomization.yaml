@@ -28,6 +28,8 @@ configMapGenerator:
       - MINIO_CA_FILE=/etc/payment-service/minio/ca.crt
       - MINIO_BUCKET=payments-import
       - MINIO_FETCH_TIMEOUT=3s
+      - EVENT_WORKERS_ENABLED=true
+      - STATEMENT_IMPORTS_ENABLED=true
       - STATEMENT_IMPORT_INTERVAL=8h
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
       - KAFKA_REGISTERED_TOPIC=policy-registered
@@ -55,3 +57,13 @@ replacements:
           - spec.template.metadata.labels.app\.kubernetes\.io/version
         options:
           create: true
+  - source:
+      kind: ConfigMap
+      name: payment-config
+      fieldPath: data.EVENT_WORKERS_ENABLED
+    targets:
+      - select:
+          kind: Deployment
+          name: payment-api
+        fieldPaths:
+          - spec.template.metadata.annotations.insurance-hub\.io/payment-workers-enabled

@@ -16,3 +16,6 @@ micronaut:
       document-service:
         urls:
           - http://qa-document-api.qa-svc.svc.cluster.local:80
+      payment-service:
+        urls:
+          - http://qa-payment-api.qa-svc.svc.cluster.local:80

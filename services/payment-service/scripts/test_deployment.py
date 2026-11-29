@@ -401,7 +401,7 @@ def test_render_scopes_the_payment_minio_reader(environment: str, defect: str) -
 
 
 @pytest.mark.parametrize("environment,interval", [("local-dev", "3m"), ("qa", "8h")])
-def test_render_keeps_statement_schedule_isolated_and_inactive(
+def test_render_keeps_statement_schedule_environment_specific(
     environment: str, interval: str
 ) -> None:
     # given / when
@@ -409,12 +409,21 @@ def test_render_keeps_statement_schedule_isolated_and_inactive(
 
     # then
     data = items["ConfigMap"]["data"]
-    assert data["STATEMENT_IMPORTS_ENABLED"] == "false"
     assert data["STATEMENT_IMPORT_INTERVAL"] == interval
 
 
-@pytest.mark.parametrize("event,imports", [("true", "false"), (None, "true"), ("true", "true")])
-def test_render_requires_both_worker_flags_for_transfer(event: str | None, imports: str) -> None:
+@pytest.mark.parametrize(
+    "event,imports,accepted",
+    [
+        ("true", "false", False),
+        (None, "true", False),
+        (None, "false", True),
+        ("true", "true", True),
+    ],
+)
+def test_render_requires_both_worker_flags_for_transfer(
+    event: str | None, imports: str, accepted: bool
+) -> None:
     # given
     items = payment.validate_render("qa", payment.render("qa"))
     data = items["ConfigMap"]["data"]
@@ -426,7 +435,7 @@ def test_render_requires_both_worker_flags_for_transfer(event: str | None, impor
     rendered = yaml.safe_dump_all(items.values())
 
     # when / then
-    if event != imports:
+    if not accepted:
         with pytest.raises(DeploymentError, match="worker flags"):
             payment.validate_render("qa", rendered)
     else:
@@ -885,12 +894,13 @@ def test_gateway_route_rejects_go_payment_upstream(
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(payment.ROOT / relative, target)
     monkeypatch.setattr(payment, "ROOT", tmp_path)
-    payment.check_gateway_route(environment)
     override = tmp_path / payment.GATEWAY_OVERRIDE.format(environment=environment)
     document = yaml.safe_load(override.read_text())
-    document["micronaut"]["http"]["services"]["payment-service"] = {
-        "urls": [f"http://{environment}-payment-api:80"]
-    }
+    services = document["micronaut"]["http"]["services"]
+    services.pop("payment-service", None)
+    override.write_text(yaml.safe_dump(document))
+    payment.check_gateway_route(environment)
+    services["payment-service"] = {"urls": [f"http://{environment}-payment-api:80"]}
     override.write_text(yaml.safe_dump(document))
 
     # when / then

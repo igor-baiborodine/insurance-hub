@@ -13,3 +13,6 @@ micronaut:
       policy-service:
         urls:
           - http://local-dev-policy-api.local-dev-all.svc.cluster.local:80
+      payment-service:
+        urls:
+          - http://local-dev-payment-api.local-dev-all.svc.cluster.local:80
