@@ -3,6 +3,7 @@
 
 - [Insurance Hub](#insurance-hub)
   - [Migration status](#migration-status)
+  - [Implemented Go services](#implemented-go-services)
   - [Current container architecture](#current-container-architecture)
   - [Getting started](#getting-started)
 
@@ -25,9 +26,22 @@ Insurance Hub is a learning project that migrates the [Micronaut Microservices P
 
 The Vue portal, Micronaut Agent Portal Gateway, and Micronaut Auth service still handle user access. The roadmap places edge and identity modernization, including Envoy and Keycloak, in Phase 5. [System overview and migration roadmap](docs/system-overview-and-migration-analysis.md)
 
+## Implemented Go services
+
+| Service | Responsibility |
+| --- | --- |
+| [Chat](services/chat-service/README.md) | Exchanges messages between agents over WebSockets. |
+| [Dashboard](services/dashboard-service/README.md) | Reports sales statistics from registered policies. |
+| [Document](services/document-service/README.md) | Generates policy PDFs and retrieves them for the portal. |
+| [Payment](services/payment-service/README.md) | Opens policy accounts, records expected debits, and imports bank statements. |
+| [Policy](services/policy-service/README.md) | Creates offers, issues policies, and handles terminations. |
+| [Policy Search](services/policy-search-service/README.md) | Indexes policy events and serves policy searches. |
+| [Pricing](services/pricing-service/README.md) | Calculates premiums from the tariff catalog. |
+| [Product](services/product-service/README.md) | Serves the product catalog and coverage definitions. |
+
 ## Current container architecture
 
-The diagram follows the routes configured for QA. Nginx serves the Vue app and sends login, business API requests, and chat connections to three different destinations. Each PostgreSQL-backed service owns its database. The two Elasticsearch clients maintain separate indexes. [Frontend routing](legacy/web-vue/nginx-app.conf) · [QA gateway routes](k8s/overlays/qa/svc/agent-portal-gateway/legacy/application.yml) · [QA service overlays](k8s/overlays/qa/svc/)
+Nginx serves the Vue app and sends login, business API requests, and chat connections to three different destinations. Each PostgreSQL-backed service owns its database. The two Elasticsearch clients maintain separate indexes. [Frontend routing](legacy/web-vue/nginx-app.conf) · [QA gateway routes](k8s/overlays/qa/svc/agent-portal-gateway/legacy/application.yml) · [QA service overlays](k8s/overlays/qa/svc/)
 
 ```mermaid
 flowchart LR
@@ -47,11 +61,14 @@ flowchart LR
         document["Document"]
         payment["Payment"]
     end
-    subgraph platform["Messaging, storage and rendering"]
-        kafka[["Apache Kafka"]]
+    subgraph storage["Insurance Hub data stores"]
         pg[("PostgreSQL · service-owned databases")]
         es[("Elasticsearch")]
-        minio[("MinIO object storage")]
+        policies_bucket[("policies bucket · Document MinIO tenant")]
+        payments_import_bucket[("payments-import bucket · Payment MinIO tenant")]
+    end
+    subgraph platform["Messaging and rendering"]
+        kafka[["Apache Kafka"]]
         renderer["JSReport · PDF rendering"]
     end
 
@@ -68,9 +85,11 @@ flowchart LR
     search -->|policy views| es
     dashboard -->|sales statistics| es
     document -->|render policy PDF| renderer
-    document -->|store and retrieve PDFs| minio
-    payment -->|import bank statements| minio
+    document -->|store and retrieve PDFs| policies_bucket
+    payment -->|import bank statements| payments_import_bucket
 ```
+
+For a service-by-service view of these connections, see the [C4 container diagram](docs/go-c4-diagrams/container/insurance-hub-container-diagram.puml) and its [container analysis](docs/go-c4-diagrams/container/insurance-hub-container-analysis.md).
 
 An offer uses two synchronous calls. Policy reads the product definition from Product and asks Pricing to calculate the premium from its PostgreSQL tariff catalog. Once a policy is issued, Policy publishes `policy-registered` to Kafka. Document renders the PDF, Payment creates the account and expected debit, and Policy Search and Dashboard update their projections. Policy Search also consumes `policy-terminated`. [Policy](services/policy-service/README.md) · [Document](services/document-service/README.md) · [Payment](services/payment-service/README.md)
 
