@@ -201,6 +201,15 @@ limits, and connection limits on the edge listener. Do not let Envoy or Linkerd 
 ambiguous failure of `POST /offers` unless
 [`phase-5-N01`](#phase-5-n01-policy-command-idempotency) is active.
 
+Enable the rate-limit response headers (`x-ratelimit-limit`, `x-ratelimit-remaining`, and
+`x-ratelimit-reset`, from IETF draft 03) on the per-agent limit. Derive `Retry-After` on a `429`
+from the remaining reset time rather than a fixed value when the window is longer than one second.
+When several limits apply, the headers describe the most restrictive one. With the local filter and
+more than one Envoy replica, `remaining` reflects only that replica's bucket. If the web client
+reads these headers on cross-origin responses, list them in `Access-Control-Expose-Headers`.
+Document `Retry-After` as the signal clients must honor, and the other headers as informational.
+Decide whether the unauthenticated per-IP limit also exposes them.
+
 **Why deferred:** The Envoy gateway does not exist yet. The Java Agent Portal Gateway is a legacy
 component and will not gain new behavior.
 
@@ -208,8 +217,12 @@ component and will not gain new behavior.
 
 **Acceptance evidence:** Against an isolated Envoy route, one agent's requests above the limit
 receive `429` with `Retry-After`, while a second agent within its own limit is still served.
-Unauthenticated requests over the per-IP limit are rejected before JWT validation. Edge metrics
-show the rejections by route. No retry of a rejected or failed offer reaches Policy.
+Successful and rejected offers carry `x-ratelimit-limit`, `x-ratelimit-remaining`, and
+`x-ratelimit-reset` values that match the configured limit. `Retry-After` on a `429` matches the
+reported reset time within one second. When the web client is cross-origin, a browser check shows
+that it can read the exposed headers. Unauthenticated requests over the per-IP limit are rejected
+before JWT validation. Edge metrics show the rejections by route. No retry of a rejected or failed
+offer reaches Policy.
 
 ### phase-5-N05 Mesh inbound rate limit for Policy
 
