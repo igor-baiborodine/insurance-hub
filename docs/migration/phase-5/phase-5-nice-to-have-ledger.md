@@ -7,6 +7,10 @@
     - [phase-5-N01 Policy command idempotency](#phase-5-n01-policy-command-idempotency)
   - [Pricing service](#pricing-service)
     - [phase-5-N02 Analyst-managed tariffs](#phase-5-n02-analyst-managed-tariffs)
+  - [Offer endpoint rate limiting](#offer-endpoint-rate-limiting)
+    - [phase-5-N03 Offer load shedding in Policy](#phase-5-n03-offer-load-shedding-in-policy)
+    - [phase-5-N04 Per-agent offer rate limit at the edge](#phase-5-n04-per-agent-offer-rate-limit-at-the-edge)
+    - [phase-5-N05 Mesh inbound rate limit for Policy](#phase-5-n05-mesh-inbound-rate-limit-for-policy)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
@@ -139,3 +143,93 @@ rate for cover C1 from 26 to 27. For two adults, preview a change from 52 to 54 
 unaffected destination. Publish the revision, reproduce an earlier offer at its original premium,
 and show that a later service deployment preserves the published rules. Record the chosen engine
 and the maintenance and operational trade-offs that justified it.
+
+## Offer endpoint rate limiting
+
+Origin: design discussion on protecting `POST /offers` from request floods. Every offer calls
+Product and Pricing, so a flood mainly exhausts Pricing. Today only the Java Agent Portal Gateway
+may reach `policy-api`, and Policy strips caller identity and forwarding headers, so Policy cannot
+tell one agent from another. The entries below divide the work by layer: per-agent limits at the
+edge, a workload-level backstop in the mesh, and in-process load shedding in Policy. Protection
+against volumetric DDoS belongs to a managed edge service in front of a public deployment and is
+outside this ledger.
+
+Related sources:
+[Phase 5 architecture](../../system-overview-and-migration-analysis.md#phase-5-modernize-edge-and-authentication-add-service-mesh),
+the edge and mesh prerequisites in `SEC-17-04` of the
+[Phase 4 implementation review](../phase-4/phase-4-implementation-review.md), and
+[`phase-5-N01`](#phase-5-n01-policy-command-idempotency) for retry safety.
+
+| Ledger ID | Improvement | Status | Follow-up ticket or disposition |
+| --- | --- | --- | --- |
+| [phase-5-N03](#phase-5-n03-offer-load-shedding-in-policy) | Offer load shedding in Policy | Deferred | Unassigned |
+| [phase-5-N04](#phase-5-n04-per-agent-offer-rate-limit-at-the-edge) | Per-agent offer rate limit at the edge | Deferred | Unassigned; select with the Envoy offer route |
+| [phase-5-N05](#phase-5-n05-mesh-inbound-rate-limit-for-policy) | Mesh inbound rate limit for Policy | Deferred | Unassigned; select after Linkerd default-deny policy for `policy-api` |
+
+### phase-5-N03 Offer load shedding in Policy
+
+**Requirement:** Guard only the `POST /offers` route in `policy-api` with a per-pod token bucket
+and a cap on in-flight offers. Over the rate, return `429` with `Retry-After`. At the in-flight cap,
+return `503` with `Retry-After`. Reject before the body is decoded or Product and Pricing are
+called. Keep rejected requests visible in the route's existing metrics and traces. Load the rate,
+burst, and in-flight limits through the bounded service configuration. Size them from the measured
+capacity of one pod and Pricing, not from per-user expectations. Bound each Product and Pricing
+call with a deadline so that slow dependencies release their slots.
+
+**Why deferred:** No load test has measured offer capacity, and no incident has shown offer
+saturation. A per-pod guard cannot attribute requests to an agent, so it protects capacity but
+cannot provide fairness.
+
+**Reconsider when:** offer traffic is exposed beyond trusted QA users, a load test or incident shows
+that Pricing or Policy is saturated by offers, or before the Envoy route in
+[`phase-5-N04`](#phase-5-n04-per-agent-offer-rate-limit-at-the-edge) exists.
+
+**Acceptance evidence:** A focused smoke test sends requests over the configured rate and receives
+`429` with `Retry-After`. It holds requests in a stubbed slow Pricing until the in-flight cap is
+reached and receives `503`, with no Pricing call for the rejected requests. Requests within the
+limits still produce offers. The configuration rejects out-of-range limits. Record the measured
+capacity and the chosen limits.
+
+### phase-5-N04 Per-agent offer rate limit at the edge
+
+**Requirement:** On the Envoy route for `POST /offers`, limit offers per authenticated agent. Use
+the subject of the validated JWT as the rate-limit key, and apply a looser per-client-IP limit
+before authentication. Return `429` with `Retry-After`. Use Envoy's local rate limit filter while
+Envoy runs as one replica or when per-replica limits are acceptable. Use a global rate limit
+service only when several replicas need an exact shared limit. Set request timeouts, header size
+limits, and connection limits on the edge listener. Do not let Envoy or Linkerd retry a `429` or an
+ambiguous failure of `POST /offers` unless
+[`phase-5-N01`](#phase-5-n01-policy-command-idempotency) is active.
+
+**Why deferred:** The Envoy gateway does not exist yet. The Java Agent Portal Gateway is a legacy
+component and will not gain new behavior.
+
+**Reconsider when:** Phase 5 defines the Envoy routes and JWT validation for Policy.
+
+**Acceptance evidence:** Against an isolated Envoy route, one agent's requests above the limit
+receive `429` with `Retry-After`, while a second agent within its own limit is still served.
+Unauthenticated requests over the per-IP limit are rejected before JWT validation. Edge metrics
+show the rejections by route. No retry of a rejected or failed offer reaches Policy.
+
+### phase-5-N05 Mesh inbound rate limit for Policy
+
+**Requirement:** After Linkerd protects `policy-api` with a `Server` and default-deny authorization,
+attach an `HTTPLocalRateLimitPolicy` to that `Server`. Set a total per-pod limit for the port and a
+per-client-identity default. Override the default for the edge gateway's service account, which
+carries all agent traffic. The limit counts per proxy, so the effective total grows with the
+replica count. It covers every route on the port, so it is a backstop and does not replace
+[`phase-5-N03`](#phase-5-n03-offer-load-shedding-in-policy) or
+[`phase-5-N04`](#phase-5-n04-per-agent-offer-rate-limit-at-the-edge). Do not add `429` to the
+retryable statuses for Policy mutations.
+
+**Why deferred:** Linkerd is not installed. Creating a `Server` changes authorization for its port,
+and `SEC-17-04` requires proof of mixed meshed and unmeshed traffic, health probes, and workload
+identities first.
+
+**Reconsider when:** Linkerd meshes `policy-api` and its authorization policy is accepted, or when
+an in-cluster workload other than the gateway can call `policy-api`.
+
+**Acceptance evidence:** In a meshed test namespace, requests from a test client identity above its
+limit receive `429` from the proxy and never reach the Go process. The gateway identity keeps its
+override. Health probes and authorized callers are unaffected. Linkerd metrics show the rate-limited
+requests for the `Server`.
