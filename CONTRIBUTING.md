@@ -188,7 +188,7 @@ Use the owning Makefile targets for every Go operation, including tool installat
 maintenance, formatting, linting, tests, builds, execution, and generation. Do not replace them
 with direct Go or tool commands. Read the owning Makefile for supported targets and module scope.
 
-The current [Go service scaffold](templates/go-service/README.md) requires exact Go 1.27.4 and
+The current [Go service scaffold](templates/go-service/README.md) requires exact Go 1.27.5 and
 managed CPython 3.14.8. It pins Go tools under ignored `templates/go-service/.tools/` and uses the
 repository's root Python declarations, lock, and ignored `.venv/`. Run `bootstrap-tools`,
 `update-deps`, `update-proto-deps`, `format`, `format-proto`, and `gen-proto` only when their
