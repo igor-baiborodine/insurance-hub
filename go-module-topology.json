@@ -127,7 +127,7 @@
       ],
       "packageScope": "all Document packages under ./..., the server executable, owned Document v1 Echo contract and generated gateway/Swagger output, independent HTTP contract, real-listener lifecycle checks, runtime image and module dependency metadata",
       "prerequisites": [
-        "Go 1.27.4",
+        "Go 1.27.5",
         "managed CPython 3.14.8",
         "pinned Document Go tools installed by make -C services/document-service bootstrap-go-tools",
         "GCC for race-enabled tests",
