@@ -306,7 +306,7 @@
       ],
       "packageScope": "restricted MVEL-compatible expression compilation and exact predicate or decimal evaluation; no server, persistence, host execution or Pricing policy",
       "prerequisites": [
-        "Go 1.27.4",
+        "Go 1.27.5",
         "managed CPython 3.14.8",
         "pinned library tools via make -C libs/mvel bootstrap-go-tools",
         "GCC for race tests",

@@ -4,7 +4,7 @@ MVEL_ROOT := $(abspath ../..)
 include $(MVEL_ROOT)/scripts/python/toolchain.mk
 
 GO ?= go
-GO_VERSION := 1.27.4
+GO_VERSION := 1.27.5
 GOLANGCI_LINT_VERSION := v2.14.0
 GOVULNCHECK_VERSION := v1.8.0
 TOOLS_BIN ?= $(CURDIR)/.tools/bin
