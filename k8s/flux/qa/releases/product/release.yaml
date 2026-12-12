@@ -707,15 +707,74 @@ spec:
     name: qa-product-init-08742402a84daed5-a1
     namespace: qa-svc
 ---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: qa-product-release-e7e95a15d1163f85
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: e7e95a15d1163f8533eb2a502fc93ab4f335d2e469cad85121121ddc2c1a5f1a
+    insurance-hub.io/source-revision: 2316b2c75a20bbd7b80e383ae2343c50a840277a
+    insurance-hub.io/image-digest: sha256:1695ede7d913671d9c49cc3e5a6d0570c45a268c4220b2d2dc57d0ad7b32386e
+    insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
+      "migration": "5328b42ef8bfb59ee48cb146f84506b86cb322ccca7da3307b1b5e56e2ff23f4"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  url: https://github.com/igor-baiborodine/insurance-hub
+  ref:
+    commit: 2316b2c75a20bbd7b80e383ae2343c50a840277a
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qa-product-init-e7e95a15d1163f85-a1
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: e7e95a15d1163f8533eb2a502fc93ab4f335d2e469cad85121121ddc2c1a5f1a
+    insurance-hub.io/source-revision: 2316b2c75a20bbd7b80e383ae2343c50a840277a
+    insurance-hub.io/image-digest: sha256:1695ede7d913671d9c49cc3e5a6d0570c45a268c4220b2d2dc57d0ad7b32386e
+    insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
+      "migration": "5328b42ef8bfb59ee48cb146f84506b86cb322ccca7da3307b1b5e56e2ff23f4"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  timeout: 6m
+  prune: true
+  wait: true
+  force: false
+  sourceRef:
+    kind: GitRepository
+    name: qa-product-release-e7e95a15d1163f85
+  path: ./k8s/overlays/qa/svc/product/administration
+  images:
+  - name: insurance-hub-product-api
+    newName: ghcr.io/igor-baiborodine/insurance-hub/product-api
+    digest: sha256:1695ede7d913671d9c49cc3e5a6d0570c45a268c4220b2d2dc57d0ad7b32386e
+  retryInterval: 1m
+  nameSuffix: -e7e95a15d1163f85-a1
+  postBuild:
+    substitute:
+      MIGRATION_TIMEOUT: 120s
+  healthChecks:
+  - apiVersion: batch/v1
+    kind: Job
+    name: qa-product-init-e7e95a15d1163f85-a1
+    namespace: qa-svc
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
   name: qa-product-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 08742402a84daed528e427e4460062f031691ab79c259b64ae9702a0a76a9510
-    insurance-hub.io/source-revision: 03ad2830a683a0d59bca41df90774fd3c6c683e5
-    insurance-hub.io/image-digest: sha256:4557237e798da3b0517e1fe7d2848dcde0b7c072e71db37633e26dae764a74ea
+    insurance-hub.io/release-identity: e7e95a15d1163f8533eb2a502fc93ab4f335d2e469cad85121121ddc2c1a5f1a
+    insurance-hub.io/source-revision: 2316b2c75a20bbd7b80e383ae2343c50a840277a
+    insurance-hub.io/image-digest: sha256:1695ede7d913671d9c49cc3e5a6d0570c45a268c4220b2d2dc57d0ad7b32386e
     insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
       "migration": "5328b42ef8bfb59ee48cb146f84506b86cb322ccca7da3307b1b5e56e2ff23f4"}'
     insurance-hub.io/target-revision: '1'
@@ -729,14 +788,14 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-product-release-08742402a84daed5
+    name: qa-product-release-e7e95a15d1163f85
   path: ./k8s/overlays/qa/svc/product
   images:
   - name: insurance-hub-product-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/product-api
-    digest: sha256:4557237e798da3b0517e1fe7d2848dcde0b7c072e71db37633e26dae764a74ea
+    digest: sha256:1695ede7d913671d9c49cc3e5a6d0570c45a268c4220b2d2dc57d0ad7b32386e
   dependsOn:
-  - name: qa-product-init-08742402a84daed5-a1
+  - name: qa-product-init-e7e95a15d1163f85-a1
   postBuild:
     substitute:
-      PRODUCT_SERVICE_VERSION: git-03ad2830a683
+      PRODUCT_SERVICE_VERSION: git-2316b2c75a20
