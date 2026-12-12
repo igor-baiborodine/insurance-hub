@@ -38,7 +38,7 @@ Please note that the Kubernetes cluster dependencies can be installed by using t
 
 * **Git** `>=2.43.0`,
   see [Install Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
-* **Go** `1.27.4` for every registered Go module and the service scaffold. See
+* **Go** `1.27.5` for every registered Go module and the service scaffold. See
   [Install Go](https://go.dev/doc/install). Each module requires its exact `go.mod` version.
 * **CPython 3.14.8** for auxiliary tooling governed by the current Python policy; use the owning
   isolated environment and Make targets described in
