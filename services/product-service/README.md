@@ -29,7 +29,7 @@ listeners remain private ClusterIP endpoints.
 
 The module path is
 `github.com/igor-baiborodine/insurance-hub/services/product-service`. It resolves with
-`GOWORK=off` and has no filesystem replacement or dependency on the scaffold module. Go 1.27.4 is
+`GOWORK=off` and has no filesystem replacement or dependency on the scaffold module. Go 1.27.5 is
 required. From the repository root, use its owning Makefile:
 
 ```sh
@@ -234,7 +234,7 @@ The relevant reproducibility pins are:
 
 | Capability | Pin |
 | --- | --- |
-| Go | 1.27.4 |
+| Go | 1.27.5 |
 | Buf / `protoc-gen-go` / `protoc-gen-go-grpc` | 1.73.0 / 1.36.12 / 1.6.2 |
 | sqlc / pgx | 1.31.1 / 5.11.0 |
 | gRPC Go / protobuf Go / Protovalidate | 1.83.2 / 1.36.12 / 1.4.0 |
