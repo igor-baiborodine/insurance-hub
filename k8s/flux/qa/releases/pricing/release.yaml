@@ -542,15 +542,74 @@ spec:
     name: qa-pricing-init-ecc540dbdba026de-a3
     namespace: qa-svc
 ---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: qa-pricing-release-f6d8fcbac72ad56a
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: f6d8fcbac72ad56a689b8af3cb581a18ded10bea4183bb10a7f938ef0123b222
+    insurance-hub.io/source-revision: b5db0ae8797a7e83497e97f3b4b48d09572253c1
+    insurance-hub.io/image-digest: sha256:7197a233958c86af4f80ca7d2d5837ecfefb761b3641296d615af0d2f1bab8ad
+    insurance-hub.io/asset-hashes: '{"catalog": "6b0ccb0c732eaa238e874782479e7b288ef37cfeaa1456176b93ae50325bddd6",
+      "migration": "fc3f560b7b821487ebee4e035a5843f83ef277c21caa71c0616b088e5a7525a5"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  url: https://github.com/igor-baiborodine/insurance-hub
+  ref:
+    commit: b5db0ae8797a7e83497e97f3b4b48d09572253c1
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qa-pricing-init-f6d8fcbac72ad56a-a3
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: f6d8fcbac72ad56a689b8af3cb581a18ded10bea4183bb10a7f938ef0123b222
+    insurance-hub.io/source-revision: b5db0ae8797a7e83497e97f3b4b48d09572253c1
+    insurance-hub.io/image-digest: sha256:7197a233958c86af4f80ca7d2d5837ecfefb761b3641296d615af0d2f1bab8ad
+    insurance-hub.io/asset-hashes: '{"catalog": "6b0ccb0c732eaa238e874782479e7b288ef37cfeaa1456176b93ae50325bddd6",
+      "migration": "fc3f560b7b821487ebee4e035a5843f83ef277c21caa71c0616b088e5a7525a5"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  timeout: 6m
+  prune: true
+  wait: true
+  force: false
+  sourceRef:
+    kind: GitRepository
+    name: qa-pricing-release-f6d8fcbac72ad56a
+  path: ./k8s/overlays/qa/svc/pricing/administration
+  images:
+  - name: insurance-hub-pricing-api
+    newName: ghcr.io/igor-baiborodine/insurance-hub/pricing-api
+    digest: sha256:7197a233958c86af4f80ca7d2d5837ecfefb761b3641296d615af0d2f1bab8ad
+  retryInterval: 1m
+  nameSuffix: -f6d8fcbac72ad56a-a3
+  postBuild:
+    substitute:
+      MIGRATION_TIMEOUT: 120s
+  healthChecks:
+  - apiVersion: batch/v1
+    kind: Job
+    name: qa-pricing-init-f6d8fcbac72ad56a-a3
+    namespace: qa-svc
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
   name: qa-pricing-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: ecc540dbdba026de20ba5fc28420953ded3e52890dca2018f01244e18360fcac
-    insurance-hub.io/source-revision: 93ba18d6e2cdbee929ce3317e199ea29702b150c
-    insurance-hub.io/image-digest: sha256:6180c444fbdd454295dd070a3aab8845d3bffc31a48887b3f65af733ae938946
+    insurance-hub.io/release-identity: f6d8fcbac72ad56a689b8af3cb581a18ded10bea4183bb10a7f938ef0123b222
+    insurance-hub.io/source-revision: b5db0ae8797a7e83497e97f3b4b48d09572253c1
+    insurance-hub.io/image-digest: sha256:7197a233958c86af4f80ca7d2d5837ecfefb761b3641296d615af0d2f1bab8ad
     insurance-hub.io/asset-hashes: '{"catalog": "6b0ccb0c732eaa238e874782479e7b288ef37cfeaa1456176b93ae50325bddd6",
       "migration": "fc3f560b7b821487ebee4e035a5843f83ef277c21caa71c0616b088e5a7525a5"}'
     insurance-hub.io/target-revision: '1'
@@ -564,14 +623,14 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-pricing-release-ecc540dbdba026de
+    name: qa-pricing-release-f6d8fcbac72ad56a
   path: ./k8s/overlays/qa/svc/pricing
   images:
   - name: insurance-hub-pricing-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/pricing-api
-    digest: sha256:6180c444fbdd454295dd070a3aab8845d3bffc31a48887b3f65af733ae938946
+    digest: sha256:7197a233958c86af4f80ca7d2d5837ecfefb761b3641296d615af0d2f1bab8ad
   dependsOn:
-  - name: qa-pricing-init-ecc540dbdba026de-a3
+  - name: qa-pricing-init-f6d8fcbac72ad56a-a3
   postBuild:
     substitute:
-      PRICING_SERVICE_VERSION: git-93ba18d6e2cd
+      PRICING_SERVICE_VERSION: git-b5db0ae8797a
