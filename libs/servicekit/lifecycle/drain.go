@@ -44,6 +44,7 @@ func (tracker *HandlerTracker) BeginDrain() {
 }
 
 // Wait reports whether the in-flight requests finished before ctx was done.
+// Call it after BeginDrain, so that no new request is counted while it waits.
 func (tracker *HandlerTracker) Wait(ctx context.Context) bool {
 	done := make(chan struct{})
 	go func() { tracker.active.Wait(); close(done) }()
