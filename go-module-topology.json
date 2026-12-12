@@ -213,7 +213,7 @@
       ],
       "packageScope": "all Policy packages under ./..., the server and migrator executables, Policy v1 Echo and generated gateway/Swagger output, independent HTTP contract, real-listener lifecycle checks, guarded PostgreSQL migration, sqlc-generated runtime storage and outbox transactions with disposable fresh, Java-shaped adoption, access and storage suites, and module dependency metadata",
       "prerequisites": [
-        "Go 1.27.4",
+        "Go 1.27.5",
         "managed CPython 3.14.8",
         "pinned Policy Go tools installed by make -C services/policy-service bootstrap-go-tools",
         "GCC for race-enabled tests",
