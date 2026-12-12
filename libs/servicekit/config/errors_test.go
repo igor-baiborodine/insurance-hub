@@ -13,12 +13,12 @@ func TestErrorDetails_ExtractsWrappedDeploymentIdentityFailure(t *testing.T) {
 	value := identity.Identity{
 		ServiceNamespace: "insurance-hub",
 		ServiceName:      "product-service",
-		ServiceVersion:   "private-version-marker",
+		ServiceVersion:   "git-private",
 		ServiceInstance:  "123e4567-e89b-12d3-a456-426614174000",
-		Environment:      "staging",
+		Environment:      "qa",
 		Implementation:   "go",
 	}
-	validation := identity.ValidateDeployment(value, "product-service", true)
+	validation := identity.Validate(value, "product-service", true)
 	if validation == nil {
 		t.Fatal("invalid release version accepted")
 	}
@@ -28,7 +28,8 @@ func TestErrorDetails_ExtractsWrappedDeploymentIdentityFailure(t *testing.T) {
 
 	// then
 	if setting != "SERVICE_VERSION" ||
-		reason != "must be an immutable sha version in a release environment" {
+		reason != "must use git- followed by 12 lowercase hexadecimal "+
+			"characters with at least one nonzero character outside development" {
 		t.Errorf(
 			"safe details = (%q, %q), want fixed release version details",
 			setting,

@@ -13,8 +13,10 @@
 
 `github.com/igor-baiborodine/insurance-hub/libs/servicekit` is the independently versioned runtime
 library for Insurance Hub Go services. It provides configuration parsing, neutral identity, health
-probes, structured logging and OpenTelemetry mechanics. Insurance Hub repository maintainers own
-it. Product and the service scaffold are its active consumers and pin published releases.
+probes, structured logging, transport lifecycle mechanics and OpenTelemetry mechanics. Insurance Hub
+repository maintainers own it. The service scaffold and the Product, Policy Search, Dashboard,
+Document, Chat, Pricing, Policy and Payment services are its active consumers and pin published
+releases.
 
 Each consumer composes the runtime objects it needs and keeps policy, lifecycle ordering and
 cleanup ownership. No package reads the environment or initializes process state on import.
@@ -24,10 +26,11 @@ cleanup ownership. No package reads the environment or initializes process state
 | Package | Responsibility | Remains with the consumer |
 | --- | --- | --- |
 | `config` | Explicit parsing and safe validation of neutral setting groups | Environment loading, service-specific settings and startup validation |
-| `identity` | Neutral identity values and opt-in deployment validation | Identity loading and instance generation |
+| `identity` | Neutral identity values and canonical deployment validation | Identity loading, the fixed service name and instance generation |
 | `logger` | JSON handlers, recursive attribute redaction and trace correlation | Message wording, severity and business classification |
 | `telemetry` | Explicit provider construction, runtime instruments and bounded cleanup | Scope, view and propagation choices, global installation and business spans |
 | `health` | Readiness state and bounded injected dependency checks | Dependencies, readiness transitions and resource lifetime |
+| `lifecycle` | HTTP drain tracking, bounded HTTP and gRPC stops, gateway connection readiness and listener helpers | Shutdown order, budgets, readiness transitions and service-specific cleanup |
 
 The library contains no business models, DTOs, repositories, database schemas, server executable
 or generated contracts. `check-boundaries` rejects imports of other repository modules and
@@ -44,15 +47,33 @@ additional public package roots.
   absent; an explicitly empty value fails. Parse errors carry only schema names and fixed reasons.
   `ErrorDetails` extracts them without rendering wrapped error text.
 - **`identity`:** `Identity` is a plain value with namespace, service, version, instance,
-  environment and implementation. `ValidateDeployment` is an explicit policy for services that use
-  Product's deployment identity rules. It returns `ValidationError` with fixed setting and reason
-  fields.
+  environment and implementation. `Validate(value, serviceName, telemetryEnabled)` is the canonical
+  deployment policy. It requires the caller's fixed service name, the `insurance-hub` namespace and
+  `go` implementation, and values of 1–128 ASCII letters, digits, dots, underscores or hyphens.
+  Outside `development`, the version must be `git-` followed by 12 lowercase hexadecimal
+  characters, not all zeros. Enabled telemetry requires an explicit non-development environment,
+  version and instance. Failures are `*ValidationError` values with only a fixed setting and
+  reason, which `config.ErrorDetails` extracts. `ValidateDeployment` is deprecated in favor of
+  `Validate` and keeps its behavior during v1.
 - **`health`:** `NewState(timeout, check)` starts not ready. The composition root calls
   `SetReady(true)` after startup and `SetReady(false)` before drain. `NewHandler` serves `GET /livez`
   (always 200) and `GET /readyz`. The readiness probe returns 503 before startup, on dependency
   failure or cancellation, or after readiness is withdrawn during the probe. Probe bodies are
   fixed and never include dependency errors. `NewManagementServer` returns an unstarted
   `*http.Server` with header and idle timeouts. The caller owns its listener, exposure and shutdown.
+- **`lifecycle`:** `NewHandlerTracker(next, unavailable)` counts in-flight requests. After
+  `BeginDrain`, new requests go to the unavailable handler, and `Wait(ctx)` reports whether the
+  in-flight requests finished before the deadline. `ShutdownHTTP` shuts a server down within a
+  context and force-closes it on failure. `StopGRPC` calls `GracefulStop` until the graceful
+  context is done, then `Stop`, and reports when neither finishes within the overall context.
+  `WaitForConnection` waits for a gateway connection to become ready, and `InternalDialTarget`
+  maps an unspecified listener address to loopback. `UnexpectedServeError` and `CloseListener`
+  complete the set. `ShutdownHTTP`, `StopGRPC` and `CloseListener` ignore a nil interface value,
+  so a partial startup can share the shutdown path when the composition root holds its servers and
+  listeners in interface-typed fields. An interface holding a nil pointer, such as a nil
+  `*http.Server`, is not nil, so a root that stores concrete pointers keeps its own nil checks. The
+  composition root calls these helpers in its own shutdown sequence and closes its own pools,
+  workers and clients.
 - **`logger`:** `New` and `NewIdentity` create JSON loggers with UTC timestamps, trace and span
   correlation, and recursive redaction of sensitive attributes. Messages are not rewritten.
   `LogRequired` writes a caller-owned contract record that bypasses the diagnostic level.

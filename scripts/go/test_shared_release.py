@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import time
 from pathlib import Path
 
 import pytest
 import yaml
 
+import library_tooling
 import shared_release as release
 from shared_support import MODULE, REPOSITORY, WORKFLOW, SharedError, library_config
 
@@ -111,6 +113,19 @@ def test_mvel_release_identity_and_smoke_are_module_scoped() -> None:
     assert f'mvel "{mvel["module"]}"' in source
     assert 'CompileDecimal("10B")' in source
     assert 'result.String() != "10"' in source
+
+
+def test_servicekit_smoke_imports_every_public_package() -> None:
+    # given: every public ServiceKit root that an external module can import.
+    servicekit = library_config("libs/servicekit")
+    public = library_tooling.PUBLIC_PACKAGES[servicekit["module"]] - {"internal"}
+
+    # when
+    source = release.smoke_source(servicekit)
+
+    # then
+    imported = set(re.findall(rf'_ "{re.escape(servicekit["module"])}/([a-z]+)"', source))
+    assert imported == public
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,7 @@ PUBLIC_PACKAGES = {
         "health",
         "identity",
         "internal",
+        "lifecycle",
         "logger",
         "telemetry",
     },
