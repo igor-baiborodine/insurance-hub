@@ -22,7 +22,9 @@ type GRPCServer interface {
 
 // ShutdownHTTP shuts server down within ctx and force-closes it when that
 // fails. Errors are reported as "shutdown <name>" and "force close <name>";
-// http.ErrServerClosed is ignored. A nil server is ignored.
+// http.ErrServerClosed is ignored. A nil interface value is ignored, but an
+// interface holding a nil *http.Server is not, so a caller that stores a
+// concrete pointer checks it first.
 func ShutdownHTTP(ctx context.Context, name string, server HTTPServer) error {
 	if server == nil {
 		return nil
@@ -41,7 +43,8 @@ func ShutdownHTTP(ctx context.Context, name string, server HTTPServer) error {
 
 // StopGRPC stops server gracefully until graceful is done, then forcibly. It
 // returns a "stop gRPC server" error when neither stop finishes before overall
-// is done. graceful should be derived from overall. A nil server is ignored.
+// is done. graceful should be derived from overall. A nil interface value is
+// ignored, but an interface holding a nil *grpc.Server is not.
 func StopGRPC(graceful, overall context.Context, server GRPCServer) error {
 	if server == nil {
 		return nil
@@ -74,7 +77,7 @@ func UnexpectedServeError(name string, err error) error {
 }
 
 // CloseListener closes listener and prefixes a failure with operation. A nil
-// listener and net.ErrClosed are ignored.
+// interface value and net.ErrClosed are ignored.
 func CloseListener(operation string, listener net.Listener) error {
 	if listener == nil {
 		return nil

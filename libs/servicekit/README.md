@@ -68,9 +68,12 @@ additional public package roots.
   context is done, then `Stop`, and reports when neither finishes within the overall context.
   `WaitForConnection` waits for a gateway connection to become ready, and `InternalDialTarget`
   maps an unspecified listener address to loopback. `UnexpectedServeError` and `CloseListener`
-  complete the set. `ShutdownHTTP`, `StopGRPC` and `CloseListener` ignore a nil argument, so a
-  partial startup can share the shutdown path. The composition root calls these helpers in its own
-  shutdown sequence and closes its own pools, workers and clients.
+  complete the set. `ShutdownHTTP`, `StopGRPC` and `CloseListener` ignore a nil interface value,
+  so a partial startup can share the shutdown path when the composition root holds its servers and
+  listeners in interface-typed fields. An interface holding a nil pointer, such as a nil
+  `*http.Server`, is not nil, so a root that stores concrete pointers keeps its own nil checks. The
+  composition root calls these helpers in its own shutdown sequence and closes its own pools,
+  workers and clients.
 - **`logger`:** `New` and `NewIdentity` create JSON loggers with UTC timestamps, trace and span
   correlation, and recursive redaction of sensitive attributes. Messages are not rewritten.
   `LogRequired` writes a caller-owned contract record that bypasses the diagnostic level.
