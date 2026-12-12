@@ -156,7 +156,7 @@
       ],
       "packageScope": "all Chat packages under ./..., the server executable, business not-found and management health listeners, bounded lifecycle, runtime image and module dependency metadata; no Chat or WebSocket contract",
       "prerequisites": [
-        "Go 1.27.4",
+        "Go 1.27.5",
         "managed CPython 3.14.8",
         "pinned Chat Go tools installed by make -C services/chat-service bootstrap-go-tools",
         "GCC for race-enabled tests",
