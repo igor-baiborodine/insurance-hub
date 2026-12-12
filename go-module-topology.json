@@ -71,7 +71,7 @@
       ],
       "packageScope": "all Policy Search packages under ./..., the server executable, owned Protobuf schema and generated gateway/Swagger output, independent HTTP contract, real-listener integration checks, runtime image and module dependency metadata",
       "prerequisites": [
-        "Go 1.27.4",
+        "Go 1.27.5",
         "managed CPython 3.14.8",
         "pinned Policy Search Go tools installed by make -C services/policy-search-service bootstrap-go-tools",
         "GCC for race-enabled tests",
