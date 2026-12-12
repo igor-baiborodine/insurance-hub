@@ -44,6 +44,9 @@ func invalid(setting, reason string) error {
 // supplies its expected service name and decides when to load or generate values.
 // Every valid environment except development and test uses the release identity
 // format, so new release environment names need no library registration.
+//
+// Deprecated: Use Validate, which applies the canonical git-<12> version policy
+// that Insurance Hub Go services deploy with.
 func ValidateDeployment(value Identity, expectedServiceName string, telemetryEnabled bool) error {
 	if value.ServiceNamespace != "insurance-hub" || value.Implementation != "go" {
 		return invalid(
