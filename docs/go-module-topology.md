@@ -35,7 +35,7 @@ The repository currently owns seven Go modules and no Go workspace.
 | `services/dashboard-service` | `github.com/igor-baiborodine/insurance-hub/services/dashboard-service` | Dashboard Echo business service; Dashboard service maintainers | Its current executable, generated Echo contract and support packages | None | Standalone, `GOWORK=off` | `make -C services/dashboard-service check-go-pr` | `.github/workflows/go-pr-mod.yml` |
 | `services/document-service` | `github.com/igor-baiborodine/insurance-hub/services/document-service` | Private Document Echo foundation; Document service maintainers | Its current executable, generated Echo contract and support packages | None | Standalone, `GOWORK=off` | `make -C services/document-service check-go-pr` | `.github/workflows/go-pr-mod.yml` |
 | `services/chat-service` | `github.com/igor-baiborodine/insurance-hub/services/chat-service` | Behaviorless Chat business foundation; Chat service maintainers | Its current executable, two-listener lifecycle and support packages | None | Standalone, `GOWORK=off` | `make -C services/chat-service check-go-pr` | `.github/workflows/go-pr-mod.yml` |
-| `libs/servicekit` | `github.com/igor-baiborodine/insurance-hub/libs/servicekit` | Public runtime infrastructure; Insurance Hub repository maintainers | Product, Policy Search, Dashboard, Document, Chat and scaffold | None | Standalone, `GOWORK=off` | `make -C libs/servicekit check-go-pr` | `.github/workflows/go-pr-shared.yml` |
+| `libs/servicekit` | `github.com/igor-baiborodine/insurance-hub/libs/servicekit` | Public runtime infrastructure; Insurance Hub repository maintainers | Product, Policy Search, Dashboard, Document, Chat, Pricing, Policy, Payment and scaffold | None | Standalone, `GOWORK=off` | `make -C libs/servicekit check-go-pr` | `.github/workflows/go-pr-shared.yml` |
 
 The scaffold owns its Protobuf source and generated bindings. It is not a deployed business
 service, shared business model, or independently distributed contract module. Product owns its
@@ -228,7 +228,8 @@ and caller or persistent flags before setting standalone flags. Alternate manife
 replacements fail. Consumers enforce exact versions and normal checksums.
 
 Topology schema 2 keeps one module inventory and adds `activeConsumers`. Servicekit's `consumers`
-allowlist and `activeConsumers` registry include Product and the scaffold; MVEL has none yet.
+allowlist and `activeConsumers` registry include the scaffold and all eight business services.
+MVEL's allowlist includes Pricing, which has no `activeConsumers` registration yet.
 Registration cross-checks requirements and imports, owner and directory identity, workflow jobs,
 unique phases and explicit Make bindings. A dependency that is still required or imported cannot be
 hidden by deleting or downgrading its record. Every active registration implements the baseline
