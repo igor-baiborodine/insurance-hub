@@ -199,6 +199,15 @@ func TestStopGRPC(t *testing.T) {
 	}
 }
 
+func TestStopGRPC_IgnoresNilServer(t *testing.T) {
+	// when
+	err := lifecycle.StopGRPC(context.Background(), context.Background(), nil)
+	// then
+	if err != nil {
+		t.Fatalf("StopGRPC(nil) = %v, want nil", err)
+	}
+}
+
 func TestUnexpectedServeError(t *testing.T) {
 	// given
 	cause := errors.New("accept failed")
