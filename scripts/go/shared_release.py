@@ -153,7 +153,7 @@ def smoke_source(library: dict[str, str]) -> str:
         "package main\nimport (\n"
         + "".join(
             f'_ "{module}/{package}"\n'
-            for package in ("config", "identity", "logger", "telemetry", "health")
+            for package in ("config", "identity", "logger", "telemetry", "health", "lifecycle")
         )
         + ")\nfunc main() {}\n"
     )
