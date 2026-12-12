@@ -78,7 +78,7 @@ make -C libs/servicekit check-go-pr FORMAT_SCOPE=all
 make -C libs/servicekit coverage
 ```
 
-Prerequisites are Go 1.27.4, managed CPython 3.14.8, GCC for race tests, and access to public Go,
+Prerequisites are Go 1.27.5, managed CPython 3.14.8, GCC for race tests, and access to public Go,
 tool and vulnerability services unless they are cached. `bootstrap-go-tools` installs
 golangci-lint v2.14.0 and govulncheck v1.8.0 under `.tools/bin`; checks never install tools.
 `check-go-pr` covers tool pins, formatting, lint, race tests, build, dependency consistency,

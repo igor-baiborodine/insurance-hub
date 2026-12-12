@@ -1,6 +1,6 @@
 module github.com/igor-baiborodine/insurance-hub/libs/servicekit
 
-go 1.27.4
+go 1.27.5
 
 require (
 	go.opentelemetry.io/otel v1.46.0

@@ -27,7 +27,7 @@ from shared_support import (
     require,
 )
 
-BUILDER = "docker.io/library/golang:1.27.4-alpine3.23@sha256:146e3b9c7c1e2ec3d3f5348c8a686151a75e1976e50efac9fc022ebe446a9a82"
+BUILDER = "docker.io/library/golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868"
 VERSION = re.compile(r"v1\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 API_VERSION = "2026-03-10"
 
@@ -196,7 +196,7 @@ def public_verify(
         consumer.mkdir()
         (consumer / "go.mod").write_text(
             f"module example.com/{selected_library_config['key']}-release-check\n\n"
-            f"go 1.27.4\n\nrequire {module} {version}\n"
+            f"go 1.27.5\n\nrequire {module} {version}\n"
         )
         (consumer / "main.go").write_text(smoke_source(selected_library_config))
         env = environment(

@@ -271,7 +271,7 @@
       ],
       "packageScope": "config, identity, logger, telemetry and health public runtime packages; no server, business model, generated contract or persistence",
       "prerequisites": [
-        "Go 1.27.4",
+        "Go 1.27.5",
         "managed CPython 3.14.8",
         "pinned library tools via make -C libs/servicekit bootstrap-go-tools",
         "GCC for race tests",
