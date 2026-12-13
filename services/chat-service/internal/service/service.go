@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/lifecycle"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -190,7 +191,7 @@ func run(
 	if err != nil {
 		return errors.Join(
 			fmt.Errorf("run service: acquire management listener: %w", err),
-			businessListener.Close(),
+			lifecycle.CloseListener("close business listener", businessListener),
 			shutdownTelemetry(provider, observer, settings.ExporterTimeout),
 		)
 	}
@@ -237,8 +238,14 @@ func supervise(
 	results := make(chan serveResult, 2)
 	businessStarted := make(chan struct{})
 	managementStarted := make(chan struct{})
-	go serve("business", businessServer, businessListener, businessStarted, results)
-	go serve("management", managementServer, managementListener, managementStarted, results)
+	go serve("business HTTP", businessServer, businessListener, businessStarted, results)
+	go serve(
+		"management HTTP",
+		managementServer,
+		managementListener,
+		managementStarted,
+		results,
+	)
 
 	for businessStarted != nil || managementStarted != nil {
 		select {
@@ -253,7 +260,10 @@ func supervise(
 		}
 	}
 	state.SetReady(true)
-	logger.InfoContext(ctx, "service ready")
+	logger.InfoContext(ctx, "service started",
+		slog.String("http_address", businessListener.Addr().String()),
+		slog.String("health_address", managementListener.Addr().String()),
+	)
 
 	select {
 	case <-ctx.Done():
@@ -274,11 +284,13 @@ func serve(
 	results <- serveResult{name: name, err: err}
 }
 
+// unexpectedServeError treats http.ErrServerClosed as a stop without a cause, because shutdown has
+// not started when supervise receives a result.
 func unexpectedServeError(result serveResult) error {
-	if result.err == nil || errors.Is(result.err, http.ErrServerClosed) {
-		return fmt.Errorf("run service: %s server stopped unexpectedly", result.name)
+	if errors.Is(result.err, http.ErrServerClosed) {
+		return lifecycle.UnexpectedServeError(result.name, nil)
 	}
-	return fmt.Errorf("run service: %s server failed: %w", result.name, result.err)
+	return lifecycle.UnexpectedServeError(result.name, result.err)
 }
 
 type startListener struct {
@@ -331,9 +343,9 @@ func shutdown(
 	defer cancelService()
 
 	serviceErr := errors.Join(
-		shutdownServer(serviceCtx, businessServer),
+		lifecycle.ShutdownHTTP(serviceCtx, "business HTTP", businessServer),
 		registry.Drain(serviceCtx),
-		shutdownServer(serviceCtx, managementServer),
+		lifecycle.ShutdownHTTP(serviceCtx, "management HTTP", managementServer),
 	)
 	if serviceErr != nil {
 		observer.RecordShutdownFailure(context.Background())
@@ -342,13 +354,6 @@ func shutdown(
 		serviceErr,
 		shutdownTelemetry(provider, observer, settings.ExporterTimeout),
 	)
-}
-
-func shutdownServer(ctx context.Context, server ownedServer) error {
-	if err := server.Shutdown(ctx); err != nil {
-		return errors.Join(err, server.Close())
-	}
-	return nil
 }
 
 func shutdownTelemetry(

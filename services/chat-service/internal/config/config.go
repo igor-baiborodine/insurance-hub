@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
@@ -13,9 +12,6 @@ import (
 
 // DefaultServiceName identifies Chat startup diagnostics before configuration is validated.
 const DefaultServiceName = "chat-service"
-
-const canonicalVersionReason = "must use git- followed by 12 lowercase hexadecimal " +
-	"characters with at least one nonzero character outside development"
 
 const (
 	envWebSocketMaxConnections    = "WEBSOCKET_MAX_CONNECTIONS"
@@ -362,76 +358,7 @@ func loadIdentity(lookup lookupEnv, serviceName string, enabled bool) (Identity,
 	return identity, nil
 }
 
-// Validate rejects incomplete identity without echoing supplied values.
+// Validate applies the shared deployment identity policy with the fixed service name.
 func (identity Identity) Validate(enabled bool) error {
-	if identity.ServiceName != DefaultServiceName {
-		return kitconfig.Invalid(
-			kitconfig.EnvServiceName,
-			"must match the service's fixed logical name",
-		)
-	}
-	if identity.ServiceNamespace != "insurance-hub" || identity.Implementation != "go" {
-		return kitconfig.Invalid(
-			"telemetry identity",
-			"must use the insurance-hub namespace and Go implementation",
-		)
-	}
-	for _, field := range []struct{ name, value string }{
-		{kitconfig.EnvServiceName, identity.ServiceName},
-		{kitconfig.EnvDeploymentEnvironment, identity.Environment},
-		{kitconfig.EnvServiceVersion, identity.ServiceVersion},
-		{kitconfig.EnvServiceInstanceID, identity.ServiceInstance},
-	} {
-		if !validIdentityValue(field.value) {
-			return kitconfig.Invalid(
-				field.name,
-				"must contain 1 through 128 ASCII letters, digits, dots, underscores or hyphens",
-			)
-		}
-	}
-	if identity.Environment != "development" &&
-		!validCanonicalVersion(identity.ServiceVersion) {
-		return kitconfig.Invalid(kitconfig.EnvServiceVersion, canonicalVersionReason)
-	}
-	if enabled && (identity.Environment == "development" ||
-		identity.ServiceVersion == "development" ||
-		strings.HasPrefix(identity.ServiceInstance, "local-")) {
-		return kitconfig.Invalid(
-			"telemetry identity",
-			"must use explicit non-development environment, version and instance when enabled",
-		)
-	}
-	return nil
-}
-
-func validIdentityValue(value string) bool {
-	if len(value) == 0 || len(value) > 128 {
-		return false
-	}
-	for _, character := range value {
-		if (character < 'a' || character > 'z') &&
-			(character < 'A' || character > 'Z') &&
-			(character < '0' || character > '9') &&
-			character != '.' && character != '_' && character != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-func validCanonicalVersion(value string) bool {
-	if len(value) != len("git-")+12 || !strings.HasPrefix(value, "git-") {
-		return false
-	}
-	nonzero := false
-	for _, character := range value[len("git-"):] {
-		if (character < '0' || character > '9') &&
-			(character < 'a' || character > 'f') {
-			return false
-		}
-		if character != '0' {
-			nonzero = true
-		}
-	}
-	return nonzero
+	return kitidentity.Validate(identity.Identity, DefaultServiceName, enabled)
 }
