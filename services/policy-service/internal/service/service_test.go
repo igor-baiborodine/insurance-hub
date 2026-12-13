@@ -1489,7 +1489,6 @@ func TestRun_RefusesToStartWithoutAVerifiedDatabase(t *testing.T) {
 	}
 }
 
-// testDependencies injects an offer use case that numbers each offer after its product code.
 type failingServer struct {
 	serveErr error
 	fail     chan struct{}
@@ -1538,6 +1537,7 @@ func (writer *startupWriter) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
+// testDependencies injects an offer use case that numbers each offer after its product code.
 func testDependencies() dependencies {
 	deps := productionDependencies()
 	deps.createOffer = numberedOffer
