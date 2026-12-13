@@ -99,7 +99,7 @@ func enabledIdentity() identity.Identity {
 	return identity.Identity{
 		ServiceNamespace: "insurance-hub",
 		ServiceName:      "policy-search-service",
-		ServiceVersion:   "test-revision",
+		ServiceVersion:   "git-0123456789ab",
 		ServiceInstance:  "test-instance",
 		Environment:      "test",
 		Implementation:   "go",

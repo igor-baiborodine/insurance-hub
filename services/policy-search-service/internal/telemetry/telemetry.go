@@ -48,19 +48,30 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
 		RuntimeScope: "insurance-hub/service/runtime",
-		MetricViews: []sdkmetric.View{
-			kittelemetry.HistogramView(
-				"insurance_hub.policy_search.request.duration",
-				requestBuckets,
-			),
-			kittelemetry.HistogramView(
-				"insurance_hub.policy_search.event.duration",
-				requestBuckets,
-			),
-		},
+		MetricViews:  metricViews(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &Provider{Provider: provider}, nil
+}
+
+// metricViews gives seconds-scale buckets to Policy Search's duration histograms; the SDK default
+// boundaries start at 5 and cannot resolve subsecond requests, Elasticsearch calls or event
+// handling.
+func metricViews() []sdkmetric.View {
+	return []sdkmetric.View{
+		kittelemetry.HistogramView(
+			"insurance_hub.policy_search.request.duration",
+			requestBuckets,
+		),
+		kittelemetry.HistogramView(
+			"insurance_hub.policy_search.dependency.duration",
+			requestBuckets,
+		),
+		kittelemetry.HistogramView(
+			"insurance_hub.policy_search.event.duration",
+			requestBuckets,
+		),
+	}
 }
