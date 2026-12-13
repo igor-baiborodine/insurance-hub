@@ -2,6 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:
   - includeSelectors: false
+    includeTemplates: true
     pairs:
       app.kubernetes.io/name: chat-api
       app.kubernetes.io/part-of: insurance-hub
@@ -11,14 +12,17 @@ resources:
   - service.yaml
   - management-service.yaml
   - network-policy.yaml
-generatorOptions:
-  disableNameSuffixHash: true
 configMapGenerator:
   - name: chat-config
     literals:
       - SERVICE_NAME=chat-service
+      # Listeners bind all Pod interfaces; the code defaults bind loopback only.
       - HTTP_ADDR=0.0.0.0:8080
       - HEALTH_ADDR=0.0.0.0:8081
+      - DEPLOYMENT_ENVIRONMENT=unconfigured
+      - SERVICE_VERSION=git-000000000000
+      - LOG_LEVEL=info
+      - OTEL_ENABLED=false
       - HTTP_READ_HEADER_TIMEOUT=5s
       - HTTP_READ_TIMEOUT=10s
       - HTTP_WRITE_TIMEOUT=10s
@@ -26,7 +30,3 @@ configMapGenerator:
       - HTTP_MAX_HEADER_BYTES=16384
       - PROBE_TIMEOUT=2s
       - SHUTDOWN_TIMEOUT=10s
-      - LOG_LEVEL=info
-      - OTEL_ENABLED=false
-      - DEPLOYMENT_ENVIRONMENT=unconfigured
-      - SERVICE_VERSION=git-000000000000

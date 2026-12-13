@@ -4,6 +4,7 @@ metadata:
   name: chat-api-management
   labels:
     app.kubernetes.io/name: chat-api
+    app.kubernetes.io/instance: insurance-hub-chat-api
     app.kubernetes.io/component: management
 spec:
   type: ClusterIP

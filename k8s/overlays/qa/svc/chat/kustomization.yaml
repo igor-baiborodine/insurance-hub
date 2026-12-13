@@ -13,6 +13,7 @@ images:
   - name: insurance-hub-chat-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/chat-api
     newTag: 1.2.3
+    digest: sha256:62eeb6fa01cd951e129c59d4508ef489e8d844f51955e69b614db6388c909777
 configMapGenerator:
   - name: chat-config
     behavior: merge
