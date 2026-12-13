@@ -12,6 +12,9 @@ import (
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
 )
 
+const canonicalVersionReason = "must use git- followed by 12 lowercase hexadecimal " +
+	"characters with at least one nonzero character outside development"
+
 func TestLoad_Defaults(t *testing.T) {
 	// given
 	lookup := mapLookup(nil)
@@ -250,23 +253,25 @@ func TestLoad_NonDevelopmentVersionPolicy(t *testing.T) {
 		}
 	})
 
-	for _, test := range []struct{ name, version, reason string }{
-		{"old prefix", "sha-123456789abc", canonicalVersionReason},
-		{"short suffix", "git-123456789ab", canonicalVersionReason},
-		{"long suffix", "git-123456789abcd", canonicalVersionReason},
-		{"uppercase hex", "git-ABCDEF123456", canonicalVersionReason},
-		{"nonhex suffix", "git-123456789abg", canonicalVersionReason},
+	for _, test := range []struct{ name, environment, version, reason string }{
+		{"old prefix", "test", "sha-123456789abc", canonicalVersionReason},
+		{"short suffix", "test", "git-123456789ab", canonicalVersionReason},
+		{"long suffix", "test", "git-123456789abcd", canonicalVersionReason},
+		{"uppercase hex", "test", "git-ABCDEF123456", canonicalVersionReason},
+		{"nonhex suffix", "test", "git-123456789abg", canonicalVersionReason},
 		{
 			"padded version",
+			"test",
 			" git-123456789abc",
 			"must contain 1 through 128 ASCII letters, digits, dots, underscores or hyphens",
 		},
-		{"zero version", "git-000000000000", canonicalVersionReason},
+		{"zero version", "test", "git-000000000000", canonicalVersionReason},
+		{"development version in local-dev", "local-dev", "development", canonicalVersionReason},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// given
 			lookup := mapLookup(map[string]string{
-				kitconfig.EnvDeploymentEnvironment: "test",
+				kitconfig.EnvDeploymentEnvironment: test.environment,
 				kitconfig.EnvServiceVersion:        test.version,
 				kitconfig.EnvServiceInstanceID:     "test-instance",
 			})
@@ -282,8 +287,8 @@ func TestLoad_NonDevelopmentVersionPolicy(t *testing.T) {
 			if setting != kitconfig.EnvServiceVersion || reason != test.reason {
 				t.Errorf("safe details = (%q, %q)", setting, reason)
 			}
-			if strings.Contains(err.Error(), test.version) {
-				t.Errorf("error exposes rejected version: %q", err)
+			if want := "invalid " + kitconfig.EnvServiceVersion + ": " + test.reason; err.Error() != want {
+				t.Errorf("error = %q, want only the setting and fixed reason", err)
 			}
 		})
 	}

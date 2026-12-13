@@ -67,8 +67,8 @@ github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 h1:/Tnpcb2E0Pz/tN9s3bfEY2Q8ePC
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0/go.mod h1:zOBXOsUaBSjKgmH4OGzV1esUpR3oUSCPYVd2cUBjKYY=
 github.com/igor-baiborodine/insurance-hub/libs/mvel v1.0.0 h1:9OAINgqNdpLxw5ztpzFR70Bh/aabLVYFME9m80/LRrk=
 github.com/igor-baiborodine/insurance-hub/libs/mvel v1.0.0/go.mod h1:iE1zznZUr/yin0+QIPHSNTYVimae9jtpNTrEwCsXwxc=
-github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.1.0 h1:3dro4mdXk6Eh+hpp7IcwyO+K8xnn9+CX0/PfjvGc2/8=
-github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.1.0/go.mod h1:EXP6X6TKZZ7nFnsNYF9wMWyrCzN0GsDLrJSMkF4HHMU=
+github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.2.0 h1:Pp4KKknks7ejlz3WL+5IdAznJkQFm/TdHvuhVAufvSI=
+github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.2.0/go.mod h1:xu1c5Pgu+wPrQtFTPvCLwLxyiwglF+gMqeqop/xf8vI=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=
