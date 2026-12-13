@@ -883,6 +883,37 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	}
 }
 
+func TestRun_ReportsServingFailureAndShutdownErrors(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	deps := testDependencies()
+	business := newFailingServer(nil)
+	management := newFailingServer(errors.New("management listener lost"))
+	deps.newBusiness = func(http.Handler, config.Config) httpServer { return business }
+	deps.newManagement = func(*health.State) httpServer { return management }
+	logs := &startupWriter{started: make(chan struct{})}
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(t.Context(), settings, slog.New(slog.NewJSONHandler(logs, nil)), deps)
+	}()
+	receiveSignal(t, logs.started, "service did not start")
+
+	// when
+	close(management.fail)
+
+	// then
+	err := receiveError(t, runResult, "service did not stop")
+	for _, want := range []string{
+		"serve management HTTP: management listener lost",
+		"shutdown business HTTP",
+		"shutdown management HTTP",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("run error = %v, want %q", err, want)
+		}
+	}
+}
+
 func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	// given
 	settings := testConfig(t)
@@ -1459,6 +1490,54 @@ func TestRun_RefusesToStartWithoutAVerifiedDatabase(t *testing.T) {
 }
 
 // testDependencies injects an offer use case that numbers each offer after its product code.
+type failingServer struct {
+	serveErr error
+	fail     chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func newFailingServer(serveErr error) *failingServer {
+	return &failingServer{
+		serveErr: serveErr,
+		fail:     make(chan struct{}),
+		closed:   make(chan struct{}),
+	}
+}
+
+func (server *failingServer) Serve(net.Listener) error {
+	select {
+	case <-server.fail:
+		return server.serveErr
+	case <-server.closed:
+		return http.ErrServerClosed
+	}
+}
+
+func (server *failingServer) Shutdown(context.Context) error {
+	return errors.New("shutdown refused")
+}
+
+func (server *failingServer) Close() error {
+	server.once.Do(func() { close(server.closed) })
+	return nil
+}
+
+type startupWriter struct {
+	mu      sync.Mutex
+	started chan struct{}
+	once    sync.Once
+}
+
+func (writer *startupWriter) Write(line []byte) (int, error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if bytes.Contains(line, []byte(`"msg":"service started"`)) {
+		writer.once.Do(func() { close(writer.started) })
+	}
+	return len(line), nil
+}
+
 func testDependencies() dependencies {
 	deps := productionDependencies()
 	deps.createOffer = numberedOffer
