@@ -19,6 +19,7 @@ import (
 	"time"
 
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -351,6 +352,45 @@ func TestRun_LogsStartupAndDrainsInFlightHTTPRequest(t *testing.T) {
 	}
 }
 
+func TestRun_ReportsServingFailureAndShutdownErrors(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	reader := newFixtureReader(t)
+	deps := productionDependencies()
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+		return reader, nil
+	}
+	business := newFailingServer(nil)
+	management := newFailingServer(errors.New("management listener lost"))
+	deps.newBusiness = func(http.Handler, config.Config) httpServer { return business }
+	deps.newManagement = func(*health.State) httpServer { return management }
+	logs := &startupWriter{started: make(chan struct{})}
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(t.Context(), settings, slog.New(slog.NewJSONHandler(logs, nil)), deps)
+	}()
+	select {
+	case <-logs.started:
+	case <-time.After(time.Second):
+		t.Fatal("service did not start")
+	}
+
+	// when
+	close(management.fail)
+
+	// then
+	err := receiveError(t, runResult, "service did not stop")
+	for _, want := range []string{
+		"serve management HTTP: management listener lost",
+		"shutdown business HTTP",
+		"shutdown management HTTP",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("run error = %v, want %q", err, want)
+		}
+	}
+}
+
 func TestRun_UnavailableRPCDependencyNeverBecomesReady(t *testing.T) {
 	// given
 	settings := testConfig(t)
@@ -475,6 +515,54 @@ func (reader *fixtureReader) GetTariff(
 	}
 	tariff, found := reader.tariffs[code]
 	return tariff, found, nil
+}
+
+type failingServer struct {
+	serveErr error
+	fail     chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func newFailingServer(serveErr error) *failingServer {
+	return &failingServer{
+		serveErr: serveErr,
+		fail:     make(chan struct{}),
+		closed:   make(chan struct{}),
+	}
+}
+
+func (server *failingServer) Serve(net.Listener) error {
+	select {
+	case <-server.fail:
+		return server.serveErr
+	case <-server.closed:
+		return http.ErrServerClosed
+	}
+}
+
+func (server *failingServer) Shutdown(context.Context) error {
+	return errors.New("shutdown refused")
+}
+
+func (server *failingServer) Close() error {
+	server.once.Do(func() { close(server.closed) })
+	return nil
+}
+
+type startupWriter struct {
+	mu      sync.Mutex
+	started chan struct{}
+	once    sync.Once
+}
+
+func (writer *startupWriter) Write(line []byte) (int, error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if bytes.Contains(line, []byte(`"msg":"service started"`)) {
+		writer.once.Do(func() { close(writer.started) })
+	}
+	return len(line), nil
 }
 
 type blockingReader struct {
