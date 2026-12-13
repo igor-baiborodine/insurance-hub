@@ -187,9 +187,10 @@ disconnect propagation, backend-connection loss, probe behavior, connection rele
 subsequent recovery. It controls only its disposable database and does not use timing sleeps.
 
 The `lifecycle` suite launches the race-built production executable and sends it `SIGTERM`. It
-proves bounded idle shutdown, graceful completion of accepted HTTP and gRPC work, forced
-termination of blocked work after the drain period, rejection of new work during shutdown, and
-release of listeners and PostgreSQL connections within the one configured shutdown budget.
+proves bounded idle shutdown, graceful completion of accepted HTTP and gRPC work, rejection of new
+work during shutdown, and release of listeners and PostgreSQL connections within the one configured
+shutdown budget. The service tests cover forced termination of a stalled RPC at the drain deadline,
+still within that budget.
 
 The `telemetry` suite uses the same disposable database and a loopback OTLP collector. It proves
 disabled mode makes no collector connection, refused export does not affect reads or probes,
