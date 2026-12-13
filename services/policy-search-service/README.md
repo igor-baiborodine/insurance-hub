@@ -266,8 +266,10 @@ do not repeat its supplied value.
 | `ELASTICSEARCH_WRITER_PASSWORD` | unset | Required with the writer username; never reused as query configuration. |
 
 Identity values use 1–128 ASCII letters, digits, dots, underscores or hyphens. The namespace
-`insurance-hub` and implementation `go` are fixed. Enabled telemetry requires explicit environment,
-version and instance values; each deployed instance should receive its unique platform identity.
+`insurance-hub` and implementation `go` are fixed, and the name must equal `policy-search-service`.
+Outside `development`, the version must be `git-` plus 12 lowercase hexadecimal characters with at
+least one nonzero character. Enabled telemetry requires explicit environment, version and instance
+values; each deployed instance should receive its unique platform identity.
 Deployments set the recorded environment, source-derived version and Pod UID instance identity.
 
 Logs are JSON with UTC timestamps and `service_namespace`, `service_name`, `service_version`,
@@ -316,7 +318,8 @@ not expose or claim topic, group, partition or broker backlog information.
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
-type embeds `servicekit/identity.Identity` and adds service validation. Loading uses the shared
+type embeds `servicekit/identity.Identity` and applies the ServiceKit identity policy with the fixed
+service name. Loading uses the shared
 environment keys and `LoadGRPC`, then applies local
 identity, listener and shutdown-budget rules. The development identity uses the shared constructor.
 Embedding does not load environment variables or automatically validate settings. The telemetry
@@ -400,9 +403,9 @@ owns this contract, lifecycle, exposure and deployment configuration.
 | Foundation | Product reference | Policy Search adaptation |
 | --- | --- | --- |
 | Go and shared libraries/tools | `go.mod`, `Makefile` | Exact matching shared pins; independent manifests and tool caches. |
-| Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions; general environment/version/instance validation instead of Product QA release rules. Existing loopback ports preserved. |
+| Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions and the shared ServiceKit identity policy with the fixed service name. Existing loopback ports preserved. |
 | Safe structured logs | `servicekit/logger`, `internal/logger/logger.go` | Shared UTC, recursive redaction, redacted error objects and trace correlation; local completion message. |
-| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; local identity policy and metric views. |
+| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy and local metric views. |
 | Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC search gateway, legacy HTTP mapping, bounded transport signals and configurable HTTP/gRPC limits. |
 | Health and lifecycle | `servicekit/health`, `servicekit/lifecycle`, `internal/service/service.go` | RPC, Elasticsearch and enabled-worker Kafka readiness, three listener ownership, HTTP drain and bounded ordered worker/client cleanup. |
 | Business architecture | Product application-owned catalog ports and injected adapters | `internal/application` owns the policy-search and policy-view writer ports, stable selected-window ordering and Java-compatible event mapping; `internal/elasticsearch` implements query and whole-document replacement adapters. Runtime composition owns separate query and projection clients. |
