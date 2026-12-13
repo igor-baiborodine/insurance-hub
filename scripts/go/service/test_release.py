@@ -249,7 +249,14 @@ def test_prepare_respects_target_capabilities(
         assert api["metadata"]["name"] == f"{environment}-{service}-api"
         assert api["spec"]["sourceRef"] == initialize["spec"]["sourceRef"]
         assert api["spec"]["images"] == initialize["spec"]["images"]
-        assert api["spec"]["images"][0]["digest"] == IMAGE_DIGEST
+        assert api["spec"]["images"] == [
+            {
+                "name": f"insurance-hub-{service}-api",
+                "newName": f"ghcr.io/{REPOSITORY}/{service}-api",
+                "newTag": "1.2.3",
+                "digest": IMAGE_DIGEST,
+            }
+        ]
         assert (
             initialize["spec"]["path"]
             == f"./k8s/overlays/{environment}/svc/{service}/administration"

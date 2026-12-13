@@ -112,7 +112,8 @@ def validate_flux_source(target: Any, *, require_release: bool) -> None:
         and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", images[0].get("digest", "")))
         and images[0].get("name") == target.record["localImage"]
         and images[0].get("newName") == target.record["registryImage"]
-        and initialize.get("spec", {}).get("images") == images
+        and [image_content(item) for item in initialize.get("spec", {}).get("images", [])]
+        == [image_content(item) for item in images]
         and initialize.get("spec", {}).get("sourceRef") == spec.get("sourceRef")
         and initialize.get("spec", {}).get("path") == "./" + initialization["overlay"]
         and spec.get("path") == "./" + configuration["overlay"]
@@ -301,6 +302,11 @@ def release_owner(target: Any) -> dict[str, Any]:
     return api
 
 
+def image_content(image: dict) -> dict:
+    """Identify image content; a retained prerequisite may predate the semantic tag."""
+    return {key: image.get(key) for key in ("name", "newName", "digest")}
+
+
 def release_image(target: Any) -> str:
     """Resolve the reviewed bundle's image when observing an initialized Flux release."""
     api = release_owner(target)
@@ -309,10 +315,11 @@ def release_image(target: Any) -> str:
         len(images) == 1
         and images[0].get("name") == target.record["localImage"]
         and images[0].get("newName") == target.record["registryImage"]
+        and bool(re.fullmatch(r"1\.[0-9]+\.[0-9]+", str(images[0].get("newTag", ""))))
         and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", images[0].get("digest", ""))),
         "release bundle image differs from the selected service",
     )
-    return images[0]["newName"] + "@" + images[0]["digest"]
+    return f"{images[0]['newName']}:{images[0]['newTag']}@{images[0]['digest']}"
 
 
 def release_substitutions(target: Any) -> dict[str, str]:

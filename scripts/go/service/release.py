@@ -367,9 +367,10 @@ def release_annotations(release: ServiceRelease) -> dict[str, str]:
 
 
 def release_documents(
-    release: ServiceRelease, record: dict, target: dict, repository: str
+    release: ServiceRelease, record: dict, target: dict, repository: str, version: str
 ) -> list[dict]:
     require(bool(REPOSITORY.fullmatch(repository)), "repository must use owner/name format")
+    require(bool(VERSION.fullmatch(version)), "release version must be a 1.x semantic version")
     flux = target["flux"]
     initialization = target["initialization"]
     suffix = f"-{release.release_id}-a{initialization['attempt']}"
@@ -393,6 +394,8 @@ def release_documents(
     image = {
         "name": record["localImage"],
         "newName": record["registryImage"],
+        # Keep the semantic tag for identification and pin the published content by digest.
+        "newTag": version,
         "digest": release.image_digest,
     }
 
@@ -622,7 +625,7 @@ def prepare_release(
             existing = list(yaml.safe_load_all(path.read_text())) if path.exists() else []
             documents = retained_release_documents(
                 existing,
-                release_documents(release, record, target, repository),
+                release_documents(release, record, target, repository, version),
                 target,
             )
             content = yaml.safe_dump_all(
