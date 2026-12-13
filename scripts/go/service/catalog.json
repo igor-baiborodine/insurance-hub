@@ -175,11 +175,12 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-policy-search-release",
             "apiName": "qa-policy-search-api",
-            "bundle": "k8s/flux/qa/releases/policy-search/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main"
+            "branch": "main",
+            "activationKustomization": "k8s/overlays/qa/svc/kustomization.yaml",
+            "activationResource": "./policy-search"
           }
         }
       }
@@ -234,7 +235,6 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-document-release",
             "apiName": "qa-document-api",
-            "bundle": "k8s/flux/qa/releases/document/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
@@ -333,11 +333,12 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-dashboard-release",
             "apiName": "qa-dashboard-api",
-            "bundle": "k8s/flux/qa/releases/dashboard/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main"
+            "branch": "main",
+            "activationKustomization": "k8s/overlays/qa/svc/kustomization.yaml",
+            "activationResource": "./dashboard"
           },
           "registrationAdministration": {
             "service": "qa-elasticsearch-es-http",
@@ -416,7 +417,6 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-chat-release",
             "apiName": "qa-chat-api",
-            "bundle": "k8s/flux/qa/releases/chat/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
@@ -568,7 +568,6 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-policy-release",
             "apiName": "qa-policy-api",
-            "bundle": "k8s/flux/qa/releases/policy/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
@@ -630,7 +629,6 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-payment-release",
             "apiName": "qa-payment-api",
-            "bundle": "k8s/flux/qa/releases/payment/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",

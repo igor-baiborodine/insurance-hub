@@ -45,7 +45,6 @@ def create_service(
             "namespace": "flux-system",
             "sourcePrefix": environment + "-" + service + "-release",
             "apiName": environment + "-" + service + "-api",
-            "bundle": f"k8s/flux/{environment}/releases/{service}/release.yaml",
             "sharedSource": "repository",
             "sharedOwner": environment + "-apps",
             "sharedPath": f"./k8s/overlays/{environment}/svc",
@@ -72,6 +71,7 @@ def create_service(
             "jobDeadlineSeconds": 300,
             "migrationContainer": "migrate",
         }
+        target["flux"]["bundle"] = f"k8s/flux/{environment}/releases/{service}/release.yaml"
         target["initialization"] = {
             "overlay": str(overlay.relative_to(root)) + "/administration",
             "jobName": environment + "-" + service + "-init",
@@ -453,6 +453,34 @@ def test_chat_release_uses_generic_selection_activation_and_runtime_identity(
     assert yaml.safe_load(parent.read_text())["resources"] == ["./chat", "./product"]
 
 
+def test_release_leaves_an_already_active_aggregate_unchanged(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "dashboard", initialization=False)
+    catalog_path = tmp_path / "scripts/go/service/catalog.json"
+    catalog = json.loads(catalog_path.read_text())
+    flux = catalog["services"]["dashboard"]["deploymentTargets"]["qa"]["flux"]
+    flux["activationKustomization"] = "k8s/overlays/qa/svc/kustomization.yaml"
+    flux["activationResource"] = "./dashboard"
+    catalog_path.write_text(json.dumps(catalog))
+    parent = tmp_path / "k8s/overlays/qa/svc/kustomization.yaml"
+    content = (
+        "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+        "kind: Kustomization\n"
+        "resources:\n"
+        "- ./dashboard\n"
+        "- ./dashboard/legacy\n"
+        "- ./product\n"
+    )
+    parent.write_text(content)
+
+    # when
+    release.prepare_release(tmp_path, "dashboard", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST)
+
+    # then
+    assert parent.read_text() == content
+    assert not (tmp_path / "k8s/flux").exists()
+
+
 @pytest.mark.parametrize("source_commit", ["0" * 40, "0" * 12 + "a" * 28])
 def test_chat_release_rejects_placeholder_runtime_version(
     tmp_path: Path, source_commit: str
@@ -708,6 +736,29 @@ def test_collision_rejected_and_read_only_identity_cli(tmp_path: Path, monkeypat
         release.prepare_release(
             tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
         )
+
+
+@pytest.mark.parametrize("initialization", [False, True])
+def test_catalog_requires_bundle_exactly_with_initialization(
+    tmp_path: Path, initialization: bool
+) -> None:
+    # given
+    create_service(tmp_path, "claims", environment="staging", initialization=initialization)
+    path = tmp_path / "scripts/go/service/catalog.json"
+    catalog = json.loads(path.read_text())
+    flux = catalog["services"]["claims"]["deploymentTargets"]["staging"]["flux"]
+    if initialization:
+        del flux["bundle"]
+    else:
+        flux["bundle"] = "k8s/flux/staging/releases/claims/release.yaml"
+    path.write_text(json.dumps(catalog))
+
+    # when / then
+    with pytest.raises(release.ConfigurationError, match="bundle must be configured exactly"):
+        release.prepare_release(
+            tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
+        )
+    assert not (tmp_path / "k8s/flux").exists()
 
 
 @pytest.mark.parametrize("bad", ["../outside.yaml", "/tmp/outside.yaml"])

@@ -342,6 +342,8 @@ def test_release_preparation_produces_valid_qa_render(tmp_path) -> None:
         "k8s/overlays/qa/svc/policy-search",
     ):
         shutil.copytree(checks.ROOT / relative, tmp_path / relative)
+    aggregate = "k8s/overlays/qa/svc/kustomization.yaml"
+    shutil.copy2(checks.ROOT / aggregate, tmp_path / aggregate)
     release_owner.prepare_release(
         tmp_path,
         "policy-search",
@@ -362,6 +364,7 @@ def test_release_preparation_produces_valid_qa_render(tmp_path) -> None:
     items = checks.validate_render("qa", rendered)
 
     # then release and telemetry identities satisfy the same QA render contract.
+    assert (tmp_path / aggregate).read_bytes() == (checks.ROOT / aggregate).read_bytes()
     deployment = next(item for item in items if item["kind"] == "Deployment")
     config = next(item for item in items if item["kind"] == "ConfigMap")
     assert (

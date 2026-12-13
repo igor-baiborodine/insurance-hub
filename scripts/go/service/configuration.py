@@ -149,7 +149,15 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
             require(
                 bool(re.fullmatch(r"[a-z][a-z0-9-]{0,40}", flux.get(field, ""))), f"invalid {field}"
             )
-        checkout_path(root, flux.get("bundle", ""))
+        # Only initialized targets release through a per-service bundle; the others are
+        # activated in the shared aggregate.
+        bundle = flux.get("bundle")
+        require(
+            (bundle is not None) == (target.get("initialization") is not None),
+            "bundle must be configured exactly when the target has initialization",
+        )
+        if bundle is not None:
+            checkout_path(root, bundle)
         checkout_path(root, flux.get("sharedPath", ""))
         runtime_version_variable = flux.get("runtimeVersionVariable")
         if runtime_version_variable is not None:
