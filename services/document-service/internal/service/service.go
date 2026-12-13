@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/lifecycle"
 
 	documentv1 "github.com/igor-baiborodine/insurance-hub/services/document-service/gen/document/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
@@ -238,7 +239,7 @@ type runningService struct {
 	businessListener   net.Listener
 	managementServer   httpServer
 	managementListener net.Listener
-	tracker            *handlerTracker
+	tracker            *lifecycle.HandlerTracker
 	generation         generationRuntime
 	worker             eventWorker
 	workerCancel       context.CancelFunc
@@ -385,7 +386,7 @@ func run(
 
 	grpcResult := make(chan error, 1)
 	go func() { grpcResult <- runtime.grpcServer.Serve(runtime.grpcListener) }()
-	target, err := internalDialTarget(runtime.grpcListener.Addr())
+	target, err := lifecycle.InternalDialTarget(runtime.grpcListener.Addr())
 	if err != nil {
 		return fail(fmt.Errorf("run service: derive gateway target: %w", err))
 	}
@@ -394,7 +395,7 @@ func run(
 		return fail(fmt.Errorf("run service: %w", err))
 	}
 	readyContext, cancelReady := context.WithTimeout(startupCtx, settings.ProbeTimeout)
-	err = waitForConnection(readyContext, runtime.connection)
+	err = lifecycle.WaitForConnection(readyContext, runtime.connection)
 	if err == nil {
 		err = runtime.database.Check(readyContext)
 	}
@@ -447,7 +448,7 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
 	}
-	runtime.tracker = newHandlerTracker(handler, unavailable)
+	runtime.tracker = lifecycle.NewHandlerTracker(handler, unavailable)
 	runtime.businessServer = deps.newBusiness(runtime.tracker, settings)
 	runtime.managementServer = deps.newManagement(state)
 	businessResult := make(chan error, 1)
@@ -456,11 +457,11 @@ func run(
 	go func() { managementResult <- runtime.managementServer.Serve(runtime.managementListener) }()
 	select {
 	case err := <-grpcResult:
-		return fail(unexpectedServeError("gRPC", err))
+		return fail(lifecycle.UnexpectedServeError("gRPC", err))
 	case err := <-businessResult:
-		return fail(unexpectedServeError("business HTTP", err))
+		return fail(lifecycle.UnexpectedServeError("business HTTP", err))
 	case err := <-managementResult:
-		return fail(unexpectedServeError("management HTTP", err))
+		return fail(lifecycle.UnexpectedServeError("management HTTP", err))
 	case err := <-runtime.workerResult:
 		return fail(unexpectedWorkerError(err))
 	default:
@@ -476,11 +477,11 @@ func run(
 	select {
 	case <-ctx.Done():
 	case err := <-grpcResult:
-		serveErr = unexpectedServeError("gRPC", err)
+		serveErr = lifecycle.UnexpectedServeError("gRPC", err)
 	case err := <-businessResult:
-		serveErr = unexpectedServeError("business HTTP", err)
+		serveErr = lifecycle.UnexpectedServeError("business HTTP", err)
 	case err := <-managementResult:
-		serveErr = unexpectedServeError("management HTTP", err)
+		serveErr = lifecycle.UnexpectedServeError("management HTTP", err)
 	case err := <-runtime.workerResult:
 		if ctx.Err() == nil {
 			serveErr = unexpectedWorkerError(err)
@@ -568,37 +569,6 @@ func unexpectedWorkerError(err error) error {
 	return fmt.Errorf("event worker stopped: %w", err)
 }
 
-func waitForConnection(ctx context.Context, connection gatewayConnection) error {
-	connection.Connect()
-	for {
-		state := connection.GetState()
-		if state == connectivity.Ready {
-			return nil
-		}
-		if state == connectivity.Shutdown {
-			return errors.New("connection entered shutdown")
-		}
-		if !connection.WaitForStateChange(ctx, state) {
-			return ctx.Err()
-		}
-	}
-}
-
-func internalDialTarget(address net.Addr) (string, error) {
-	host, port, err := net.SplitHostPort(address.String())
-	if err != nil {
-		return "", errors.New("listener address is not TCP host:port")
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-		if ip.To4() != nil {
-			host = "127.0.0.1"
-		} else {
-			host = "::1"
-		}
-	}
-	return net.JoinHostPort(host, port), nil
-}
-
 func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) error {
 	if runtime.state != nil {
 		runtime.state.SetReady(false)
@@ -635,27 +605,18 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 	}
 
 	if runtime.tracker != nil {
-		runtime.tracker.beginDrain()
+		runtime.tracker.BeginDrain()
 	}
 	if runtime.businessServer != nil {
-		if err := runtime.businessServer.Shutdown(
+		if err := lifecycle.ShutdownHTTP(
 			graceful,
-		); err != nil &&
-			!errors.Is(err, http.ErrServerClosed) {
-			shutdownErrors = append(
-				shutdownErrors,
-				fmt.Errorf("shutdown business HTTP: %w", err),
-			)
-			if closeErr := runtime.businessServer.Close(); closeErr != nil &&
-				!errors.Is(closeErr, http.ErrServerClosed) {
-				shutdownErrors = append(
-					shutdownErrors,
-					fmt.Errorf("force close business HTTP: %w", closeErr),
-				)
-			}
+			"business HTTP",
+			runtime.businessServer,
+		); err != nil {
+			shutdownErrors = append(shutdownErrors, err)
 		}
 	}
-	if runtime.tracker != nil && !runtime.tracker.wait(graceful) {
+	if runtime.tracker != nil && !runtime.tracker.Wait(graceful) {
 		shutdownErrors = append(
 			shutdownErrors,
 			fmt.Errorf("drain business HTTP handlers: %w", graceful.Err()),
@@ -670,22 +631,8 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 		}
 	}
 	if runtime.grpcServer != nil {
-		stopped := make(chan struct{})
-		go func() { runtime.grpcServer.GracefulStop(); close(stopped) }()
-		select {
-		case <-stopped:
-		case <-graceful.Done():
-			forced := make(chan struct{})
-			go func() { runtime.grpcServer.Stop(); close(forced) }()
-			select {
-			case <-stopped:
-			case <-forced:
-			case <-overall.Done():
-				shutdownErrors = append(
-					shutdownErrors,
-					fmt.Errorf("stop gRPC server: %w", overall.Err()),
-				)
-			}
+		if err := lifecycle.StopGRPC(graceful, overall, runtime.grpcServer); err != nil {
+			shutdownErrors = append(shutdownErrors, err)
 		}
 	}
 	for _, item := range []struct {
@@ -693,7 +640,7 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 		item net.Listener
 	}{{"business HTTP", runtime.businessListener}, {"gRPC", runtime.grpcListener}} {
 		if item.item != nil {
-			if err := closeListener(
+			if err := lifecycle.CloseListener(
 				"close "+item.name+" listener",
 				item.item,
 			); err != nil {
@@ -702,25 +649,16 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 		}
 	}
 	if runtime.managementServer != nil {
-		if err := runtime.managementServer.Shutdown(
+		if err := lifecycle.ShutdownHTTP(
 			graceful,
-		); err != nil &&
-			!errors.Is(err, http.ErrServerClosed) {
-			shutdownErrors = append(
-				shutdownErrors,
-				fmt.Errorf("shutdown management HTTP: %w", err),
-			)
-			if closeErr := runtime.managementServer.Close(); closeErr != nil &&
-				!errors.Is(closeErr, http.ErrServerClosed) {
-				shutdownErrors = append(
-					shutdownErrors,
-					fmt.Errorf("force close management HTTP: %w", closeErr),
-				)
-			}
+			"management HTTP",
+			runtime.managementServer,
+		); err != nil {
+			shutdownErrors = append(shutdownErrors, err)
 		}
 	}
 	if runtime.managementListener != nil {
-		if err := closeListener(
+		if err := lifecycle.CloseListener(
 			"close management listener",
 			runtime.managementListener,
 		); err != nil {
@@ -745,62 +683,6 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 		}
 	}
 	return errors.Join(shutdownErrors...)
-}
-
-type handlerTracker struct {
-	next        http.Handler
-	unavailable http.Handler
-	mu          sync.Mutex
-	draining    bool
-	active      sync.WaitGroup
-}
-
-func newHandlerTracker(next, unavailable http.Handler) *handlerTracker {
-	return &handlerTracker{next: next, unavailable: unavailable}
-}
-
-func (tracker *handlerTracker) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	tracker.mu.Lock()
-	if tracker.draining {
-		tracker.mu.Unlock()
-		tracker.unavailable.ServeHTTP(writer, request)
-		return
-	}
-	tracker.active.Add(1)
-	tracker.mu.Unlock()
-	defer tracker.active.Done()
-	tracker.next.ServeHTTP(writer, request)
-}
-
-func (tracker *handlerTracker) beginDrain() {
-	tracker.mu.Lock()
-	tracker.draining = true
-	tracker.mu.Unlock()
-}
-
-func (tracker *handlerTracker) wait(ctx context.Context) bool {
-	done := make(chan struct{})
-	go func() { tracker.active.Wait(); close(done) }()
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func unexpectedServeError(name string, err error) error {
-	if err == nil {
-		return fmt.Errorf("serve %s: stopped unexpectedly", name)
-	}
-	return fmt.Errorf("serve %s: %w", name, err)
-}
-
-func closeListener(operation string, listener net.Listener) error {
-	if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		return fmt.Errorf("%s: %w", operation, err)
-	}
-	return nil
 }
 
 var _ grpcServer = (*grpcgo.Server)(nil)
