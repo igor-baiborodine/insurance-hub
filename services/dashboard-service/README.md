@@ -21,7 +21,7 @@ Go service workflow.
 
 The standalone module is
 `github.com/igor-baiborodine/insurance-hub/services/dashboard-service`. It resolves the published
-Servicekit `v1.1.0` dependency without a workspace, local replacement or import from another
+Servicekit `v1.2.0` dependency without a workspace, local replacement or import from another
 service.
 
 ## Capabilities and request path
@@ -80,14 +80,14 @@ the worker before the documented HTTP-first RPC drain.
 | Package or path | Responsibility |
 | --- | --- |
 | `cmd/server` | Load settings, construct identity-aware logging and telemetry, own signals and exit |
-| `internal/config` | Compose typed common settings, Dashboard identity and Elasticsearch policy |
+| `internal/config` | Compose typed common settings, apply the Servicekit identity policy with the fixed service name, and own Elasticsearch policy |
 | `internal/gateway` | Strict HTTP decoding, generated client registration, metadata stripping and safe errors |
 | `internal/grpc` | Register all three sales operations, enforce request validation and map safe gRPC statuses |
 | `internal/application` | Own three query use cases plus the received registration projection and narrow ports |
 | `internal/domain` | Own date/filter presence, aggregation units, periods, counts, projection values and exact decimal tokens |
 | `internal/elasticsearch` | Execute bounded analytics reads and refreshed whole-document replacement through separate clients on the ordinary index |
 | `internal/kafka` | Inspect ordinary progress before group acquisition and consume the registration topic with bounded commit and stop behavior |
-| `internal/service` | Compose listeners/providers/query dependencies and the conditional worker, readiness, rollback and drain |
+| `internal/service` | Compose listeners/providers/query dependencies and the conditional worker, readiness, rollback, and the drain order, budgets and cleanup over the shared Servicekit lifecycle mechanics |
 | `internal/logger` | Emit safe completion records with Dashboard runtime identity |
 | `internal/telemetry` | Own bounded HTTP/RPC, Elasticsearch, registration, commit-failure and worker-state signals over Servicekit providers |
 | `api/dashboard/v1` | Editable protobuf and HTTP annotation source |
@@ -113,9 +113,10 @@ value.
 | Telemetry | `OTEL_ENABLED=false`, optional `OTEL_EXPORTER_OTLP_ENDPOINT`; exporter timeout defaults to `2s` and accepts positive Go duration syntax. Deployed configuration omits `OTEL_EXPORTER_OTLP_TIMEOUT`, and deployment guards reject an override. |
 | Logging | `LOG_LEVEL=info`; safe structured fields only |
 
-`git-000000000000`, `unconfigured` and `development` are unresolved templates. Image, deployment
-and runtime acceptance owners must replace them with the verified source-derived version, Pod or
-process identity and target environment. Wildcard binds are normalized to loopback for the
+Outside `development`, `SERVICE_VERSION` must be `git-` plus 12 lowercase hexadecimal characters with
+at least one nonzero character. `git-000000000000`, `unconfigured` and `development` are unresolved
+templates. Image, deployment and runtime acceptance owners must replace them with the verified
+source-derived version, Pod or process identity and target environment. Wildcard binds are normalized to loopback for the
 process-owned gateway. Readiness requires the gateway channel and read-only visibility of the exact
 Elasticsearch index; liveness remains independent of Elasticsearch and an optional collector.
 

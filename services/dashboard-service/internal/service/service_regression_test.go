@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/config"
@@ -300,11 +303,12 @@ func TestRun_DrainsAcceptedHTTPBeforeRPCShutdown(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}
-	_, httpAddress, healthAddress, cancel, runResult := startRegressionService(
+	var logs bytes.Buffer
+	grpcAddress, httpAddress, healthAddress, cancel, runResult := startRegressionService(
 		t,
 		settings,
 		search,
-		slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		slog.New(slog.NewJSONHandler(&logs, nil)),
 	)
 	client := &http.Client{Timeout: time.Second}
 	waitForStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusOK)
@@ -397,6 +401,21 @@ func TestRun_DrainsAcceptedHTTPBeforeRPCShutdown(t *testing.T) {
 	if err := receiveValue(t, runResult, "service did not stop"); err != nil {
 		t.Fatalf("run = %v", err)
 	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
+	}
 }
 
 func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
@@ -450,6 +469,48 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 		t.Errorf("forced shutdown error = %v", err)
 	}
 	receiveSignalWithin(t, requestDone, "HTTP request remained blocked")
+}
+
+func TestRun_ReportsServingFailureAndShutdownErrors(t *testing.T) {
+	// given
+	settings := testSettings(t)
+	search := &controlledSearch{}
+	deps := productionDependencies()
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return fakeTelemetry{}, nil
+	}
+	deps.newSearch = func(config.Elasticsearch, *time.Location) (salesReader, searchDependency, error) {
+		return search, search, nil
+	}
+	business := newFailingServer(nil)
+	management := newFailingServer(errors.New("management listener lost"))
+	deps.newBusiness = func(http.Handler, config.Config) httpServer { return business }
+	deps.newManagement = func(*health.State) httpServer { return management }
+	logs := &startupWriter{started: make(chan struct{})}
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(t.Context(), settings, slog.New(slog.NewJSONHandler(logs, nil)), deps)
+	}()
+	select {
+	case <-logs.started:
+	case <-time.After(time.Second):
+		t.Fatal("service did not start")
+	}
+
+	// when
+	close(management.fail)
+
+	// then
+	err := receiveValue(t, runResult, "service did not stop")
+	for _, want := range []string{
+		"serve management HTTP: management listener lost",
+		"shutdown business HTTP",
+		"shutdown management HTTP",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("run error = %v, want %q", err, want)
+		}
+	}
 }
 
 func TestRun_PartialStartupClosesResourcesExactlyOnce(t *testing.T) {
@@ -819,6 +880,54 @@ func (*recordingTelemetry) GRPCPropagator() propagation.TextMapPropagator {
 
 func (provider *recordingTelemetry) Shutdown(ctx context.Context) error {
 	return provider.tracerProvider.Shutdown(ctx)
+}
+
+type failingServer struct {
+	serveErr error
+	fail     chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func newFailingServer(serveErr error) *failingServer {
+	return &failingServer{
+		serveErr: serveErr,
+		fail:     make(chan struct{}),
+		closed:   make(chan struct{}),
+	}
+}
+
+func (server *failingServer) Serve(net.Listener) error {
+	select {
+	case <-server.fail:
+		return server.serveErr
+	case <-server.closed:
+		return http.ErrServerClosed
+	}
+}
+
+func (server *failingServer) Shutdown(context.Context) error {
+	return errors.New("shutdown refused")
+}
+
+func (server *failingServer) Close() error {
+	server.once.Do(func() { close(server.closed) })
+	return nil
+}
+
+type startupWriter struct {
+	mu      sync.Mutex
+	started chan struct{}
+	once    sync.Once
+}
+
+func (writer *startupWriter) Write(line []byte) (int, error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if bytes.Contains(line, []byte(`"msg":"service started"`)) {
+		writer.once.Do(func() { close(writer.started) })
+	}
+	return len(line), nil
 }
 
 func startRegressionService(

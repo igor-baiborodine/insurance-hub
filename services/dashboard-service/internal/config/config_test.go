@@ -748,6 +748,9 @@ func TestLoad_RuntimeBoundsAndIdentity(t *testing.T) {
 	}
 }
 
+const canonicalVersionReason = "must use git- followed by 12 lowercase hexadecimal " +
+	"characters with at least one nonzero character outside development"
+
 func TestLoad_RequiresSourceDerivedVersionOutsideDevelopment(t *testing.T) {
 	// given
 	valid := map[string]string{
@@ -784,14 +787,13 @@ func TestLoad_RequiresSourceDerivedVersionOutsideDevelopment(t *testing.T) {
 			if err == nil {
 				t.Fatalf("unresolved or malformed version %q accepted", version)
 			}
-			setting, _ := kitconfig.ErrorDetails(err)
-			if setting != kitconfig.EnvServiceVersion {
-				t.Errorf(
-					"setting = %q, want %q: %v",
-					setting,
-					kitconfig.EnvServiceVersion,
-					err,
-				)
+			setting, reason := kitconfig.ErrorDetails(err)
+			if setting != kitconfig.EnvServiceVersion ||
+				reason != canonicalVersionReason {
+				t.Errorf("safe details = (%q, %q)", setting, reason)
+			}
+			if want := "invalid " + kitconfig.EnvServiceVersion + ": " + canonicalVersionReason; err.Error() != want {
+				t.Errorf("error = %q, want only the setting and fixed reason", err)
 			}
 		})
 	}
