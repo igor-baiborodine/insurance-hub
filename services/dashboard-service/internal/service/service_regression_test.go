@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -300,11 +301,12 @@ func TestRun_DrainsAcceptedHTTPBeforeRPCShutdown(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}
-	_, httpAddress, healthAddress, cancel, runResult := startRegressionService(
+	var logs bytes.Buffer
+	grpcAddress, httpAddress, healthAddress, cancel, runResult := startRegressionService(
 		t,
 		settings,
 		search,
-		slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		slog.New(slog.NewJSONHandler(&logs, nil)),
 	)
 	client := &http.Client{Timeout: time.Second}
 	waitForStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusOK)
@@ -396,6 +398,21 @@ func TestRun_DrainsAcceptedHTTPBeforeRPCShutdown(t *testing.T) {
 	}
 	if err := receiveValue(t, runResult, "service did not stop"); err != nil {
 		t.Fatalf("run = %v", err)
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
 	}
 }
 
