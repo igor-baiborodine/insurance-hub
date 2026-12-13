@@ -112,7 +112,8 @@ def validate_flux_source(target: Any, *, require_release: bool) -> None:
         and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", images[0].get("digest", "")))
         and images[0].get("name") == target.record["localImage"]
         and images[0].get("newName") == target.record["registryImage"]
-        and initialize.get("spec", {}).get("images") == images
+        and [image_content(item) for item in initialize.get("spec", {}).get("images", [])]
+        == [image_content(item) for item in images]
         and initialize.get("spec", {}).get("sourceRef") == spec.get("sourceRef")
         and initialize.get("spec", {}).get("path") == "./" + initialization["overlay"]
         and spec.get("path") == "./" + configuration["overlay"]
@@ -299,6 +300,11 @@ def release_owner(target: Any) -> dict[str, Any]:
         "release bundle source differs from DEPLOY_SOURCE_REVISION",
     )
     return api
+
+
+def image_content(image: dict) -> dict:
+    """Identify image content; a retained prerequisite may predate the semantic tag."""
+    return {key: image.get(key) for key in ("name", "newName", "digest")}
 
 
 def release_image(target: Any) -> str:

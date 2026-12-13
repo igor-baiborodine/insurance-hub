@@ -260,6 +260,74 @@ def test_release_image_uses_digest_and_rejects_wrong_source(tmp_path, monkeypatc
         deployment.release_image(target)
 
 
+@pytest.mark.parametrize(
+    ("prerequisite_image", "accepted"),
+    [
+        ({}, True),
+        ({"drop": "newTag"}, True),
+        ({"digest": "sha256:" + "c" * 64}, False),
+    ],
+)
+def test_flux_source_matches_prerequisite_image_by_content(
+    tmp_path, monkeypatch, prerequisite_image, accepted
+):
+    # given
+    from scripts.go.service.release import prepare_release
+
+    create_service(tmp_path, "product", environment="qa", initialization=True)
+    [bundle] = prepare_release(
+        tmp_path,
+        "product",
+        "igor-baiborodine/insurance-hub",
+        "1.2.3",
+        "a" * 40,
+        "sha256:" + "b" * 64,
+    )
+    source, initialize, api = yaml.safe_load_all(bundle.read_text())
+    image = initialize["spec"]["images"][0]
+    image.pop(prerequisite_image.get("drop", ""), None)
+    image.update({k: v for k, v in prerequisite_image.items() if k != "drop"})
+    record = service_record(tmp_path, "product")
+    configuration = target_record(tmp_path, record, "qa")
+    flux = configuration["flux"]
+    ready = {"conditions": [{"type": "Ready", "status": "True"}]}
+    revision = "main@sha1:" + "a" * 40
+    objects = {
+        ("gitrepository", flux["sharedSource"]): {
+            "spec": {"ref": {"branch": flux["branch"]}},
+            "status": {**ready, "artifact": {"revision": revision}},
+        },
+        ("kustomization", flux["sharedOwner"]): {
+            "spec": {
+                "path": flux["sharedPath"],
+                "sourceRef": {"kind": "GitRepository", "name": flux["sharedSource"]},
+                "prune": True,
+                "wait": True,
+            },
+            "status": {**ready, "lastAppliedRevision": revision},
+        },
+        ("gitrepository", source["metadata"]["name"]): {
+            **source,
+            "status": {**ready, "artifact": {"revision": revision}},
+        },
+        ("kustomization", initialize["metadata"]["name"]): {**initialize, "status": ready},
+        ("kustomization", api["metadata"]["name"]): {**api, "status": ready},
+    }
+    target = SimpleNamespace(
+        record=record,
+        configuration=configuration,
+        json=lambda _verb, kind, name, *_rest: objects.get((kind, name), {}),
+    )
+    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", "a" * 40)
+
+    # when / then
+    if accepted:
+        deployment.validate_flux_source(target, require_release=True)
+    else:
+        with pytest.raises(deployment.DeploymentError, match="not ready at the selected revision"):
+            deployment.validate_flux_source(target, require_release=True)
+
+
 def test_failed_initialization_prevents_api_apply(monkeypatch):
     # given
     target = SimpleNamespace(
