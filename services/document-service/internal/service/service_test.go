@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -97,7 +98,10 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
-	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	var logs bytes.Buffer
+	go func() {
+		runResult <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps)
+	}()
 	grpcAddress := receiveString(t, addresses)
 	httpAddress := receiveString(t, addresses)
 	healthAddress := receiveString(t, addresses)
@@ -152,6 +156,21 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		}
 	case <-time.After(12 * time.Second):
 		t.Fatal("service did not stop")
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
 	}
 }
 
