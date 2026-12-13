@@ -315,11 +315,10 @@ def release_image(target: Any) -> str:
         len(images) == 1
         and images[0].get("name") == target.record["localImage"]
         and images[0].get("newName") == target.record["registryImage"]
-        and bool(re.fullmatch(r"1\.[0-9]+\.[0-9]+", str(images[0].get("newTag", ""))))
         and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", images[0].get("digest", ""))),
         "release bundle image differs from the selected service",
     )
-    return f"{images[0]['newName']}:{images[0]['newTag']}@{images[0]['digest']}"
+    return images[0]["newName"] + "@" + images[0]["digest"]
 
 
 def release_substitutions(target: Any) -> dict[str, str]:

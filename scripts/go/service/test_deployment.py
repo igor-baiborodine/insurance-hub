@@ -232,7 +232,7 @@ def test_local_job_selects_image_only_for_unselected_local_tag(
     assert [item["image"] for item in pod["initContainers"] + pod["containers"]] == [image, image]
 
 
-def test_release_image_uses_tag_and_digest_and_rejects_wrong_source(tmp_path, monkeypatch):
+def test_release_image_uses_digest_and_rejects_wrong_source(tmp_path, monkeypatch):
     # given
     from scripts.go.service.release import prepare_release
 
@@ -251,38 +251,12 @@ def test_release_image_uses_tag_and_digest_and_rejects_wrong_source(tmp_path, mo
     monkeypatch.setenv("DEPLOY_SOURCE_REVISION", "a" * 40)
 
     # when / then
-    assert deployment.release_image(target) == record["registryImage"] + ":1.2.3@sha256:" + "b" * 64
+    assert deployment.release_image(target) == record["registryImage"] + "@sha256:" + "b" * 64
     assert deployment.release_substitutions(target) == {
         "PRODUCT_SERVICE_VERSION": "git-aaaaaaaaaaaa"
     }
     monkeypatch.setenv("DEPLOY_SOURCE_REVISION", "c" * 40)
     with pytest.raises(deployment.DeploymentError, match="source differs"):
-        deployment.release_image(target)
-
-
-def test_release_image_rejects_bundle_without_semantic_tag(tmp_path, monkeypatch):
-    # given
-    from scripts.go.service.release import prepare_release
-
-    create_service(tmp_path, "product", environment="qa", initialization=True)
-    [bundle] = prepare_release(
-        tmp_path,
-        "product",
-        "igor-baiborodine/insurance-hub",
-        "1.2.3",
-        "a" * 40,
-        "sha256:" + "b" * 64,
-    )
-    documents = list(yaml.safe_load_all(bundle.read_text()))
-    del documents[-1]["spec"]["images"][0]["newTag"]
-    bundle.write_text(yaml.safe_dump_all(documents, explicit_start=True, sort_keys=False))
-    record = service_record(tmp_path, "product")
-    target = SimpleNamespace(record=record, configuration=target_record(tmp_path, record, "qa"))
-    monkeypatch.setattr(deployment, "ROOT", tmp_path)
-    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", "a" * 40)
-
-    # when / then
-    with pytest.raises(deployment.DeploymentError, match="image differs"):
         deployment.release_image(target)
 
 
