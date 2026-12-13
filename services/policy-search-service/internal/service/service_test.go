@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -121,6 +123,77 @@ func TestRun_ProductionCompositionUsesActualRPCListenerAndGeneratedGateway(t *te
 	}
 	if !query.closed {
 		t.Error("Elasticsearch idle connections were not closed")
+	}
+}
+
+func TestRun_LogsStartupAndDrainsInFlightHTTPRequest(t *testing.T) {
+	// given
+	started := make(chan struct{})
+	release := make(chan struct{})
+	query := &fakeQuery{search: func(context.Context, string) ([]domain.Policy, error) {
+		close(started)
+		<-release
+		return nil, nil
+	}}
+	settings := testConfig(t)
+	deps, addresses := testDependencies(query)
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps) }()
+	grpcAddress := receiveString(t, addresses)
+	httpAddress := receiveString(t, addresses)
+	healthAddress := receiveString(t, addresses)
+	waitForHTTPStatus(t, "http://"+healthAddress+"/readyz", http.StatusOK)
+	responses := make(chan *http.Response, 1)
+	go func() {
+		response, err := (&http.Client{Timeout: 2 * time.Second}).Get(
+			"http://" + httpAddress + "/policies?q=drain",
+		)
+		if err != nil {
+			close(responses)
+			return
+		}
+		responses <- response
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight search did not start")
+	}
+
+	// when
+	cancel()
+	waitForHTTPStatus(t, "http://"+healthAddress+"/readyz", http.StatusServiceUnavailable)
+	close(release)
+
+	// then
+	select {
+	case response, ok := <-responses:
+		if !ok {
+			t.Fatal("in-flight HTTP request failed during drain")
+		}
+		assertResponse(t, response, http.StatusOK, `{}`)
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight HTTP request did not drain")
+	}
+	if err := receiveError(t, result); err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
 	}
 }
 
@@ -455,41 +528,6 @@ func TestRun_ForcesStalledSearchWithinShutdownBudget(t *testing.T) {
 	}
 }
 
-func TestHandlerTracker_RejectsNewRequestsDuringDrain(t *testing.T) {
-	next := http.HandlerFunc(
-		func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(204) },
-	)
-	unavailable := http.HandlerFunc(
-		func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(503) },
-	)
-	tracker := newHandlerTracker(next, unavailable)
-	tracker.beginDrain()
-	response := &statusRecorder{header: make(http.Header)}
-	tracker.ServeHTTP(response, &http.Request{})
-	if response.status != 503 {
-		t.Fatalf("status = %d", response.status)
-	}
-}
-
-func TestInternalDialTarget_NormalizesWildcardFamilies(t *testing.T) {
-	for _, test := range []struct{ input, want string }{
-		{"0.0.0.0:1234", "127.0.0.1:1234"},
-		{"[::]:1234", "[::1]:1234"},
-		{"127.0.0.2:1234", "127.0.0.2:1234"},
-	} {
-		got, err := internalDialTarget(testAddress(test.input))
-		if err != nil || got != test.want {
-			t.Errorf(
-				"internalDialTarget(%q) = (%q, %v), want %q",
-				test.input,
-				got,
-				err,
-				test.want,
-			)
-		}
-	}
-}
-
 type fakeQuery struct {
 	mu        sync.Mutex
 	policies  []domain.Policy
@@ -787,20 +825,6 @@ func receiveError(t *testing.T, values <-chan error) error {
 }
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
-
-type testAddress string
-
-func (testAddress) Network() string        { return "tcp" }
-func (address testAddress) String() string { return string(address) }
-
-type statusRecorder struct {
-	header http.Header
-	status int
-}
-
-func (recorder *statusRecorder) Header() http.Header        { return recorder.header }
-func (recorder *statusRecorder) Write([]byte) (int, error)  { return 0, nil }
-func (recorder *statusRecorder) WriteHeader(statusCode int) { recorder.status = statusCode }
 
 type statefulConnection struct {
 	mu      sync.Mutex

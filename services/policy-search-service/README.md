@@ -228,7 +228,7 @@ do not repeat its supplied value.
 
 | Setting | Default | Validation |
 | --- | --- | --- |
-| `SERVICE_NAME` | `policy-search-service` | Fixed deployment default; 1–128 ASCII letters, digits, dots, underscores or hyphens. |
+| `SERVICE_NAME` | `policy-search-service` | Must equal the fixed logical name `policy-search-service`. |
 | `HTTP_ADDR` | `127.0.0.1:8080` | Valid host and numeric port; port `0` is available for tests. |
 | `GRPC_ADDR` | `127.0.0.1:9090` | Valid host and numeric port; port `0` is available for tests. |
 | `HEALTH_ADDR` | `127.0.0.1:8081` | Valid host and numeric port; port `0` is available for tests. Nonzero listener addresses must be pairwise distinct. |
@@ -244,7 +244,7 @@ do not repeat its supplied value.
 | `GRPC_MAX_RECV_BYTES` | `1048576` | Integer from 1 through 16777216; server receive and gateway-client send limit. |
 | `GRPC_MAX_SEND_BYTES` | `8388608` | Integer from 1 through 67108864; server send and gateway-client receive limit. |
 | `DEPLOYMENT_ENVIRONMENT` | `development` when disabled | Explicit non-development value required when telemetry is enabled. |
-| `SERVICE_VERSION` | `development` when disabled | Explicit non-development revision required when telemetry is enabled. |
+| `SERVICE_VERSION` | `development` when disabled | General identity string in `development`; otherwise exactly `git-` plus 12 lowercase hexadecimal characters with at least one nonzero suffix character, even when telemetry is disabled. |
 | `SERVICE_INSTANCE_ID` | `local-<pid>` when disabled | Explicit instance identity without the `local-` prefix required when telemetry is enabled. |
 | `SHUTDOWN_TIMEOUT` | `10s` | Positive duration at least `REQUEST_TIMEOUT + OTEL_EXPORTER_OTLP_TIMEOUT`. |
 | `OTEL_ENABLED` | `false` | Boolean. Disabled mode creates no exporter and needs no collector. |
@@ -286,7 +286,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.1.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -300,7 +300,8 @@ payloads, raw errors, headers and instance IDs are not metric labels. The same p
 the HTTP server, gRPC client and gRPC server trace. Service identity stays on the resource.
 `insurance_hub.policy_search.dependencies` and
 `insurance_hub.policy_search.dependency.duration` record only the fixed Elasticsearch dependency,
-the bounded `search` or `replace` operation, and bounded outcomes. The event counter and duration
+the bounded `search` or `replace` operation, and bounded outcomes. The request, dependency and
+event duration histograms use explicit seconds-scale buckets from 5 ms through 10 s. The event counter and duration
 histogram record only `registered` or `terminated` plus `success`, `malformed`, `error` or
 `cancelled`. Workers extract W3C trace context from Kafka headers before projection. Query text,
 event bodies, policy/customer identities, topics, groups and raw dependency errors are omitted.
@@ -403,7 +404,7 @@ owns this contract, lifecycle, exposure and deployment configuration.
 | Safe structured logs | `servicekit/logger`, `internal/logger/logger.go` | Shared UTC, recursive redaction, redacted error objects and trace correlation; local completion message. |
 | Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; local identity policy and metric views. |
 | Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC search gateway, legacy HTTP mapping, bounded transport signals and configurable HTTP/gRPC limits. |
-| Health and lifecycle | `servicekit/health`, `internal/service/service.go` | RPC, Elasticsearch and enabled-worker Kafka readiness, three listener ownership, HTTP drain and bounded ordered worker/client cleanup. |
+| Health and lifecycle | `servicekit/health`, `servicekit/lifecycle`, `internal/service/service.go` | RPC, Elasticsearch and enabled-worker Kafka readiness, three listener ownership, HTTP drain and bounded ordered worker/client cleanup. |
 | Business architecture | Product application-owned catalog ports and injected adapters | `internal/application` owns the policy-search and policy-view writer ports, stable selected-window ordering and Java-compatible event mapping; `internal/elasticsearch` implements query and whole-document replacement adapters. Runtime composition owns separate query and projection clients. |
 
 Review this adaptation map whenever Product changes an operational foundation. Adopt compatible
@@ -415,7 +416,7 @@ source improvements through its own reviewed changes.
 | Package | Responsibility |
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
-| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; conditionally construct the separate writer and two Kafka workers; own readiness, partial-start rollback and ordered drain. |
+| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; conditionally construct the separate writer and two Kafka workers; own readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/gateway` | Strict canonical `/policies` HTTP contract, generated gRPC client registration, legacy JSON error mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated search registration, presence validation, deadlines, size limits, domain-to-protobuf mapping, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Policy Search identity and cross-setting policy. |
@@ -424,7 +425,7 @@ source improvements through its own reviewed changes.
 | `internal/application` | Search and policy-view writer ports, descending `dateFrom` ordering of the already selected hit window, and event-to-read-model projection with received date presence preserved. |
 | `internal/elasticsearch` | Official Elasticsearch 8.19 client configuration, the query adapter, and whole-document number-keyed replacement for the `policy-views` index. |
 | `internal/kafka` | Two franz-go clients with explicit legacy group/reset/commit/timing settings; decode the existing envelope, skip malformed records without payload logs, invoke projection synchronously, and perform bounded final-position commit and close. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/telemetry` | Published shared settings, identity fields, parsing, safe logs, probes and SDK resource ownership. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/policysearch/v1`, `gen/policysearch/v1`, `gen/openapiv2/policysearch/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
 This component diagram shows source dependencies; construction and runtime dispatch are described
@@ -439,6 +440,7 @@ flowchart TD
     composition --> grpc["internal/grpc"]
     composition --> gateway["internal/gateway"]
     composition --> health["servicekit/health"]
+    composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> elasticsearchAdapters["internal/elasticsearch"]
     composition --> kafka["internal/kafka"]

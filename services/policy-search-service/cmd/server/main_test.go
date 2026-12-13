@@ -138,20 +138,44 @@ func TestRun_RestoresTelemetryDiagnosticsAfterServiceFailure(t *testing.T) {
 	}
 }
 
-func TestServiceFailureStage_UsesOnlyKnownSafeCategories(t *testing.T) {
+func TestRun_LogsServiceFailureWithValidatedIdentity(t *testing.T) {
 	// given
-	readinessFailure := errors.New("run service: event workers not ready: private")
-	unknownFailure := errors.New("private-marker")
+	identity := config.DevelopmentIdentity(config.DefaultServiceName).Identity
+	identity.Environment = "qa"
+	identity.ServiceVersion = "git-0123456789ab"
+	identity.ServiceInstance = "policy-search-service-0"
+	settings := config.Config{
+		ServiceName: config.DefaultServiceName,
+		Telemetry:   config.Telemetry{Identity: identity},
+	}
+	cause := errors.New("run service: event workers not ready: private-marker")
+	var output bytes.Buffer
 
 	// when
-	readinessStage := serviceFailureStage(readinessFailure)
-	unknownStage := serviceFailureStage(unknownFailure)
+	err := runWith(
+		context.Background(),
+		&output,
+		func() (config.Config, error) { return settings, nil },
+		func(context.Context, config.Config, *slog.Logger) error { return cause },
+	)
 
 	// then
-	if readinessStage != "event_worker_readiness" {
-		t.Fatalf("event worker stage = %q", readinessStage)
+	if !errors.Is(err, cause) {
+		t.Fatalf("original service cause lost: %v", err)
 	}
-	if unknownStage != "service_runtime" {
-		t.Fatalf("unknown stage = %q", unknownStage)
+	var entry map[string]any
+	if decodeErr := json.Unmarshal(bytes.TrimSpace(output.Bytes()), &entry); decodeErr != nil {
+		t.Fatalf("decode service log: %v", decodeErr)
+	}
+	if entry["service_name"] != "policy-search-service" ||
+		entry["service_version"] != "git-0123456789ab" ||
+		entry["deployment_environment_name"] != "qa" ||
+		entry["service_instance_id"] != "policy-search-service-0" ||
+		entry["level"] != "ERROR" || entry["msg"] != "service failed" ||
+		entry["error"] != "[REDACTED]" {
+		t.Errorf("unexpected service log: %#v", entry)
+	}
+	if _, hasStage := entry["failure_stage"]; hasStage {
+		t.Errorf("service log contains failure_stage: %#v", entry)
 	}
 }
