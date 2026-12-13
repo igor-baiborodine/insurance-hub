@@ -4,13 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,9 +79,10 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 		}
 		return testOffer(message), nil
 	}
+	var logs bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
-	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	go func() { runResult <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps) }()
 	grpcAddress := receiveString(t, addresses)
 	httpAddress := receiveString(t, addresses)
 	healthAddress := receiveString(t, addresses)
@@ -213,6 +214,21 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 	}
 	if err := receiveError(t, runResult, "service did not stop"); err != nil {
 		t.Fatalf("run service: %v", err)
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
 	}
 }
 
@@ -408,34 +424,6 @@ func TestGatewayConnectionIdleTimeout_Disabled(t *testing.T) {
 	// then
 	if got != want {
 		t.Fatalf("gateway connection idle timeout = %v, want disabled", got)
-	}
-}
-
-func TestHandlerTracker_UsesUnavailableHandlerAfterDrain(t *testing.T) {
-	// given
-	nextCalled := false
-	unavailableCalled := false
-	tracker := newHandlerTracker(
-		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }),
-		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			unavailableCalled = true
-			writer.WriteHeader(http.StatusServiceUnavailable)
-		}),
-	)
-	tracker.beginDrain()
-	recorder := httptest.NewRecorder()
-
-	// when
-	tracker.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	// then
-	if nextCalled || !unavailableCalled || recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf(
-			"drain routing = (next %t, unavailable %t, status %d)",
-			nextCalled,
-			unavailableCalled,
-			recorder.Code,
-		)
 	}
 }
 
@@ -924,28 +912,6 @@ func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	}
 }
 
-func TestInternalDialTarget_NormalizesWildcardFamilies(t *testing.T) {
-	// given
-	for _, test := range []struct{ input, want string }{
-		{"0.0.0.0:1234", "127.0.0.1:1234"},
-		{"[::]:1234", "[::1]:1234"},
-		{"127.0.0.2:1234", "127.0.0.2:1234"},
-	} {
-		// when
-		got, err := internalDialTarget(testAddress(test.input))
-		// then
-		if err != nil || got != test.want {
-			t.Errorf(
-				"internalDialTarget(%q) = (%q, %v), want %q",
-				test.input,
-				got,
-				err,
-				test.want,
-			)
-		}
-	}
-}
-
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
 	parse := func(name string) config.Address {
@@ -1106,11 +1072,6 @@ func receiveError(t *testing.T, result <-chan error, failure string) error {
 		return nil
 	}
 }
-
-type testAddress string
-
-func (testAddress) Network() string        { return "tcp" }
-func (address testAddress) String() string { return string(address) }
 
 type recordingProvider struct {
 	tracerProvider *sdktrace.TracerProvider

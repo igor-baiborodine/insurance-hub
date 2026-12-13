@@ -209,7 +209,7 @@ do not repeat its supplied value.
 | `DB_QUERY_TIMEOUT` | `1s` | Positive duration bounding the readiness query; with a database URL it must not exceed `PROBE_TIMEOUT`. |
 | `PRODUCT_GRPC_TARGET` | unset | `host:port` of the private Product gRPC service. Required unless `DEPLOYMENT_ENVIRONMENT` is `development`; must be supplied together with `PRICING_GRPC_TARGET`. |
 | `PRICING_GRPC_TARGET` | unset | `host:port` of the private Pricing gRPC service. Required unless `DEPLOYMENT_ENVIRONMENT` is `development`; must be supplied together with `PRODUCT_GRPC_TARGET`. |
-| `BUSINESS_TIME_ZONE` | `UTC` | IANA time zone name defining the business date of a new offer and of a policy command; `Local` is rejected. |
+| `BUSINESS_TIME_ZONE` | `UTC` | IANA time zone name defining the business date of a new offer and of a policy command; `Local` is rejected. Zone data comes from the runtime image. |
 | `PROVIDER_CALL_TIMEOUT` | `3s` | Positive duration bounding each Product and Pricing call; with provider targets, twice this value must be less than `REQUEST_TIMEOUT`. A shorter caller deadline still applies. |
 | `EVENT_PUBLISHER_ENABLED` | `false` | Boolean. When false, every Kafka setting below must be absent. |
 | `KAFKA_BROKERS` | unset | Required when event publication is enabled; comma-separated `host:port` bootstrap brokers. |
@@ -241,7 +241,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.1.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -260,7 +260,8 @@ the HTTP server, gRPC client and gRPC server trace. Service identity stays on th
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
-type embeds `servicekit/identity.Identity` and adds Policy validation. Loading uses the shared
+type embeds `servicekit/identity.Identity` and applies the ServiceKit identity policy with the fixed
+service name. Loading uses the shared
 environment keys and `LoadGRPC`, then applies local identity, listener and shutdown-budget rules.
 The development identity uses the shared constructor.
 Embedding does not load environment variables or automatically validate settings. The telemetry
@@ -492,7 +493,7 @@ analysis and consumer recovery.
 | Package | Responsibility |
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
-| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and ordered drain. |
+| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated PolicyService registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/application` | `CreateOffer`, `IssuePolicy`, `GetPolicy` and `TerminatePolicy` use cases, their `ProductCatalog`, `QuoteCalculator`, `OfferStore` and `PolicyRepository` ports, and their failures. |
@@ -501,7 +502,7 @@ analysis and consumer recovery.
 | `internal/postgres` | Writer pool, readiness, aggregate reads, the transactional offer, issuance and version-append writes, and the keyed outbox record of each lifecycle event. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Policy identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Completion-log and lifecycle signal contracts; shared provider construction with local policy and metric views. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/telemetry` | Published shared settings, identity fields, parsing, safe logs, probes and SDK resource ownership. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/policy/v1`, `gen/policy/v1`, `gen/openapiv2/policy/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 | `api/product/v1`, `api/pricing/v1`, `gen/product/v1`, `gen/pricing/v1` | Exact provider contract copies and the generated Policy-local clients. |
 
@@ -517,6 +518,7 @@ flowchart TD
     composition --> grpc["internal/grpc"]
     composition --> gateway["internal/gateway"]
     composition --> health["servicekit/health"]
+    composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> config
     composition --> application["internal/application"]
