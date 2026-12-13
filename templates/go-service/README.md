@@ -315,7 +315,8 @@ trace. Service identity stays on the resource.
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
-type embeds `servicekit/identity.Identity` and adds scaffold validation. Loading uses the shared
+type embeds `servicekit/identity.Identity` and applies the ServiceKit identity policy with the fixed
+service name. Loading uses the shared
 environment keys and `LoadGRPC` at the scaffold's existing lookup position, then applies local
 identity, listener and shutdown-budget rules. The development identity uses the shared constructor.
 Embedding does not load environment variables or automatically validate settings. The telemetry
@@ -408,12 +409,12 @@ proof. Existing services adopt later fixes through their own reviewed changes.
 | Package | Responsibility |
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
-| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and ordered drain. |
+| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated Echo registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply scaffold identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Completion-log and Echo signal contracts; shared provider construction with local policy and metric views. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/telemetry` | Published shared settings, identity fields, parsing, safe logs, probes and SDK resource ownership. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/scaffold/v1`, `gen/scaffold/v1`, `gen/openapiv2/scaffold/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
 This component diagram shows source dependencies; construction and runtime dispatch are described
@@ -428,6 +429,7 @@ flowchart TD
     composition --> grpc["internal/grpc"]
     composition --> gateway["internal/gateway"]
     composition --> health["servicekit/health"]
+    composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> config
     grpc --> telemetry
