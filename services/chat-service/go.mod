@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
-	github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.1.0
+	github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.2.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0

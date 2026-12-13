@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -48,8 +50,10 @@ func TestRun_ServesManagementAndExactChatWebSocket(t *testing.T) {
 		return registry
 	}
 
+	var logs bytes.Buffer
+
 	// when
-	go func() { result <- run(ctx, settings, discardLogger(), deps) }()
+	go func() { result <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps) }()
 	businessAddress := receiveString(t, addresses)
 	managementAddress := receiveString(t, addresses)
 	client := &http.Client{Timeout: time.Second}
@@ -93,6 +97,20 @@ func TestRun_ServesManagementAndExactChatWebSocket(t *testing.T) {
 	registry.mutex.Unlock()
 	if remaining != 0 {
 		t.Fatalf("registered connections after shutdown = %d", remaining)
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["http_address"] != businessAddress ||
+		startups[0]["health_address"] != managementAddress {
+		t.Errorf("startup records = %v", startups)
 	}
 }
 
@@ -383,7 +401,7 @@ func TestShutdown_OrdersDrainServersAndTelemetry(t *testing.T) {
 	handler := newBusinessHandler(http.NotFoundHandler())
 	calls := make([]string, 0, 6)
 	hub := &orderedHub{calls: &calls}
-	registry := &orderedRegistry{calls: &calls}
+	registry := &orderedRegistry{calls: &calls, state: state}
 	business := &orderedServer{name: "business", calls: &calls}
 	management := &orderedServer{name: "management", calls: &calls}
 	provider := &orderedProvider{calls: &calls}
@@ -670,12 +688,18 @@ func (server *controlledServer) Serve(listener net.Listener) error {
 func (*controlledServer) Shutdown(context.Context) error { return nil }
 func (*controlledServer) Close() error                   { return nil }
 
-type orderedRegistry struct{ calls *[]string }
+type orderedRegistry struct {
+	calls *[]string
+	state *health.State
+}
 
 func (*orderedRegistry) Register(TrackedConnection) error { return nil }
 func (*orderedRegistry) Unregister(TrackedConnection)     {}
 
 func (registry *orderedRegistry) BeginDrain() {
+	if registry.state != nil && registry.state.Ready() {
+		*registry.calls = append(*registry.calls, "ready during drain")
+	}
 	*registry.calls = append(*registry.calls, "registry begin")
 }
 

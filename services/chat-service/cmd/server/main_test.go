@@ -79,3 +79,42 @@ func TestRunWith_ServiceFailureIsPreserved(t *testing.T) {
 		t.Fatalf("service log disclosed raw error: %s", output.String())
 	}
 }
+
+func TestRunWith_ServiceFailureLogsValidatedIdentity(t *testing.T) {
+	// given
+	identity := config.DevelopmentIdentity(config.DefaultServiceName).Identity
+	identity.Environment = "qa"
+	identity.ServiceVersion = "git-0123456789ab"
+	identity.ServiceInstance = "chat-service-0"
+	settings := config.Config{
+		ServiceName: config.DefaultServiceName,
+		Telemetry:   config.Telemetry{Identity: identity},
+	}
+	cause := errors.New("run service: business HTTP server failed: private-marker")
+	var output bytes.Buffer
+
+	// when
+	err := runWith(
+		context.Background(),
+		&output,
+		func() (config.Config, error) { return settings, nil },
+		func(context.Context, config.Config, *slog.Logger) error { return cause },
+	)
+
+	// then
+	if !errors.Is(err, cause) {
+		t.Fatalf("original service cause lost: %v", err)
+	}
+	var entry map[string]any
+	if decodeErr := json.Unmarshal(bytes.TrimSpace(output.Bytes()), &entry); decodeErr != nil {
+		t.Fatalf("decode service log: %v", decodeErr)
+	}
+	if entry["service_name"] != "chat-service" ||
+		entry["service_version"] != "git-0123456789ab" ||
+		entry["deployment_environment_name"] != "qa" ||
+		entry["service_instance_id"] != "chat-service-0" ||
+		entry["level"] != "ERROR" || entry["msg"] != "service failed" ||
+		entry["error"] != "[REDACTED]" {
+		t.Errorf("unexpected service log: %#v", entry)
+	}
+}

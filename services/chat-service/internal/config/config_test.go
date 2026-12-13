@@ -259,6 +259,88 @@ func TestLoad_InvalidWebSocketSettings(t *testing.T) {
 	}
 }
 
+const canonicalVersionReason = "must use git- followed by 12 lowercase hexadecimal " +
+	"characters with at least one nonzero character outside development"
+
+func TestLoad_NonDevelopmentVersionPolicy(t *testing.T) {
+	t.Run("canonical test identity accepted", func(t *testing.T) {
+		// given
+		lookup := mapLookup(map[string]string{
+			kitconfig.EnvDeploymentEnvironment: "test",
+			kitconfig.EnvServiceVersion:        "git-000000000001",
+			kitconfig.EnvServiceInstanceID:     "test-instance",
+		})
+
+		// when
+		got, err := load(lookup)
+		// then
+		if err != nil {
+			t.Fatalf("load canonical test identity: %v", err)
+		}
+		if got.Identity.Environment != "test" ||
+			got.Identity.ServiceVersion != "git-000000000001" ||
+			got.Identity.ServiceInstance != "test-instance" {
+			t.Errorf("unexpected test identity: %+v", got.Identity)
+		}
+	})
+
+	t.Run("development environment is exempt", func(t *testing.T) {
+		// given
+		lookup := mapLookup(map[string]string{
+			kitconfig.EnvDeploymentEnvironment: "development",
+			kitconfig.EnvServiceVersion:        "local-revision",
+			kitconfig.EnvServiceInstanceID:     "synthetic-instance",
+		})
+
+		// when
+		_, err := load(lookup)
+		// then
+		if err != nil {
+			t.Fatalf("development version override rejected: %v", err)
+		}
+	})
+
+	for _, test := range []struct{ name, environment, version, reason string }{
+		{"old prefix", "test", "sha-123456789abc", canonicalVersionReason},
+		{"short suffix", "test", "git-123456789ab", canonicalVersionReason},
+		{"long suffix", "test", "git-123456789abcd", canonicalVersionReason},
+		{"uppercase hex", "test", "git-ABCDEF123456", canonicalVersionReason},
+		{"nonhex suffix", "test", "git-123456789abg", canonicalVersionReason},
+		{
+			"padded version",
+			"test",
+			" git-123456789abc",
+			"must contain 1 through 128 ASCII letters, digits, dots, underscores or hyphens",
+		},
+		{"zero version", "test", "git-000000000000", canonicalVersionReason},
+		{"development version in local-dev", "local-dev", "development", canonicalVersionReason},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			lookup := mapLookup(map[string]string{
+				kitconfig.EnvDeploymentEnvironment: test.environment,
+				kitconfig.EnvServiceVersion:        test.version,
+				kitconfig.EnvServiceInstanceID:     "test-instance",
+			})
+
+			// when
+			_, err := load(lookup)
+
+			// then
+			if err == nil {
+				t.Fatal("invalid non-development version accepted")
+			}
+			setting, reason := kitconfig.ErrorDetails(err)
+			if setting != kitconfig.EnvServiceVersion || reason != test.reason {
+				t.Errorf("safe details = (%q, %q)", setting, reason)
+			}
+			if want := "invalid " + kitconfig.EnvServiceVersion + ": " + test.reason; err.Error() != want {
+				t.Errorf("error = %q, want only the setting and fixed reason", err)
+			}
+		})
+	}
+}
+
 func TestLoad_ExplicitProductionIdentity(t *testing.T) {
 	// given
 	values := map[string]string{
