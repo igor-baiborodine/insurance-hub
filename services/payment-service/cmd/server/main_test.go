@@ -107,6 +107,45 @@ func TestRun_LogsUnknownConfigurationFailureSafely(t *testing.T) {
 	}
 }
 
+func TestRun_LogsServiceFailureWithValidatedIdentity(t *testing.T) {
+	// given
+	identity := config.DevelopmentIdentity(config.DefaultServiceName).Identity
+	identity.Environment = "qa"
+	identity.ServiceVersion = "git-0123456789ab"
+	identity.ServiceInstance = "payment-service-0"
+	settings := config.Config{
+		ServiceName: config.DefaultServiceName,
+		Telemetry:   config.Telemetry{Identity: identity},
+	}
+	cause := errors.New("run service: event worker not ready: private-marker")
+	var output bytes.Buffer
+
+	// when
+	err := runWith(
+		context.Background(),
+		&output,
+		func() (config.Config, error) { return settings, nil },
+		func(context.Context, config.Config, *slog.Logger) error { return cause },
+	)
+
+	// then
+	if !errors.Is(err, cause) {
+		t.Fatalf("original service cause lost: %v", err)
+	}
+	var entry map[string]any
+	if decodeErr := json.Unmarshal(bytes.TrimSpace(output.Bytes()), &entry); decodeErr != nil {
+		t.Fatalf("decode service log: %v", decodeErr)
+	}
+	if entry["service_name"] != "payment-service" ||
+		entry["service_version"] != "git-0123456789ab" ||
+		entry["deployment_environment_name"] != "qa" ||
+		entry["service_instance_id"] != "payment-service-0" ||
+		entry["level"] != "ERROR" || entry["msg"] != "service failed" ||
+		entry["error"] != "[REDACTED]" {
+		t.Errorf("unexpected service log: %#v", entry)
+	}
+}
+
 func TestRun_RestoresTelemetryDiagnosticsAfterServiceFailure(t *testing.T) {
 	// given
 	previous := otel.GetErrorHandler()
