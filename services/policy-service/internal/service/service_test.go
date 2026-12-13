@@ -4,13 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,9 +79,10 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 		}
 		return testOffer(message), nil
 	}
+	var logs bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
-	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	go func() { runResult <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps) }()
 	grpcAddress := receiveString(t, addresses)
 	httpAddress := receiveString(t, addresses)
 	healthAddress := receiveString(t, addresses)
@@ -213,6 +214,21 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 	}
 	if err := receiveError(t, runResult, "service did not stop"); err != nil {
 		t.Fatalf("run service: %v", err)
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
 	}
 }
 
@@ -408,34 +424,6 @@ func TestGatewayConnectionIdleTimeout_Disabled(t *testing.T) {
 	// then
 	if got != want {
 		t.Fatalf("gateway connection idle timeout = %v, want disabled", got)
-	}
-}
-
-func TestHandlerTracker_UsesUnavailableHandlerAfterDrain(t *testing.T) {
-	// given
-	nextCalled := false
-	unavailableCalled := false
-	tracker := newHandlerTracker(
-		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }),
-		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			unavailableCalled = true
-			writer.WriteHeader(http.StatusServiceUnavailable)
-		}),
-	)
-	tracker.beginDrain()
-	recorder := httptest.NewRecorder()
-
-	// when
-	tracker.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	// then
-	if nextCalled || !unavailableCalled || recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf(
-			"drain routing = (next %t, unavailable %t, status %d)",
-			nextCalled,
-			unavailableCalled,
-			recorder.Code,
-		)
 	}
 }
 
@@ -895,6 +883,37 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	}
 }
 
+func TestRun_ReportsServingFailureAndShutdownErrors(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	deps := testDependencies()
+	business := newFailingServer(nil)
+	management := newFailingServer(errors.New("management listener lost"))
+	deps.newBusiness = func(http.Handler, config.Config) httpServer { return business }
+	deps.newManagement = func(*health.State) httpServer { return management }
+	logs := &startupWriter{started: make(chan struct{})}
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(t.Context(), settings, slog.New(slog.NewJSONHandler(logs, nil)), deps)
+	}()
+	receiveSignal(t, logs.started, "service did not start")
+
+	// when
+	close(management.fail)
+
+	// then
+	err := receiveError(t, runResult, "service did not stop")
+	for _, want := range []string{
+		"serve management HTTP: management listener lost",
+		"shutdown business HTTP",
+		"shutdown management HTTP",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("run error = %v, want %q", err, want)
+		}
+	}
+}
+
 func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	// given
 	settings := testConfig(t)
@@ -920,28 +939,6 @@ func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	for _, listener := range listeners {
 		if _, err := listener.Accept(); !errors.Is(err, net.ErrClosed) {
 			t.Errorf("listener remained open: %v", err)
-		}
-	}
-}
-
-func TestInternalDialTarget_NormalizesWildcardFamilies(t *testing.T) {
-	// given
-	for _, test := range []struct{ input, want string }{
-		{"0.0.0.0:1234", "127.0.0.1:1234"},
-		{"[::]:1234", "[::1]:1234"},
-		{"127.0.0.2:1234", "127.0.0.2:1234"},
-	} {
-		// when
-		got, err := internalDialTarget(testAddress(test.input))
-		// then
-		if err != nil || got != test.want {
-			t.Errorf(
-				"internalDialTarget(%q) = (%q, %v), want %q",
-				test.input,
-				got,
-				err,
-				test.want,
-			)
 		}
 	}
 }
@@ -1106,11 +1103,6 @@ func receiveError(t *testing.T, result <-chan error, failure string) error {
 		return nil
 	}
 }
-
-type testAddress string
-
-func (testAddress) Network() string        { return "tcp" }
-func (address testAddress) String() string { return string(address) }
 
 type recordingProvider struct {
 	tracerProvider *sdktrace.TracerProvider
@@ -1495,6 +1487,54 @@ func TestRun_RefusesToStartWithoutAVerifiedDatabase(t *testing.T) {
 			}
 		})
 	}
+}
+
+type failingServer struct {
+	serveErr error
+	fail     chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func newFailingServer(serveErr error) *failingServer {
+	return &failingServer{
+		serveErr: serveErr,
+		fail:     make(chan struct{}),
+		closed:   make(chan struct{}),
+	}
+}
+
+func (server *failingServer) Serve(net.Listener) error {
+	select {
+	case <-server.fail:
+		return server.serveErr
+	case <-server.closed:
+		return http.ErrServerClosed
+	}
+}
+
+func (server *failingServer) Shutdown(context.Context) error {
+	return errors.New("shutdown refused")
+}
+
+func (server *failingServer) Close() error {
+	server.once.Do(func() { close(server.closed) })
+	return nil
+}
+
+type startupWriter struct {
+	mu      sync.Mutex
+	started chan struct{}
+	once    sync.Once
+}
+
+func (writer *startupWriter) Write(line []byte) (int, error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if bytes.Contains(line, []byte(`"msg":"service started"`)) {
+		writer.once.Do(func() { close(writer.started) })
+	}
+	return len(line), nil
 }
 
 // testDependencies injects an offer use case that numbers each offer after its product code.

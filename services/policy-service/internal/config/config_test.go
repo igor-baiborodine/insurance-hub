@@ -12,6 +12,9 @@ import (
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
 )
 
+const canonicalVersionReason = "must use git- followed by 12 lowercase hexadecimal " +
+	"characters with at least one nonzero character outside development"
+
 func TestLoad_Defaults(t *testing.T) {
 	// given
 	lookup := mapLookup(nil)
@@ -238,23 +241,25 @@ func TestLoad_NonDevelopmentVersionPolicy(t *testing.T) {
 		}
 	})
 
-	for _, test := range []struct{ name, version, reason string }{
-		{"old prefix", "sha-123456789abc", canonicalVersionReason},
-		{"short suffix", "git-123456789ab", canonicalVersionReason},
-		{"long suffix", "git-123456789abcd", canonicalVersionReason},
-		{"uppercase hex", "git-ABCDEF123456", canonicalVersionReason},
-		{"nonhex suffix", "git-123456789abg", canonicalVersionReason},
+	for _, test := range []struct{ name, environment, version, reason string }{
+		{"old prefix", "test", "sha-123456789abc", canonicalVersionReason},
+		{"short suffix", "test", "git-123456789ab", canonicalVersionReason},
+		{"long suffix", "test", "git-123456789abcd", canonicalVersionReason},
+		{"uppercase hex", "test", "git-ABCDEF123456", canonicalVersionReason},
+		{"nonhex suffix", "test", "git-123456789abg", canonicalVersionReason},
 		{
 			"padded version",
+			"test",
 			" git-123456789abc",
 			"must contain 1 through 128 ASCII letters, digits, dots, underscores or hyphens",
 		},
-		{"zero version", "git-000000000000", canonicalVersionReason},
+		{"zero version", "test", "git-000000000000", canonicalVersionReason},
+		{"development version in local-dev", "local-dev", "development", canonicalVersionReason},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// given
 			lookup := mapLookup(map[string]string{
-				kitconfig.EnvDeploymentEnvironment: "test",
+				kitconfig.EnvDeploymentEnvironment: test.environment,
 				kitconfig.EnvServiceVersion:        test.version,
 				kitconfig.EnvServiceInstanceID:     "test-instance",
 			})
@@ -270,8 +275,8 @@ func TestLoad_NonDevelopmentVersionPolicy(t *testing.T) {
 			if setting != kitconfig.EnvServiceVersion || reason != test.reason {
 				t.Errorf("safe details = (%q, %q)", setting, reason)
 			}
-			if strings.Contains(err.Error(), test.version) {
-				t.Errorf("error exposes rejected version: %q", err)
+			if want := "invalid " + kitconfig.EnvServiceVersion + ": " + test.reason; err.Error() != want {
+				t.Errorf("error = %q, want only the setting and fixed reason", err)
 			}
 		})
 	}
@@ -794,23 +799,39 @@ func TestLoad_ProvidersAreOptionalAsAPair(t *testing.T) {
 func TestLoad_BusinessTimeZone(t *testing.T) {
 	// when
 	defaulted, defaultErr := load(mapLookup(nil))
-	warsaw, warsawErr := load(
-		mapLookup(map[string]string{businessZoneSetting: "Europe/Warsaw"}),
-	)
-	_, localErr := load(mapLookup(map[string]string{businessZoneSetting: "Local"}))
-	_, unknownErr := load(mapLookup(map[string]string{businessZoneSetting: "Mars/Olympus"}))
 
 	// then
 	if defaultErr != nil || defaulted.BusinessTimeZone.String() != "UTC" {
 		t.Errorf("default zone = %v (%v)", defaulted.BusinessTimeZone, defaultErr)
 	}
-	if warsawErr != nil || warsaw.BusinessTimeZone.String() != "Europe/Warsaw" {
-		t.Errorf("configured zone = %v (%v)", warsaw.BusinessTimeZone, warsawErr)
+	for _, name := range []string{"America/Toronto", "UTC"} {
+		t.Run(name, func(t *testing.T) {
+			// when
+			got, err := load(mapLookup(map[string]string{businessZoneSetting: name}))
+
+			// then
+			if err != nil || got.BusinessTimeZone.String() != name {
+				t.Errorf("configured zone = %v (%v)", got.BusinessTimeZone, err)
+			}
+		})
 	}
-	for _, err := range []error{localErr, unknownErr} {
-		if err == nil || !strings.Contains(err.Error(), "must be an IANA time zone name") {
-			t.Errorf("expected zone refusal, got %v", err)
-		}
+	for _, name := range []string{"Mars/Base", "Local"} {
+		t.Run(name, func(t *testing.T) {
+			// when
+			_, err := load(mapLookup(map[string]string{businessZoneSetting: name}))
+
+			// then
+			if err == nil {
+				t.Fatal("invalid business zone accepted")
+			}
+			want := "invalid " + businessZoneSetting + ": must be an IANA time zone name"
+			if setting, _ := kitconfig.ErrorDetails(
+				err,
+			); setting != businessZoneSetting ||
+				err.Error() != want {
+				t.Errorf("error = %q, want %q", err, want)
+			}
+		})
 	}
 }
 
