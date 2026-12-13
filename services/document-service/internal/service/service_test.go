@@ -15,8 +15,10 @@ import (
 	"time"
 
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
+	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -150,6 +152,131 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		}
 	case <-time.After(12 * time.Second):
 		t.Fatal("service did not stop")
+	}
+}
+
+func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
+	// given
+	settings := testConfig()
+	settings.RequestTimeout = 50 * time.Millisecond
+	settings.ShutdownTimeout = 600 * time.Millisecond
+	settings.ExporterTimeout = 300 * time.Millisecond
+	deps := productionDependencies()
+	provider := &recordingTelemetry{}
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return provider, nil
+	}
+	addresses := make(chan string, 3)
+	deps.listen = func(network, address string) (net.Listener, error) {
+		listener, err := net.Listen(network, address)
+		if err == nil {
+			addresses <- listener.Addr().String()
+		}
+		return listener, err
+	}
+	var ready atomic.Bool
+	ready.Store(true)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	deps.newDatabase = func(
+		context.Context,
+		config.Database,
+		int,
+		int,
+	) (application.MetadataReader, managedDependency, error) {
+		return metadataReaderFunc(
+			func(context.Context, string) ([]domain.StoredDocument, error) {
+				close(started)
+				<-release
+				return nil, nil
+			},
+		), &fakeManagedDependency{
+			ready: &ready,
+		}, nil
+	}
+	deps.newObjectStore = func(
+		config.ObjectStore,
+		int,
+	) (application.ContentReader, managedDependency, error) {
+		return contentReaderFunc(
+			func(_ context.Context, content []byte) ([]byte, bool, error) {
+				return content, true, nil
+			},
+		), &fakeManagedDependency{
+			ready: &ready,
+		}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runResult := make(chan error, 1)
+	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	grpcAddress := receiveString(t, addresses)
+	receiveString(t, addresses)
+	healthAddress := receiveString(t, addresses)
+	waitForHTTPStatus(
+		t,
+		&http.Client{Timeout: time.Second},
+		"http://"+healthAddress+"/readyz",
+		http.StatusOK,
+	)
+	connection, err := grpc.NewClient(
+		grpcAddress,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
+
+	// when
+	requestDone := make(chan time.Time, 1)
+	go func() {
+		defer func() { requestDone <- time.Now() }()
+		callCtx, cancelCall := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelCall()
+		_, _ = documentv1.NewDocumentServiceClient(connection).FindDocuments(
+			callCtx, &documentv1.FindDocumentsRequest{PolicyNumber: "SYN-362"},
+		)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("stalled lookup did not start")
+	}
+	shutdownStarted := time.Now()
+	cancel()
+	select {
+	case err = <-runResult:
+	case <-time.After(2 * time.Second):
+		t.Fatal("forced shutdown did not complete")
+	}
+	elapsed := time.Since(shutdownStarted)
+	close(release)
+
+	// then
+	if elapsed > settings.ShutdownTimeout+150*time.Millisecond {
+		t.Errorf("shutdown took %v, budget %v", elapsed, settings.ShutdownTimeout)
+	}
+	// A forced gRPC stop that finishes within the overall budget is not a shutdown error.
+	if err != nil && !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("forced shutdown error = %v", err)
+	}
+	if provider.shutdowns.Load() != 1 {
+		t.Errorf("telemetry shutdowns = %d, want 1", provider.shutdowns.Load())
+	}
+	select {
+	case finished := <-requestDone:
+		// The graceful deadline (shutdown minus exporter) forces gRPC to stop before the overall one.
+		forceClose := settings.ShutdownTimeout - settings.ExporterTimeout/2
+		if released := finished.Sub(shutdownStarted); released > forceClose {
+			t.Errorf(
+				"stalled RPC released after %v, want before %v",
+				released,
+				forceClose,
+			)
+		}
+	case <-time.After(time.Second):
+		t.Error("stalled RPC remained blocked after forced shutdown")
 	}
 }
 
@@ -385,55 +512,6 @@ func TestRunningService_WorkerConstructionFailureReleasesGeneration(t *testing.T
 	}
 }
 
-func TestHandlerTracker_UsesUnavailableHandlerAfterDrain(t *testing.T) {
-	// given
-	tracker := newHandlerTracker(
-		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			writer.WriteHeader(http.StatusOK)
-		}),
-		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			writer.WriteHeader(http.StatusServiceUnavailable)
-		}),
-	)
-	tracker.beginDrain()
-	recorder := &responseRecorder{}
-
-	// when
-	tracker.ServeHTTP(recorder, &http.Request{})
-
-	// then
-	if recorder.status != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d", recorder.status)
-	}
-}
-
-func TestInternalDialTarget_NormalizesWildcardFamilies(t *testing.T) {
-	// given
-	tests := []struct {
-		address string
-		want    string
-	}{
-		{"0.0.0.0:9090", "127.0.0.1:9090"},
-		{"[::]:9090", "[::1]:9090"},
-		{"127.0.0.1:9090", "127.0.0.1:9090"},
-	}
-	for _, test := range tests {
-		// when
-		got, err := internalDialTarget(fakeAddress(test.address))
-
-		// then
-		if err != nil || got != test.want {
-			t.Errorf(
-				"target(%s) = (%q, %v), want %q",
-				test.address,
-				got,
-				err,
-				test.want,
-			)
-		}
-	}
-}
-
 type metadataReaderFunc func(context.Context, string) ([]domain.StoredDocument, error)
 
 func (function metadataReaderFunc) FindByPolicyNumber(
@@ -514,6 +592,29 @@ func newTestDependencyObserver(t *testing.T) *telemetry.DependencyObserver {
 		t.Fatal(err)
 	}
 	return observer
+}
+
+type recordingTelemetry struct{ shutdowns atomic.Int64 }
+
+func (*recordingTelemetry) MeterProvider() metric.MeterProvider {
+	return metricnoop.NewMeterProvider()
+}
+
+func (*recordingTelemetry) TracerProvider() trace.TracerProvider {
+	return tracenoop.NewTracerProvider()
+}
+
+func (*recordingTelemetry) HTTPPropagator() propagation.TextMapPropagator {
+	return propagation.TraceContext{}
+}
+
+func (*recordingTelemetry) GRPCPropagator() propagation.TextMapPropagator {
+	return propagation.TraceContext{}
+}
+
+func (provider *recordingTelemetry) Shutdown(context.Context) error {
+	provider.shutdowns.Add(1)
+	return nil
 }
 
 type fakeManagedDependency struct {
@@ -696,14 +797,3 @@ func assertResponse(t *testing.T, response *http.Response, status int, body stri
 		)
 	}
 }
-
-type responseRecorder struct{ status int }
-
-func (recorder *responseRecorder) Header() http.Header            { return make(http.Header) }
-func (recorder *responseRecorder) WriteHeader(status int)         { recorder.status = status }
-func (recorder *responseRecorder) Write(body []byte) (int, error) { return len(body), nil }
-
-type fakeAddress string
-
-func (address fakeAddress) Network() string { return "tcp" }
-func (address fakeAddress) String() string  { return string(address) }

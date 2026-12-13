@@ -27,7 +27,7 @@ authorized Flux operation.
 
 The module identity is
 `github.com/igor-baiborodine/insurance-hub/services/document-service`. It resolves published
-Servicekit `v1.1.0` with `GOWORK=off` and no filesystem replacement or private service import. The
+Servicekit `v1.2.0` with `GOWORK=off` and no filesystem replacement or private service import. The
 service provides `DocumentService/FindDocuments`, a generated HTTP gateway and Swagger 2.0
 contract, typed PostgreSQL/MinIO configuration, safe structured logging, optional trace and metric
 export, three owned listeners, dependency-aware health and bounded signal-driven shutdown.
@@ -242,7 +242,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.1.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -254,7 +254,8 @@ bounded HTTP and gRPC transport outcomes. HTTP labels use only
 `GET /documents/{policyNumber}` or `unmatched`; gRPC records the fixed `find_documents` operation
 and final status. Lookup instruments distinguish complete and partial/omitted responses. Dependency
 instruments record PostgreSQL outcomes and actual object-fetch success or failure without counting
-inline content as object-store activity. Request paths, queries,
+inline content as object-store activity. The request, dependency and event duration histograms use
+explicit seconds-scale buckets from 5 ms through 10 s. Request paths, queries,
 payloads, raw errors, headers and instance IDs are not metric labels. The same provider connects
 the HTTP server, gRPC client and gRPC server trace. Service identity stays on the resource.
 
@@ -265,7 +266,8 @@ Policy numbers, payloads, object keys and dependency error text are never labels
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
-type embeds `servicekit/identity.Identity` and adds Document validation. Loading uses the shared
+type embeds `servicekit/identity.Identity` and applies the ServiceKit identity policy with the fixed
+service name. Loading uses the shared
 environment keys and `LoadGRPC`, then applies local
 identity, listener and shutdown-budget rules. The development identity uses the shared constructor.
 Embedding does not load environment variables or automatically validate settings. The telemetry
@@ -340,11 +342,11 @@ contract.
 | Foundation | Product reference | Document adaptation |
 | --- | --- | --- |
 | Go and shared libraries/tools | `go.mod`, `Makefile` | Exact matching shared pins; independent manifests and tool caches. |
-| Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions; generated fixed name, canonical non-development version, safe identity strings and Pod UID deployment input. Existing loopback ports preserved. |
+| Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions and the shared ServiceKit identity policy with the fixed service name; Pod UID deployment input. Existing loopback ports preserved. |
 | Safe structured logs | `servicekit/logger`, `internal/logger/logger.go` | Shared UTC, recursive redaction, redacted error objects and trace correlation; local completion message. |
-| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; local identity policy and metric views. |
+| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy and local metric views. |
 | Gateway, request observation and limits | Dashboard `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC lookup, fixed operation, safe errors and bounded transport signals. |
-| Health and lifecycle | Dashboard `internal/service/service.go` | PostgreSQL/MinIO-aware readiness, three listener ownership, HTTP-first drain and ordered cleanup. |
+| Health and lifecycle | `servicekit/lifecycle`, Dashboard `internal/service/service.go` | PostgreSQL/MinIO-aware readiness, three listener ownership, HTTP-first drain and ordered cleanup. |
 | Kafka worker | Dashboard `internal/kafka`, configuration, service lifecycle and event telemetry | The same TLS, stable committed-progress preflight, inactive-group guard, range assignment, blocked-rebalance polling, weak auto-commit, W3C extraction and bounded shutdown mechanics. Document deliberately polls one record and invokes its render/upload/insert use case. |
 | PostgreSQL | Product `internal/postgres` and migration owners | Parameterized Document reader, explicit schema administration and Document-owned SQL files. Product's generated sqlc `:many` method buffers its complete result, so Document retains a pgx row stream to enforce its aggregate byte budget before allocation. `check-migration-schema` compares the real migrated schema with the exact Document inspector rather than a sqlc input. |
 | Business architecture | Dashboard application ports and injected adapters | Document lookup owns duplicate, inline/key, omission and response-budget behavior. Document generation owns the explicit render, upload and metadata sequence through narrow ports; Dashboard and legacy Document remain references only. |
@@ -358,7 +360,7 @@ adopts compatible fixes through its own reviewed changes and behavior tests.
 | Package | Responsibility |
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
-| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and ordered drain. |
+| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/domain`, `internal/application` | Wire-independent Document values, lookup behavior and the generation use case. Generation validates normalized policy data and owns render → upload → metadata order without compensation, deduplication or repair. |
 | `internal/jsreport` | Fixed `POLICY` request mapping, exact decimal/date/null preservation, two-second connection/eight-second request bounds and useful bounded-PDF validation. |
 | `internal/kafka` | Dashboard-aligned TLS consumer, stable-progress preflight, one-record polling, exact event mapping, assignment/readiness state, weak commit and bounded shutdown. |
@@ -367,7 +369,7 @@ adopts compatible fixes through its own reviewed changes and behavior tests.
 | `internal/grpc` | Generated lookup registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Document identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Transport, lookup and dependency signals; shared provider construction with local policy and metric views. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/telemetry` | Published shared settings, identity fields, parsing, safe logs, probes and SDK resource ownership. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/document/v1`, `gen/document/v1`, `gen/openapiv2/document/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
 This component diagram shows source dependencies; construction and runtime dispatch are described
@@ -382,6 +384,7 @@ flowchart TD
     composition --> grpc["internal/grpc"]
     composition --> gateway["internal/gateway"]
     composition --> health["servicekit/health"]
+    composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> config
     composition --> application["internal/application"]

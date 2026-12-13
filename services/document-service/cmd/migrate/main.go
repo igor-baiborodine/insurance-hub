@@ -13,8 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/administration"
-	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/logger"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/service"
 )
 
