@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,15 +10,16 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -263,6 +265,132 @@ func TestRun_ProductionCompositionServesCompatibleQuotesAndSafeFailures(t *testi
 	}
 }
 
+func TestRun_LogsStartupAndDrainsInFlightHTTPRequest(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	reader := &blockingReader{
+		next:    newFixtureReader(t),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	deps := productionDependencies()
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+		return reader, nil
+	}
+	addresses := make(chan string, 3)
+	deps.listen = recordingListen(addresses)
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	runResult := make(chan error, 1)
+	go func() { runResult <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps) }()
+	grpcAddress := receiveString(t, addresses)
+	httpAddress := receiveString(t, addresses)
+	healthAddress := receiveString(t, addresses)
+	client := &http.Client{Timeout: 2 * time.Second}
+	waitForHTTPStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusOK)
+	responses := make(chan *http.Response, 1)
+	go func() {
+		response, err := client.Post(
+			"http://"+httpAddress+"/pricing/calculate",
+			"application/json",
+			strings.NewReader(triHTTPBody),
+		)
+		if err != nil {
+			close(responses)
+			return
+		}
+		responses <- response
+	}()
+	select {
+	case <-reader.started:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight quote did not start")
+	}
+
+	// when
+	cancel()
+	waitForHTTPStatus(
+		t,
+		client,
+		"http://"+healthAddress+"/readyz",
+		http.StatusServiceUnavailable,
+	)
+	close(reader.release)
+
+	// then
+	select {
+	case response, ok := <-responses:
+		if !ok {
+			t.Fatal("in-flight HTTP request failed during drain")
+		}
+		assertResponse(
+			t,
+			response,
+			http.StatusOK,
+			`{"totalPrice":78,"coversPrices":{"C1":26,"C2":52}}`,
+		)
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight HTTP request did not drain")
+	}
+	if err := receiveError(t, runResult, "service did not stop"); err != nil {
+		t.Fatalf("run returned %v", err)
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
+	}
+}
+
+func TestRun_ReportsServingFailureAndShutdownErrors(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	reader := newFixtureReader(t)
+	deps := productionDependencies()
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+		return reader, nil
+	}
+	business := newFailingServer(nil)
+	management := newFailingServer(errors.New("management listener lost"))
+	deps.newBusiness = func(http.Handler, config.Config) httpServer { return business }
+	deps.newManagement = func(*health.State) httpServer { return management }
+	logs := &startupWriter{started: make(chan struct{})}
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(t.Context(), settings, slog.New(slog.NewJSONHandler(logs, nil)), deps)
+	}()
+	select {
+	case <-logs.started:
+	case <-time.After(time.Second):
+		t.Fatal("service did not start")
+	}
+
+	// when
+	close(management.fail)
+
+	// then
+	err := receiveError(t, runResult, "service did not stop")
+	for _, want := range []string{
+		"serve management HTTP: management listener lost",
+		"shutdown business HTTP",
+		"shutdown management HTTP",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("run error = %v, want %q", err, want)
+		}
+	}
+}
+
 func TestRun_UnavailableRPCDependencyNeverBecomesReady(t *testing.T) {
 	// given
 	settings := testConfig(t)
@@ -320,53 +448,6 @@ func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	for _, listener := range listeners {
 		if _, acceptErr := listener.Accept(); !errors.Is(acceptErr, net.ErrClosed) {
 			t.Errorf("listener remained open: %v", acceptErr)
-		}
-	}
-}
-
-func TestHandlerTracker_UsesUnavailableHandlerAfterDrain(t *testing.T) {
-	// given
-	active := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		writer.WriteHeader(http.StatusNoContent)
-	})
-	unavailable := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		writer.WriteHeader(http.StatusServiceUnavailable)
-	})
-	tracker := newHandlerTracker(active, unavailable)
-
-	// when / then
-	first := httptest.NewRecorder()
-	tracker.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/", nil))
-	if first.Code != http.StatusNoContent {
-		t.Errorf("active status = %d", first.Code)
-	}
-	tracker.beginDrain()
-	second := httptest.NewRecorder()
-	tracker.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/", nil))
-	if second.Code != http.StatusServiceUnavailable {
-		t.Errorf("drained status = %d", second.Code)
-	}
-}
-
-func TestInternalDialTarget_NormalizesWildcardFamilies(t *testing.T) {
-	// given
-	for _, test := range []struct{ input, want string }{
-		{"0.0.0.0:1234", "127.0.0.1:1234"},
-		{"[::]:1234", "[::1]:1234"},
-		{"127.0.0.2:1234", "127.0.0.2:1234"},
-	} {
-		// when
-		got, err := internalDialTarget(testAddress(test.input))
-
-		// then
-		if err != nil || got != test.want {
-			t.Errorf(
-				"internalDialTarget(%q) = (%q, %v), want %q",
-				test.input,
-				got,
-				err,
-				test.want,
-			)
 		}
 	}
 }
@@ -434,6 +515,72 @@ func (reader *fixtureReader) GetTariff(
 	}
 	tariff, found := reader.tariffs[code]
 	return tariff, found, nil
+}
+
+type failingServer struct {
+	serveErr error
+	fail     chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func newFailingServer(serveErr error) *failingServer {
+	return &failingServer{
+		serveErr: serveErr,
+		fail:     make(chan struct{}),
+		closed:   make(chan struct{}),
+	}
+}
+
+func (server *failingServer) Serve(net.Listener) error {
+	select {
+	case <-server.fail:
+		return server.serveErr
+	case <-server.closed:
+		return http.ErrServerClosed
+	}
+}
+
+func (server *failingServer) Shutdown(context.Context) error {
+	return errors.New("shutdown refused")
+}
+
+func (server *failingServer) Close() error {
+	server.once.Do(func() { close(server.closed) })
+	return nil
+}
+
+type startupWriter struct {
+	mu      sync.Mutex
+	started chan struct{}
+	once    sync.Once
+}
+
+func (writer *startupWriter) Write(line []byte) (int, error) {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if bytes.Contains(line, []byte(`"msg":"service started"`)) {
+		writer.once.Do(func() { close(writer.started) })
+	}
+	return len(line), nil
+}
+
+type blockingReader struct {
+	next    application.TariffReader
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (reader *blockingReader) GetTariff(
+	ctx context.Context,
+	code string,
+) (domain.Tariff, bool, error) {
+	reader.once.Do(func() {
+		close(reader.started)
+		<-reader.release
+	})
+	return reader.next.GetTariff(ctx, code)
 }
 
 func triRPCRequest() *pricingv1.CalculatePriceRequest {
@@ -598,8 +745,3 @@ func receiveError(t *testing.T, result <-chan error, failure string) error {
 		return nil
 	}
 }
-
-type testAddress string
-
-func (testAddress) Network() string        { return "tcp" }
-func (address testAddress) String() string { return string(address) }

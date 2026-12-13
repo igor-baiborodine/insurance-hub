@@ -214,9 +214,10 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.1.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
-for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
+for memory, allocations, GC, goroutines and processor limit under the shared
+`insurance-hub/service/runtime` scope. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
 seconds; queue saturation has a separate safe warning. The executable installs the shared
 diagnostic handler before enabled providers and restores the previous handler after service exit.
@@ -232,7 +233,8 @@ the resource.
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
-type embeds `servicekit/identity.Identity` and adds Pricing validation. Loading uses the shared
+type embeds `servicekit/identity.Identity` and applies the ServiceKit identity policy with the fixed
+service name. Loading uses the shared
 environment keys and `LoadGRPC` at the existing lookup position, then applies local
 identity, listener and shutdown-budget rules. The development identity uses the shared constructor.
 Embedding does not load environment variables or automatically validate settings. The telemetry
@@ -357,12 +359,12 @@ scaffold. A copy must define its own business contract and operational boundarie
 | Package | Responsibility |
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
-| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start cleanup and ordered drain. |
+| `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start cleanup and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated Pricing registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Pricing identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Completion-log and quote signal contracts; shared provider construction with local policy and metric views. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/telemetry` | Published shared settings, identity fields, parsing, safe logs, probes and SDK resource ownership. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/pricing/v1`, `gen/pricing/v1`, `gen/openapiv2/pricing/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
 This component diagram shows source dependencies; construction and runtime dispatch are described
@@ -377,6 +379,7 @@ flowchart TD
     composition --> grpc["internal/grpc"]
     composition --> gateway["internal/gateway"]
     composition --> health["servicekit/health"]
+    composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> config
     grpc --> telemetry

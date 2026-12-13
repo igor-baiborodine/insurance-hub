@@ -7,7 +7,7 @@ require (
 	buf.build/go/protovalidate v1.4.0
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0
 	github.com/igor-baiborodine/insurance-hub/libs/mvel v1.0.0
-	github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.1.0
+	github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.2.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/pressly/goose/v3 v3.27.0
 	github.com/shopspring/decimal v1.6.0

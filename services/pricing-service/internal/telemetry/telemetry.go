@@ -50,7 +50,7 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		}
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
-		RuntimeScope: "insurance-hub/pricing/runtime",
+		RuntimeScope: "insurance-hub/service/runtime",
 		MetricViews: []sdkmetric.View{
 			kittelemetry.HistogramView(
 				"insurance_hub.pricing.request.duration",
