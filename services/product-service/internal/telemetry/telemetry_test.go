@@ -100,6 +100,8 @@ func TestNew_ExportsProductRequestMetricWithOriginalBucketsAndIdentity(t *testin
 	// then
 	select {
 	case export := <-metricCollector.exports:
+		requestSeen := false
+		runtimeScopes := map[string]bool{}
 		for _, resource := range export.ResourceMetrics {
 			attributes := map[string]string{}
 			for _, attr := range resource.Resource.Attributes {
@@ -115,6 +117,9 @@ func TestNew_ExportsProductRequestMetricWithOriginalBucketsAndIdentity(t *testin
 			}
 			for _, scope := range resource.ScopeMetrics {
 				for _, measurement := range scope.Metrics {
+					if strings.HasPrefix(measurement.Name, "go.") {
+						runtimeScopes[scope.GetScope().GetName()] = true
+					}
 					if measurement.Name != "insurance_hub.product.request.duration" {
 						continue
 					}
@@ -144,11 +149,19 @@ func TestNew_ExportsProductRequestMetricWithOriginalBucketsAndIdentity(t *testin
 							points,
 						)
 					}
-					return
+					requestSeen = true
 				}
 			}
 		}
-		t.Error("Product request duration metric missing")
+		if !requestSeen {
+			t.Error("Product request duration metric missing")
+		}
+		if len(runtimeScopes) != 1 || !runtimeScopes["insurance-hub/service/runtime"] {
+			t.Errorf(
+				"runtime metric scopes = %v, want insurance-hub/service/runtime",
+				runtimeScopes,
+			)
+		}
 	case <-ctx.Done():
 		t.Fatal("Product metric export timed out")
 	}

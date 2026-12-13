@@ -297,22 +297,21 @@ provider uses parent-based root sampling, a bounded trace batch, and a ten-secon
 with explicit request, database, and pool-wait histogram buckets. Both business listeners now
 emit a bounded server span, an application child span for dispatched use cases, one request counter
 and duration observation, and one safe completion log per routed request. After route selection,
-HTTP extracts W3C Trace Context and B3 single or multi headers; a valid B3 context takes precedence
-over a conflicting valid W3C context. HTTP injection writes W3C and B3 multi headers from the same
-span so the test-only Go-to-Java consumer can continue context into legacy Brave. Production gRPC
-remains W3C-only, limits tracing to the two registered Product methods, and disables its automatic
-meter. Probes, unmatched paths, and malformed requests rejected before dispatch have no Product
-business measurement. Each dispatched read also records pool acquisition and safe SELECT child
+HTTP and gRPC propagate only W3C Trace Context: a valid `traceparent` continues the caller's
+trace, B3 headers alone start a new root trace, and injection writes no B3 headers. gRPC limits
+tracing to the two registered Product methods and disables its automatic meter. Probes, unmatched
+paths, and malformed requests rejected before dispatch have no Product business measurement. Each dispatched read also records pool acquisition and safe SELECT child
 spans, bounded acquire/query/decode outcomes, query and pool-wait durations, and pool
 usage/max/timeout metrics. An owned runtime callback records Go memory, allocation, GC-cycle,
-goroutine, and processor signals. The Go memory-limit datapoint is present only when a runtime
-memory limit is configured. The database and runtime callbacks stop during the shared shutdown
+goroutine, and processor signals under the shared `insurance-hub/service/runtime` scope. The Go
+memory-limit datapoint is present only when a runtime memory limit is configured. The database and runtime callbacks stop during the shared shutdown
 budget. Request logs remain local JSON when telemetry is disabled.
 
 Callers with a shorter deadline keep that deadline. Acquisition and query work share the request
 budget rather than starting new clocks. Startup, readiness, and shutdown each use their one
 documented budget. Startup pings PostgreSQL, verifies `SELECT` access to `public.product`, and binds
-all listeners before readiness becomes true. `/livez` is process-only; `/readyz` performs a bounded
+all listeners before readiness becomes true, then logs one `service started` record with the gRPC,
+HTTP and management listener addresses. `/livez` is process-only; `/readyz` performs a bounded
 read-access check, treats an empty table as healthy, returns `503` during dependency loss or drain,
 and recovers without changing schema or permissions. The composition root closes the singleton pool
 after partial startup or process shutdown.
@@ -340,7 +339,7 @@ installation requires explicit `make bootstrap-tools`.
 | [ServiceKit health](../../libs/servicekit/health/health.go) | Bounded dependency probes recheck cancellation and lifecycle readiness after success; withdrawal during a probe returns 503; liveness stays independent. | PostgreSQL read-access probe supplied by composition. |
 | [gRPC](internal/grpc/server.go) | Known methods begin observation before decoding and finish once at the final stats event. All 17 canonical status names remain distinct; invalid codes normalize to UNKNOWN. Pre-handler rejection and send-size failure appear in completion logs and metrics. Unknown methods do not create Product observations or arbitrary method labels. | ListProducts/GetProduct contracts, Product validation/mapping and bounded list/get operation labels. |
 | [Request telemetry](internal/telemetry/request.go) | Final status, bounded outcome labels, request counter/duration and safe completion logging. | Product metric names, application child spans, HTTP status handling, and domain outcomes including `not_found`, `storage_unavailable` and `invalid_data`. |
-| [Provider adapter](internal/telemetry/telemetry.go), shared [runtime metrics](../../libs/servicekit/telemetry/runtime.go) and [diagnostics](../../libs/servicekit/telemetry/diagnostics.go) | ServiceKit owns cumulative OTLP providers, runtime instruments, safe SDK diagnostics and bounded provider cleanup including partial startup. | Runtime scope `insurance-hub/product/runtime`, HTTP W3C/B3 compatibility, gRPC W3C-only propagation, request/database histogram views and fixed 2s export/retry budgets. |
+| [Provider adapter](internal/telemetry/telemetry.go), shared [runtime metrics](../../libs/servicekit/telemetry/runtime.go) and [diagnostics](../../libs/servicekit/telemetry/diagnostics.go) | ServiceKit owns cumulative OTLP providers, runtime instruments, default W3C-only propagation, safe SDK diagnostics and bounded provider cleanup including partial startup. | Runtime scope `insurance-hub/service/runtime`, request/database histogram views and fixed 2s export/retry budgets. |
 | [Lifecycle](internal/service/service.go) | ServiceKit `lifecycle` owns the drain tracker, gateway connection wait, internal dial target, bounded HTTP shutdown, gRPC stop and listener close; composition owns resource acquisition, readiness withdrawal, ordering and cleanup. | Product startup/read-access verification, singleton pool, three listeners, parallel drains and an exporter-timeout forced-cleanup reserve. |
 | [Make](Makefile) | Help is the non-mutating default; shared pins and explicit setup/check commands retain their owners. | SQL generation, migration/seed executables, PostgreSQL integration and Product deployment targets. |
 
