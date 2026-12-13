@@ -502,7 +502,7 @@ The concrete package and file responsibilities are:
 | [`internal/gateway`](internal/gateway) | Registers the generated Product client and owns accepted URI behavior, legacy-compatible DTO/presence/decimal mapping, metadata filtering, JSON responses, and HTTP error mapping. |
 | [`internal/grpc`](internal/grpc) | Owns generated-service registration, validation, domain-to-protobuf mapping, limits, tracing hooks, and status mapping. |
 | [`internal/config`](internal/config) | Parses and validates the bounded runtime settings and holds the database URL in a redacting type. |
-| [`internal/telemetry`](internal/telemetry) | Adapts ServiceKit providers to Product identity, propagation, histogram views and runtime scope; retains Product request classification/accounting and completion behavior. |
+| [`internal/telemetry`](internal/telemetry) | Adapts ServiceKit providers to Product identity, histogram views and runtime scope; retains Product request classification/accounting and completion behavior. |
 | [`libs/servicekit`](../../libs/servicekit/README.md) at `v1.2.0` | Owns reusable config/identity helpers and identity policy, structured redaction and trace correlation, health primitives and the management server, drain and stop mechanics, OTLP provider lifecycle, runtime metrics and SDK diagnostics. Product composition owns installation and cleanup. |
 | [`api/product/v1`](api/product/v1) / [`gen/product/v1`](gen/product/v1) | Own the versioned protobuf source and generated Go boundary. |
 
