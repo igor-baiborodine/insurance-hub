@@ -4,7 +4,6 @@ package telemetry
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 
 	"go.opentelemetry.io/contrib/propagators/b3"
@@ -80,9 +79,4 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		return nil, err
 	}
 	return &Provider{Provider: provider}, nil
-}
-
-// InstallDiagnostics owns the process-wide SDK error handler until its cleanup is called.
-func InstallDiagnostics(logger *slog.Logger) func() {
-	return kittelemetry.InstallDiagnostics(logger)
 }

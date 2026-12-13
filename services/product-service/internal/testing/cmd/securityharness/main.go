@@ -272,7 +272,7 @@ func serviceSettings(databaseURL string) (addresses, config.Config, error) {
 		"HEALTH_ADDR":          selected.Health,
 		"OTEL_ENABLED":         "false",
 		"STARTUP_TIMEOUT":      "10s",
-		"SHUTDOWN_TIMEOUT":     "5s",
+		"SHUTDOWN_TIMEOUT":     "10s",
 	} {
 		if err := os.Setenv(name, value); err != nil {
 			return addresses{}, config.Config{}, fmt.Errorf("set %s: %w", name, err)

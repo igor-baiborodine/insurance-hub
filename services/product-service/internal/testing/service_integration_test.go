@@ -327,7 +327,7 @@ func loadServiceSettings(
 	t.Setenv("PROBE_TIMEOUT", "300ms")
 	t.Setenv("HTTP_READ_HEADER_TIMEOUT", "500ms")
 	t.Setenv("HTTP_READ_TIMEOUT", "1s")
-	t.Setenv("HTTP_WRITE_TIMEOUT", "1s")
+	t.Setenv("HTTP_WRITE_TIMEOUT", "1500ms")
 	t.Setenv("HTTP_IDLE_TIMEOUT", "1s")
 	t.Setenv("SHUTDOWN_TIMEOUT", "3s")
 	t.Setenv("OTEL_ENABLED", "false")

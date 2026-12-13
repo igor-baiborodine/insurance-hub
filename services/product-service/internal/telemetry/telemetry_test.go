@@ -16,6 +16,7 @@ import (
 	collectormetric "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 
 	kitidentity "github.com/igor-baiborodine/insurance-hub/libs/servicekit/identity"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/config"
 )
@@ -156,7 +157,7 @@ func TestNew_ExportsProductRequestMetricWithOriginalBucketsAndIdentity(t *testin
 func TestInstallDiagnostics_RateLimitsAndRedactsCollectorErrors(t *testing.T) {
 	// given
 	var output bytes.Buffer
-	cleanup := InstallDiagnostics(slog.New(slog.NewJSONHandler(&output, nil)))
+	cleanup := kittelemetry.InstallDiagnostics(slog.New(slog.NewJSONHandler(&output, nil)))
 	t.Cleanup(cleanup)
 	// when
 	for range 100 {

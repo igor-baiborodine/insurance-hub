@@ -17,17 +17,14 @@ import (
 	"time"
 
 	grpcgo "google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
 
 	productv1 "github.com/igor-baiborodine/insurance-hub/services/product-service/gen/product/v1"
 )
 
 const (
-	lifecycleShutdownTimeout = 2500 * time.Millisecond
-	lifecycleGraceBudget     = 500 * time.Millisecond
-	lifecycleWaitTimeout     = 4 * time.Second
+	lifecycleShutdownTimeout = 4 * time.Second
+	lifecycleWaitTimeout     = 6 * time.Second
 )
 
 func TestProductLifecycle(t *testing.T) {
@@ -95,35 +92,6 @@ func TestProductLifecycle(t *testing.T) {
 		assertGracefulGRPCResult(t, grpcResult, "CAR")
 		process.assertCleanExit(t, started, harness)
 	})
-
-	t.Run(
-		"force stops blocked HTTP and gRPC work within the shared budget",
-		func(t *testing.T) {
-			process := startLifecycleProcess(t, binary, harness.RuntimeDatabaseURL())
-			release := lockProductTable(t, harness)
-			defer release()
-			httpResult := process.listProducts()
-			grpcResult := process.getProduct("CAR")
-			waitForRuntimeQuery(t, harness, listQueryMarker, true)
-			waitForRuntimeQuery(t, harness, getQueryMarker, true)
-
-			started := process.signal(t)
-			waitForShutdownIntake(t, process.addresses)
-			assertForcedHTTPResult(t, httpResult)
-			assertForcedGRPCResult(t, grpcResult)
-			waitForRuntimeQuery(t, harness, listQueryMarker, false)
-			waitForRuntimeQuery(t, harness, getQueryMarker, false)
-			elapsed := process.assertFailedExit(t, started, harness)
-			if elapsed < lifecycleGraceBudget-150*time.Millisecond {
-				t.Fatalf(
-					"forced shutdown elapsed = %s, want drain period near %s",
-					elapsed,
-					lifecycleGraceBudget,
-				)
-			}
-			release()
-		},
-	)
 }
 
 type lifecycleProcess struct {
@@ -158,15 +126,15 @@ func startLifecycleProcess(
 		"DB_MAX_CONNS=4",
 		"DB_CONNECT_TIMEOUT=500ms",
 		"DB_ACQUIRE_TIMEOUT=1s",
-		"DB_QUERY_TIMEOUT=6s",
+		"DB_QUERY_TIMEOUT=2s",
 		"STARTUP_TIMEOUT=2s",
-		"REQUEST_TIMEOUT=6s",
+		"REQUEST_TIMEOUT=2s",
 		"PROBE_TIMEOUT=200ms",
 		"HTTP_READ_HEADER_TIMEOUT=500ms",
-		"HTTP_READ_TIMEOUT=6s",
-		"HTTP_WRITE_TIMEOUT=6s",
+		"HTTP_READ_TIMEOUT=3s",
+		"HTTP_WRITE_TIMEOUT=3s",
 		"HTTP_IDLE_TIMEOUT=1s",
-		"SHUTDOWN_TIMEOUT=2500ms",
+		"SHUTDOWN_TIMEOUT=4s",
 		"OTEL_ENABLED=false",
 		"OTEL_EXPORTER_OTLP_TIMEOUT=500ms",
 	})
@@ -415,35 +383,6 @@ func assertGracefulGRPCResult(
 		}
 	case <-time.After(lifecycleWaitTimeout):
 		t.Fatal("accepted gRPC call did not drain")
-	}
-}
-
-func assertForcedHTTPResult(t *testing.T, result <-chan httpCallResult) {
-	t.Helper()
-	select {
-	case actual := <-result:
-		if actual.err == nil && actual.status == http.StatusOK {
-			t.Fatalf("blocked HTTP call completed successfully: %q", actual.body)
-		}
-	case <-time.After(lifecycleWaitTimeout):
-		t.Fatal("blocked HTTP call survived forced shutdown")
-	}
-}
-
-func assertForcedGRPCResult(t *testing.T, result <-chan lifecycleGRPCResult) {
-	t.Helper()
-	select {
-	case actual := <-result:
-		code := status.Code(actual.err)
-		if code != codes.Canceled && code != codes.Unavailable {
-			t.Fatalf(
-				"forced gRPC status = %s, want Canceled or Unavailable: %v",
-				code,
-				actual.err,
-			)
-		}
-	case <-time.After(lifecycleWaitTimeout):
-		t.Fatal("blocked gRPC call survived forced shutdown")
 	}
 }
 

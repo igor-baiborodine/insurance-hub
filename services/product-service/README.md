@@ -252,10 +252,10 @@ parameter is rejected.
 
 | Setting                       | Default           | Constraint                                                                                                              |
 |-------------------------------|-------------------|-------------------------------------------------------------------------------------------------------------------------|
-| `SERVICE_NAME`                | `product-service` | Fixed Product service identity.                                                                                         |
+| `SERVICE_NAME`                | `product-service` | Must equal `product-service`. |
 | `HTTP_ADDR`                   | `127.0.0.1:8081`  | Business HTTP host and numeric port.                                                                                    |
 | `GRPC_ADDR`                   | `127.0.0.1:9090`  | Business gRPC host and numeric port.                                                                                    |
-| `HEALTH_ADDR`                 | `127.0.0.1:8080`  | Management HTTP host and numeric port; all listener addresses must differ.                                              |
+| `HEALTH_ADDR`                 | `127.0.0.1:8080`  | Management HTTP host and numeric port; nonzero listener addresses must be pairwise distinct. |
 | `PRODUCT_DATABASE_URL`        | required          | `postgres` or `postgresql` URL with an explicit non-blank reader username before `@`, host, and database name; a `user` query override is rejected; never logged or echoed. |
 | `DB_MAX_CONNS`                | `8`               | Integer from 1 through 32; minimum pool size remains zero.                                                              |
 | `DB_CONNECT_TIMEOUT`          | `3s`              | Positive; no greater than `STARTUP_TIMEOUT`.                                                                            |
@@ -265,23 +265,23 @@ parameter is rejected.
 | `REQUEST_TIMEOUT`             | `8s`              | Positive outer business request budget.                                                                                 |
 | `PROBE_TIMEOUT`               | `2s`              | Positive; no greater than `DB_QUERY_TIMEOUT`.                                                                           |
 | `HTTP_READ_HEADER_TIMEOUT`    | `5s`              | Positive.                                                                                                               |
-| `HTTP_READ_TIMEOUT`           | `10s`             | Positive; at least `HTTP_READ_HEADER_TIMEOUT`.                                                                          |
-| `HTTP_WRITE_TIMEOUT`          | `10s`             | Positive; at least `REQUEST_TIMEOUT`.                                                                                   |
+| `HTTP_READ_TIMEOUT`           | `10s`             | Positive; at least `HTTP_READ_HEADER_TIMEOUT` and no greater than `HTTP_WRITE_TIMEOUT`. |
+| `HTTP_WRITE_TIMEOUT`          | `10s`             | Positive; greater than `REQUEST_TIMEOUT`. |
 | `HTTP_IDLE_TIMEOUT`           | `30s`             | Positive keep-alive idle limit.                                                                                         |
 | `GRPC_MAX_RECV_BYTES`         | `1048576`         | Integer from 1 through 16777216.                                                                                        |
 | `GRPC_MAX_SEND_BYTES`         | `8388608`         | Integer from 1 through 67108864; overflow fails instead of truncating.                                                  |
-| `SHUTDOWN_TIMEOUT`            | `10s`             | Positive total drain, force-stop, and cleanup budget; the lifecycle reserves its final `2s` for force-stop and cleanup. |
+| `SHUTDOWN_TIMEOUT`            | `10s`             | Positive total drain, force-stop, and cleanup budget of at least `REQUEST_TIMEOUT + OTEL_EXPORTER_OTLP_TIMEOUT`; the lifecycle reserves its final exporter timeout for force-stop and cleanup. |
 | `LOG_LEVEL`                   | `info`            | Supported `slog` level.                                                                                                 |
 | `OTEL_ENABLED`                | `false`           | Boolean; disabled mode requires no collector.                                                                           |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset             | HTTP(S) OTLP/gRPC URL, required only when telemetry is enabled.                                                         |
-| `OTEL_EXPORTER_OTLP_TIMEOUT`  | `2s`              | Positive; no greater than `SHUTDOWN_TIMEOUT`.                                                                           |
+| `OTEL_EXPORTER_OTLP_TIMEOUT`  | `2s`              | Positive; covered by `SHUTDOWN_TIMEOUT` together with `REQUEST_TIMEOUT`. |
 | `DEPLOYMENT_ENVIRONMENT`      | `development`     | Explicit non-development value when telemetry is enabled.                                                              |
-| `SERVICE_VERSION`             | `development`     | Outside development, `git-` followed by exactly 12 nonzero lowercase hexadecimal source-revision characters.           |
+| `SERVICE_VERSION`             | `development`     | Outside development, `git-` followed by 12 lowercase hexadecimal source-revision characters with at least one nonzero character. |
 | `SERVICE_INSTANCE_ID`         | local process ID  | Explicit ordinary instance value when telemetry is enabled; Kubernetes supplies the Pod UID.                           |
 
 Enabled telemetry fixes `SERVICE_NAME=product-service` and `OTEL_EXPORTER_OTLP_TIMEOUT=2s`.
-Product owns the deployment identity policy used during configuration loading and telemetry
-construction. Name, environment, version and instance contain 1–128 ASCII letters, digits, dots,
+Product applies the ServiceKit deployment identity policy with its fixed service name during
+configuration loading and telemetry construction. Name, environment, version and instance contain 1–128 ASCII letters, digits, dots,
 underscores or hyphens. Enabled telemetry rejects development defaults and local instances. Every
 non-development environment requires the same canonical `git-<12 lowercase hexadecimal>` source
 version even when export is disabled; the all-zero revision is invalid. Tests supply an ordinary
@@ -321,8 +321,8 @@ after partial startup or process shutdown.
 
 Product and the [Go scaffold](../../templates/go-service/README.md) consume the public
 [ServiceKit module](../../libs/servicekit/README.md) for shared configuration, identity, logging,
-health and telemetry mechanics. Product pins
-`github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.1.0` in [go.mod](go.mod), with
+health, lifecycle and telemetry mechanics. Product pins
+`github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.2.0` in [go.mod](go.mod), with
 checksums in [go.sum](go.sum) and the matching `SERVICEKIT_VERSION` in [Makefile](Makefile).
 Normal builds resolve that published version with `GOWORK=off`, without a local replacement or
 a sibling checkout. Library versions are independent of Product image versions.
@@ -334,13 +334,13 @@ installation requires explicit `make bootstrap-tools`.
 
 | Boundary | Aligned behavior | Intentional Product adaptation |
 | --- | --- | --- |
-| [Config](internal/config/config.go) and [startup](cmd/server/main.go) | ServiceKit value groups, parsing/host predicates and safe diagnostics. | Ordered loading, three listeners, database URL/pool validation, linked timeout budgets and Product-owned fixed-name/canonical-source identity policy; enabled exporter timeout stays 2s. |
-| [Logger](internal/logger/logger.go) | UTC JSON, six-field identity, trace correlation, recursive redaction and completion records independent of diagnostic threshold. | Product completion message and service identity. |
-| [Health](internal/health/health.go) | Bounded dependency probes recheck cancellation and lifecycle readiness after success; withdrawal during a probe returns 503; liveness stays independent. | PostgreSQL read-access probe supplied by composition. |
+| [Config](internal/config/config.go) and [startup](cmd/server/main.go) | ServiceKit value groups, parsing/host predicates and safe diagnostics. | Ordered loading, three listeners, database URL/pool validation, database timeout budgets and the ServiceKit identity policy with the fixed Product name; enabled exporter timeout stays 2s. |
+| [ServiceKit logger](../../libs/servicekit/logger/logger.go) | UTC JSON, six-field identity, trace correlation, recursive redaction and completion records independent of diagnostic threshold. | Product completion message and service identity. |
+| [ServiceKit health](../../libs/servicekit/health/health.go) | Bounded dependency probes recheck cancellation and lifecycle readiness after success; withdrawal during a probe returns 503; liveness stays independent. | PostgreSQL read-access probe supplied by composition. |
 | [gRPC](internal/grpc/server.go) | Known methods begin observation before decoding and finish once at the final stats event. All 17 canonical status names remain distinct; invalid codes normalize to UNKNOWN. Pre-handler rejection and send-size failure appear in completion logs and metrics. Unknown methods do not create Product observations or arbitrary method labels. | ListProducts/GetProduct contracts, Product validation/mapping and bounded list/get operation labels. |
 | [Request telemetry](internal/telemetry/request.go) | Final status, bounded outcome labels, request counter/duration and safe completion logging. | Product metric names, application child spans, HTTP status handling, and domain outcomes including `not_found`, `storage_unavailable` and `invalid_data`. |
 | [Provider adapter](internal/telemetry/telemetry.go), shared [runtime metrics](../../libs/servicekit/telemetry/runtime.go) and [diagnostics](../../libs/servicekit/telemetry/diagnostics.go) | ServiceKit owns cumulative OTLP providers, runtime instruments, safe SDK diagnostics and bounded provider cleanup including partial startup. | Runtime scope `insurance-hub/product/runtime`, HTTP W3C/B3 compatibility, gRPC W3C-only propagation, request/database histogram views and fixed 2s export/retry budgets. |
-| [Lifecycle](internal/service/service.go) | Composition owns resource acquisition, readiness withdrawal, drain and cleanup. | Product startup/read-access verification, singleton pool, three listeners, parallel drains and two-second forced-cleanup reserve. |
+| [Lifecycle](internal/service/service.go) | ServiceKit `lifecycle` owns the drain tracker, gateway connection wait, internal dial target, bounded HTTP shutdown, gRPC stop and listener close; composition owns resource acquisition, readiness withdrawal, ordering and cleanup. | Product startup/read-access verification, singleton pool, three listeners, parallel drains and two-second forced-cleanup reserve. |
 | [Make](Makefile) | Help is the non-mutating default; shared pins and explicit setup/check commands retain their owners. | SQL generation, migration/seed executables, PostgreSQL integration and Product deployment targets. |
 
 The config/startup, health and gRPC regression tests exercise these shared invariants. Real gRPC
@@ -371,7 +371,7 @@ telemetry or change deployed traffic.
 
 For a later upgrade rollback, restore the previously validated Product pin, matching checksums,
 Make pin and any affected adapter/configuration changes together, then rerun those checks.
-`v1.1.0` is the current Product pin; `v1.0.2` remains the previously validated consumer pin.
+`v1.2.0` is the current Product pin; `v1.1.0` remains the previously validated consumer pin.
 `v0.2.0` lacks the final runtime-metric export fix and is not a pin-only rollback target for the
 adopted Product code. Reversing the first adoption instead requires restoring Product's
 pre-extraction implementations and removing its active-consumer registration together. Do not move
@@ -502,9 +502,8 @@ The concrete package and file responsibilities are:
 | [`internal/gateway`](internal/gateway) | Registers the generated Product client and owns accepted URI behavior, legacy-compatible DTO/presence/decimal mapping, metadata filtering, JSON responses, and HTTP error mapping. |
 | [`internal/grpc`](internal/grpc) | Owns generated-service registration, validation, domain-to-protobuf mapping, limits, tracing hooks, and status mapping. |
 | [`internal/config`](internal/config) | Parses and validates the bounded runtime settings and holds the database URL in a redacting type. |
-| [`internal/health`](internal/health) | Exposes ServiceKit's liveness/readiness primitives; Product composition supplies its database probe, readiness transitions and management listener. |
-| [`internal/logger`](internal/logger) / [`internal/telemetry`](internal/telemetry) | Adapt ServiceKit logging/providers to Product identity, propagation, histogram views and runtime scope; retain Product request classification/accounting and completion behavior. |
-| [`libs/servicekit`](../../libs/servicekit/README.md) at `v1.1.0` | Owns reusable config/identity helpers, structured redaction and trace correlation, health primitives, OTLP provider lifecycle, runtime metrics and SDK diagnostics. Product composition owns installation and cleanup. |
+| [`internal/telemetry`](internal/telemetry) | Adapts ServiceKit providers to Product identity, propagation, histogram views and runtime scope; retain Product request classification/accounting and completion behavior. |
+| [`libs/servicekit`](../../libs/servicekit/README.md) at `v1.2.0` | Owns reusable config/identity helpers and identity policy, structured redaction and trace correlation, health primitives and the management server, drain and stop mechanics, OTLP provider lifecycle, runtime metrics and SDK diagnostics. Product composition owns installation and cleanup. |
 | [`api/product/v1`](api/product/v1) / [`gen/product/v1`](gen/product/v1) | Own the versioned protobuf source and generated Go boundary. |
 
 For a get-product request:

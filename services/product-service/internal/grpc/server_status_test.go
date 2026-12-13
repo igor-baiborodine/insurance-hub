@@ -12,7 +12,8 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/codes"
 
-	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/logger"
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/telemetry"
 )
 
