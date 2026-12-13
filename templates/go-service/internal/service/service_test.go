@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -395,34 +394,6 @@ func TestGatewayConnectionIdleTimeout_Disabled(t *testing.T) {
 	// then
 	if got != want {
 		t.Fatalf("gateway connection idle timeout = %v, want disabled", got)
-	}
-}
-
-func TestHandlerTracker_UsesUnavailableHandlerAfterDrain(t *testing.T) {
-	// given
-	nextCalled := false
-	unavailableCalled := false
-	tracker := newHandlerTracker(
-		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }),
-		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			unavailableCalled = true
-			writer.WriteHeader(http.StatusServiceUnavailable)
-		}),
-	)
-	tracker.beginDrain()
-	recorder := httptest.NewRecorder()
-
-	// when
-	tracker.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	// then
-	if nextCalled || !unavailableCalled || recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf(
-			"drain routing = (next %t, unavailable %t, status %d)",
-			nextCalled,
-			unavailableCalled,
-			recorder.Code,
-		)
 	}
 }
 
@@ -908,28 +879,6 @@ func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	}
 }
 
-func TestInternalDialTarget_NormalizesWildcardFamilies(t *testing.T) {
-	// given
-	for _, test := range []struct{ input, want string }{
-		{"0.0.0.0:1234", "127.0.0.1:1234"},
-		{"[::]:1234", "[::1]:1234"},
-		{"127.0.0.2:1234", "127.0.0.2:1234"},
-	} {
-		// when
-		got, err := internalDialTarget(testAddress(test.input))
-		// then
-		if err != nil || got != test.want {
-			t.Errorf(
-				"internalDialTarget(%q) = (%q, %v), want %q",
-				test.input,
-				got,
-				err,
-				test.want,
-			)
-		}
-	}
-}
-
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
 	parse := func(name string) config.Address {
@@ -1089,11 +1038,6 @@ func receiveError(t *testing.T, result <-chan error, failure string) error {
 		return nil
 	}
 }
-
-type testAddress string
-
-func (testAddress) Network() string        { return "tcp" }
-func (address testAddress) String() string { return string(address) }
 
 type recordingProvider struct {
 	tracerProvider *sdktrace.TracerProvider

@@ -12,6 +12,9 @@ import (
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
 )
 
+const canonicalVersionReason = "must use git- followed by 12 lowercase hexadecimal " +
+	"characters with at least one nonzero character outside development"
+
 func TestLoad_Defaults(t *testing.T) {
 	// given
 	lookup := mapLookup(nil)
