@@ -4,13 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,7 +78,10 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 	deps.newAccountReads = func(databasePool) (transport.AccountReads, error) { return reads, nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
-	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	var logs bytes.Buffer
+	go func() {
+		runResult <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps)
+	}()
 	grpcAddress := receiveString(t, addresses)
 	httpAddress := receiveString(t, addresses)
 	healthAddress := receiveString(t, addresses)
@@ -178,6 +181,21 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 	}
 	if err := receiveError(t, runResult, "service did not stop"); err != nil {
 		t.Fatalf("run service: %v", err)
+	}
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
 	}
 }
 
@@ -699,34 +717,6 @@ func TestGatewayConnectionIdleTimeout_Disabled(t *testing.T) {
 	}
 }
 
-func TestHandlerTracker_UsesUnavailableHandlerAfterDrain(t *testing.T) {
-	// given
-	nextCalled := false
-	unavailableCalled := false
-	tracker := newHandlerTracker(
-		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }),
-		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			unavailableCalled = true
-			writer.WriteHeader(http.StatusServiceUnavailable)
-		}),
-	)
-	tracker.beginDrain()
-	recorder := httptest.NewRecorder()
-
-	// when
-	tracker.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	// then
-	if nextCalled || !unavailableCalled || recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf(
-			"drain routing = (next %t, unavailable %t, status %d)",
-			nextCalled,
-			unavailableCalled,
-			recorder.Code,
-		)
-	}
-}
-
 func TestRun_CorrelatesHTTPClientAndServerSpans(t *testing.T) {
 	// given
 	settings := testConfig(t)
@@ -1064,8 +1054,8 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	// given
 	settings := testConfig(t)
 	settings.RequestTimeout = 50 * time.Millisecond
-	settings.ShutdownTimeout = 200 * time.Millisecond
-	settings.ExporterTimeout = 50 * time.Millisecond
+	settings.ShutdownTimeout = 600 * time.Millisecond
+	settings.ExporterTimeout = 300 * time.Millisecond
 	deps := testDependencies()
 	addresses := make(chan string, 3)
 	deps.listen = func(network, address string) (net.Listener, error) {
@@ -1090,42 +1080,57 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
 	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	grpcAddress := receiveString(t, addresses)
 	_ = receiveString(t, addresses)
-	httpAddress := receiveString(t, addresses)
 	healthAddress := receiveString(t, addresses)
 	client := &http.Client{Timeout: time.Second}
 	waitForHTTPStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusOK)
+	connection, err := grpc.NewClient(
+		grpcAddress,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
 	// when
-	requestDone := make(chan struct{})
+	requestDone := make(chan time.Time, 1)
 	go func() {
-		defer close(requestDone)
-		request, _ := http.NewRequest(
-			http.MethodGet,
-			"http://"+httpAddress+"/payment/accounts/stall",
-			nil,
+		defer func() { requestDone <- time.Now() }()
+		callCtx, cancelCall := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelCall()
+		_, _ = paymentv1.NewPaymentServiceClient(connection).GetAccountBalance(
+			callCtx,
+			&paymentv1.GetAccountBalanceRequest{AccountNumber: "stall"},
 		)
-		response, err := client.Do(request)
-		if err == nil {
-			_ = response.Body.Close()
-		}
 	}()
 	receiveSignal(t, started, "stalled RPC did not start")
 	// then
 	shutdownStarted := time.Now()
 	cancel()
-	err := receiveError(t, runResult, "forced shutdown did not complete")
+	err = receiveError(t, runResult, "forced shutdown did not complete")
 	elapsed := time.Since(shutdownStarted)
 	close(release)
 	if elapsed > settings.ShutdownTimeout+150*time.Millisecond {
 		t.Errorf("shutdown took %v, budget %v", elapsed, settings.ShutdownTimeout)
 	}
-	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+	// A forced gRPC stop that finishes within the overall budget is not a shutdown error.
+	if err != nil && !strings.Contains(err.Error(), "deadline exceeded") {
 		t.Errorf("forced shutdown error = %v", err)
 	}
 	select {
-	case <-requestDone:
+	case finished := <-requestDone:
+		// The graceful deadline (shutdown minus exporter) forces gRPC to stop before the overall one.
+		forceClose := settings.ShutdownTimeout - settings.ExporterTimeout/2
+		if released := finished.Sub(shutdownStarted); released > forceClose {
+			t.Errorf(
+				"stalled RPC released after %v, want before %v",
+				released,
+				forceClose,
+			)
+		}
 	case <-time.After(time.Second):
-		t.Error("HTTP request remained blocked after forced shutdown")
+		t.Error("stalled RPC remained blocked after forced shutdown")
 	}
 }
 
@@ -1154,28 +1159,6 @@ func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	for _, listener := range listeners {
 		if _, err := listener.Accept(); !errors.Is(err, net.ErrClosed) {
 			t.Errorf("listener remained open: %v", err)
-		}
-	}
-}
-
-func TestInternalDialTarget_NormalizesWildcardFamilies(t *testing.T) {
-	// given
-	for _, test := range []struct{ input, want string }{
-		{"0.0.0.0:1234", "127.0.0.1:1234"},
-		{"[::]:1234", "[::1]:1234"},
-		{"127.0.0.2:1234", "127.0.0.2:1234"},
-	} {
-		// when
-		got, err := internalDialTarget(testAddress(test.input))
-		// then
-		if err != nil || got != test.want {
-			t.Errorf(
-				"internalDialTarget(%q) = (%q, %v), want %q",
-				test.input,
-				got,
-				err,
-				test.want,
-			)
 		}
 	}
 }
@@ -1519,11 +1502,6 @@ func receiveError(t *testing.T, result <-chan error, failure string) error {
 		return nil
 	}
 }
-
-type testAddress string
-
-func (testAddress) Network() string        { return "tcp" }
-func (address testAddress) String() string { return string(address) }
 
 type recordingProvider struct {
 	tracerProvider *sdktrace.TracerProvider

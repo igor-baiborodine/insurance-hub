@@ -286,7 +286,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.1.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -301,12 +301,14 @@ to `insurance_hub.payment.operation`, `insurance_hub.payment.transport`,
 (`GET /payment/accounts`, `GET /payment/accounts/{accountNumber}` or `unmatched`) is recorded on the
 span only; gRPC records the fixed account operation and final status. Request paths, queries,
 payloads, raw errors, headers, account identifiers, amounts and instance IDs
-are not metric labels. The same provider connects the HTTP server, gRPC client and gRPC server
-trace. Service identity stays on the resource.
+are not metric labels. The request, event and statement-import duration histograms use explicit
+seconds-scale buckets from 5 ms through 10 s. The same provider connects the HTTP server, gRPC
+client and gRPC server trace. Service identity stays on the resource.
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
-type embeds `servicekit/identity.Identity` and adds service validation. Loading uses the shared
+type embeds `servicekit/identity.Identity` and applies the ServiceKit identity policy with the fixed
+service name. Loading uses the shared
 environment keys and `LoadGRPC` at its existing lookup position, then applies local
 identity, listener and shutdown-budget rules. The development identity uses the shared constructor.
 Embedding does not load environment variables or automatically validate settings. The telemetry
@@ -397,7 +399,7 @@ primitives.
 | Package | Responsibility |
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
-| `internal/service` | Construct the one provider, dependency clients, three listeners, owned gateway connection and servers; own dependency-aware readiness, partial-start rollback and ordered drain. |
+| `internal/service` | Construct the one provider, dependency clients, three listeners, owned gateway connection and servers; own dependency-aware readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `cmd/migrate`, `internal/administration` | Operator-run `migrate`/`status` against one protected target enrollment: target identity checks, an advisory lock, the versioned schema and its history in one transaction, and exact schema inspection. |
 | `internal/application` | Account-list, current-UTC-business-date balance, idempotent policy-registration and whole-file bank-statement validation, posting and archive-recovery use cases plus their storage ports and classified failures. |
 | `internal/postgres`, `internal/objectstore` | sqlc-backed account reads, atomic registration/debit and statement receipt/credit state transitions on the verified PostgreSQL writer pool, plus bounded `payments-import` snapshots and digest-guarded processed-copy/source reconciliation. |
@@ -407,7 +409,7 @@ primitives.
 | `internal/grpc` | Generated Payment registration, account projection, request validation, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply service identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Completion-log and bounded account/event/statement signal contracts; shared provider construction with local policy and metric views. Statement diagnostics expose only `idle`, `archived`, `review`, `posted_awaiting_archive` or `dependency_failure`, duration and worker state; they omit keys, rows, accounts and amounts. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/telemetry` | Published shared settings, identity fields, parsing, safe logs, probes and SDK resource ownership. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/payment/v1`, `gen/payment/v1`, `gen/openapiv2/payment/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
 This component diagram shows source dependencies; construction and runtime dispatch are described
@@ -424,6 +426,7 @@ flowchart TD
     composition --> grpc["internal/grpc"]
     composition --> gateway["internal/gateway"]
     composition --> health["servicekit/health"]
+    composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> config
     composition --> postgres["internal/postgres"]
