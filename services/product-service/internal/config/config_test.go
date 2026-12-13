@@ -10,6 +10,9 @@ import (
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
 )
 
+const canonicalVersionReason = "must use git- followed by 12 lowercase hexadecimal " +
+	"characters with at least one nonzero character outside development"
+
 const testDatabaseURL = "postgresql://product_reader:reader-password@127.0.0.1:5432/product"
 
 func TestLoad_Defaults(t *testing.T) {
@@ -393,14 +396,19 @@ func TestLoad_RejectsInvalidTimeoutRelationships(t *testing.T) {
 			values:  map[string]string{kitconfig.EnvHTTPReadHeaderTimeout: "11s"},
 		},
 		{
-			name:    "request exceeds write",
-			setting: kitconfig.EnvRequestTimeout,
-			values:  map[string]string{kitconfig.EnvRequestTimeout: "11s"},
+			name:    "read exceeds write",
+			setting: kitconfig.EnvHTTPReadTimeout,
+			values:  map[string]string{kitconfig.EnvHTTPReadTimeout: "11s"},
 		},
 		{
-			name:    "exporter exceeds shutdown",
-			setting: kitconfig.EnvOTELExporterOTLPTimeout,
-			values:  map[string]string{kitconfig.EnvOTELExporterOTLPTimeout: "11s"},
+			name:    "request reaches write",
+			setting: kitconfig.EnvRequestTimeout,
+			values:  map[string]string{kitconfig.EnvRequestTimeout: "10s"},
+		},
+		{
+			name:    "shutdown below request plus exporter",
+			setting: kitconfig.EnvShutdownTimeout,
+			values:  map[string]string{kitconfig.EnvShutdownTimeout: "9s"},
 		},
 	}
 
@@ -412,7 +420,66 @@ func TestLoad_RejectsInvalidTimeoutRelationships(t *testing.T) {
 			_, err := load(mapLookup(testCase.values))
 
 			// then
-			assertSettingError(t, err, testCase.setting)
+			if setting, _ := kitconfig.ErrorDetails(err); setting != testCase.setting {
+				t.Fatalf("error = %v, want setting %s", err, testCase.setting)
+			}
+		})
+	}
+}
+
+func TestLoad_SharedTimeoutBudgets(t *testing.T) {
+	deployed := map[string]string{
+		databaseURLSetting:                   testDatabaseURL,
+		kitconfig.EnvRequestTimeout:          "8s",
+		kitconfig.EnvOTELExporterOTLPTimeout: "2s",
+		kitconfig.EnvShutdownTimeout:         "10s",
+		kitconfig.EnvHTTPReadTimeout:         "10s",
+		kitconfig.EnvHTTPWriteTimeout:        "10s",
+	}
+
+	t.Run("deployed values load", func(t *testing.T) {
+		// when
+		got, err := load(mapLookup(deployed))
+		// then
+		if err != nil {
+			t.Fatalf("load deployed timeouts: %v", err)
+		}
+		if got.RequestTimeout != 8*time.Second || got.ExporterTimeout != 2*time.Second ||
+			got.ShutdownTimeout != 10*time.Second || got.ReadTimeout != 10*time.Second ||
+			got.WriteTimeout != 10*time.Second {
+			t.Errorf("unexpected timeouts: %+v", got)
+		}
+	})
+
+	for _, test := range []struct {
+		name, setting, value, wantSetting, wantReason string
+	}{
+		{
+			"shutdown does not cover request plus exporter",
+			kitconfig.EnvShutdownTimeout, "9s",
+			kitconfig.EnvShutdownTimeout,
+			"must cover REQUEST_TIMEOUT plus OTEL_EXPORTER_OTLP_TIMEOUT",
+		},
+		{
+			"request equals write",
+			kitconfig.EnvRequestTimeout, "10s",
+			kitconfig.EnvRequestTimeout,
+			"must be less than HTTP_WRITE_TIMEOUT",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			values := mapLookupValues(deployed)
+			values[test.setting] = test.value
+
+			// when
+			_, err := load(mapLookup(values))
+
+			// then
+			setting, reason := kitconfig.ErrorDetails(err)
+			if setting != test.wantSetting || reason != test.wantReason {
+				t.Errorf("safe details = (%q, %q)", setting, reason)
+			}
 		})
 	}
 }
@@ -549,16 +616,52 @@ func mapLookupValues(values map[string]string) map[string]string {
 }
 
 func TestLoad_RejectsNonCanonicalSourceVersionsWhenExportIsDisabled(t *testing.T) {
-	for _, version := range []string{"sha-6c4669c81d3a", "git-000000000000", "git-6C4669C81D3A"} {
-		t.Run(version, func(t *testing.T) {
+	for _, test := range []struct{ environment, version string }{
+		{"qa", "sha-6c4669c81d3a"},
+		{"qa", "git-000000000000"},
+		{"qa", "git-6C4669C81D3A"},
+		{"local-dev", "development"},
+	} {
+		t.Run(test.environment+"/"+test.version, func(t *testing.T) {
+			// when
 			_, err := load(mapLookup(map[string]string{
 				databaseURLSetting:                 testDatabaseURL,
-				kitconfig.EnvDeploymentEnvironment: "qa",
-				kitconfig.EnvServiceVersion:        version,
+				kitconfig.EnvDeploymentEnvironment: test.environment,
+				kitconfig.EnvServiceVersion:        test.version,
 				kitconfig.EnvServiceInstanceID:     "test-instance",
 			}))
-			assertSettingError(t, err, kitconfig.EnvServiceVersion)
+
+			// then
+			setting, reason := kitconfig.ErrorDetails(err)
+			if setting != kitconfig.EnvServiceVersion ||
+				reason != canonicalVersionReason {
+				t.Errorf("safe details = (%q, %q)", setting, reason)
+			}
+			if want := "invalid " + kitconfig.EnvServiceVersion + ": " + canonicalVersionReason; err.Error() != want {
+				t.Errorf("error = %q, want only the setting and fixed reason", err)
+			}
 		})
+	}
+}
+
+func TestLoad_RejectsForeignServiceNameSafely(t *testing.T) {
+	// given
+	const foreignName = "foreign-service"
+
+	// when
+	_, err := load(mapLookup(map[string]string{
+		databaseURLSetting:       testDatabaseURL,
+		kitconfig.EnvServiceName: foreignName,
+	}))
+
+	// then
+	setting, reason := kitconfig.ErrorDetails(err)
+	if setting != kitconfig.EnvServiceName ||
+		reason != "must match the service's fixed logical name" {
+		t.Errorf("safe details = (%q, %q)", setting, reason)
+	}
+	if strings.Contains(err.Error(), foreignName) {
+		t.Errorf("error exposes foreign service name: %q", err)
 	}
 }
 
@@ -747,7 +850,7 @@ func TestErrorDetails_UsesOnlyValidatorOwnedFields(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			// when
-			setting, reason := ErrorDetails(test.err)
+			setting, reason := kitconfig.ErrorDetails(test.err)
 			// then
 			if setting != test.setting || reason != test.reason {
 				t.Errorf(

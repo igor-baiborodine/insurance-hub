@@ -104,7 +104,7 @@ func TestProductRuntimeImage(t *testing.T) {
 			"PRODUCT_DATABASE_URL": databaseURL,
 			"DB_MAX_CONNS":         "4",
 			"STARTUP_TIMEOUT":      "10s",
-			"SHUTDOWN_TIMEOUT":     "5s",
+			"SHUTDOWN_TIMEOUT":     "10s",
 			"OTEL_ENABLED":         "false",
 		}),
 		testcontainers.WithExposedPorts(imageHTTPPort, imageGRPCPort, imageHealthPort),

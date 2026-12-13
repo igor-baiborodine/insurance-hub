@@ -1,12 +1,15 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,11 +56,13 @@ func TestRun_TraversesRealGatewayRPCAndReadiness(t *testing.T) {
 		return listener, err
 	}
 
+	var logs bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, settings, slog.New(slog.NewTextHandler(io.Discard, nil)), deps)
+		done <- run(ctx, settings, slog.New(slog.NewJSONHandler(&logs, nil)), deps)
 	}()
+	grpcAddress, httpAddress, healthAddress := "", "", ""
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -65,12 +70,19 @@ func TestRun_TraversesRealGatewayRPCAndReadiness(t *testing.T) {
 			if err != nil {
 				t.Errorf("run service: %v", err)
 			}
+			assertOneStartupRecord(
+				t,
+				logs.Bytes(),
+				grpcAddress,
+				httpAddress,
+				healthAddress,
+			)
 		case <-time.After(3 * time.Second):
 			t.Error("service did not stop")
 		}
 	})
 
-	grpcAddress, httpAddress, healthAddress := waitForAddresses(t, &listenerMu, &addresses)
+	grpcAddress, httpAddress, healthAddress = waitForAddresses(t, &listenerMu, &addresses)
 	waitForStatus(t, "http://"+healthAddress+"/readyz", http.StatusOK)
 	response, err := http.Get("http://" + httpAddress + "/products/ONLY")
 	if err != nil {
@@ -108,46 +120,143 @@ func TestRun_RejectsInvalidProcessDependencies(t *testing.T) {
 	}
 }
 
-func TestInternalDialTarget_UsesLoopbackForWildcardListeners(t *testing.T) {
-	target, err := internalDialTarget(fakeAddress("0.0.0.0:9090"))
-	if err != nil || target != "127.0.0.1:9090" {
-		t.Fatalf("target = %q, error = %v", target, err)
+func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
+	// given
+	settings := loadTestSettings(t)
+	settings.RequestTimeout = 50 * time.Millisecond
+	settings.ShutdownTimeout = 600 * time.Millisecond
+	settings.ExporterTimeout = 300 * time.Millisecond
+	deps := productionDependencies()
+	provider := &recordingTelemetry{}
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return provider, nil
+	}
+	deps.openPool = func(context.Context, config.Database) (*pgxpool.Pool, error) { return nil, nil }
+	deps.checkDatabase = func(context.Context, *pgxpool.Pool) error { return nil }
+	deps.newDatabaseObserver = func(*pgxpool.Pool, trace.TracerProvider, metric.MeterProvider) (*postgres.Observer, error) {
+		return nil, nil
+	}
+	reader := &stallingProductReader{started: make(chan struct{}), release: make(chan struct{})}
+	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, *postgres.Observer) (application.ProductReader, error) {
+		return reader, nil
+	}
+	var listenerMu sync.Mutex
+	addresses := make([]string, 0, 3)
+	deps.listen = func(network, _ string) (net.Listener, error) {
+		listener, err := net.Listen(network, "127.0.0.1:0")
+		if err == nil {
+			listenerMu.Lock()
+			addresses = append(addresses, listener.Addr().String())
+			listenerMu.Unlock()
+		}
+		return listener, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runResult := make(chan error, 1)
+	go func() {
+		runResult <- run(ctx, settings, slog.New(slog.NewTextHandler(io.Discard, nil)), deps)
+	}()
+	grpcAddress, _, healthAddress := waitForAddresses(t, &listenerMu, &addresses)
+	waitForStatus(t, "http://"+healthAddress+"/readyz", http.StatusOK)
+
+	connection, err := grpc.NewClient(
+		grpcAddress,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
+
+	// when
+	requestDone := make(chan time.Time, 1)
+	go func() {
+		defer func() { requestDone <- time.Now() }()
+		callCtx, cancelCall := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelCall()
+		_, _ = productv1.NewProductServiceClient(connection).ListProducts(
+			callCtx, &productv1.ListProductsRequest{},
+		)
+	}()
+	select {
+	case <-reader.started:
+	case <-time.After(time.Second):
+		t.Fatal("stalled read did not start")
+	}
+	shutdownStarted := time.Now()
+	cancel()
+	select {
+	case err = <-runResult:
+	case <-time.After(2 * time.Second):
+		t.Fatal("forced shutdown did not complete")
+	}
+	elapsed := time.Since(shutdownStarted)
+	close(reader.release)
+
+	// then
+	if elapsed > settings.ShutdownTimeout+150*time.Millisecond {
+		t.Errorf("shutdown took %v, budget %v", elapsed, settings.ShutdownTimeout)
+	}
+	// A forced gRPC stop that finishes within the overall budget is not a shutdown error.
+	if err != nil && !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("forced shutdown error = %v", err)
+	}
+	if provider.shutdowns != 1 {
+		t.Errorf("telemetry shutdowns = %d, want 1", provider.shutdowns)
+	}
+	select {
+	case finished := <-requestDone:
+		// The graceful deadline (shutdown minus exporter) forces gRPC to stop before the overall one.
+		forceClose := settings.ShutdownTimeout - settings.ExporterTimeout/2
+		if released := finished.Sub(shutdownStarted); released > forceClose {
+			t.Errorf(
+				"stalled RPC released after %v, want before %v",
+				released,
+				forceClose,
+			)
+		}
+	case <-time.After(time.Second):
+		t.Error("stalled RPC remained blocked after forced shutdown")
 	}
 }
 
-func TestHandlerTracker_WithdrawsAdmissionAndDrainsAcceptedRequests(t *testing.T) {
-	release := make(chan struct{})
-	started := make(chan struct{})
-	tracker := newHandlerTracker(
-		http.HandlerFunc(
-			func(http.ResponseWriter, *http.Request) { close(started); <-release },
-		),
-		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			writer.WriteHeader(http.StatusServiceUnavailable)
-		}),
+func TestRun_DatabaseOpenFailureShutsTelemetryDown(t *testing.T) {
+	// given
+	settings := loadTestSettings(t)
+	deps := productionDependencies()
+	provider := &recordingTelemetry{}
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return provider, nil
+	}
+	cause := errors.New("database unavailable")
+	deps.openPool = func(context.Context, config.Database) (*pgxpool.Pool, error) {
+		return nil, cause
+	}
+	listened := false
+	deps.listen = func(string, string) (net.Listener, error) {
+		listened = true
+		return nil, errors.New("unexpected listener")
+	}
+
+	// when
+	err := run(
+		context.Background(),
+		settings,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		deps,
 	)
-	done := make(chan struct{})
-	go func() {
-		tracker.ServeHTTP(
-			httptest.NewRecorder(),
-			httptest.NewRequest(http.MethodGet, "/products", nil),
-		)
-		close(done)
-	}()
-	<-started
-	tracker.beginDrain()
-	unavailable := httptest.NewRecorder()
-	tracker.ServeHTTP(unavailable, httptest.NewRequest(http.MethodGet, "/products", nil))
-	if unavailable.Code != http.StatusServiceUnavailable {
-		t.Fatalf("draining status = %d", unavailable.Code)
+
+	// then
+	if !errors.Is(err, cause) {
+		t.Fatalf("run error = %v, want database open failure", err)
 	}
-	close(release)
-	waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if !tracker.wait(waitCtx) {
-		t.Fatal("accepted request did not drain")
+	if provider.shutdowns != 1 {
+		t.Errorf("telemetry shutdowns = %d, want 1", provider.shutdowns)
 	}
-	<-done
+	if listened {
+		t.Error("listeners were acquired after the database open failure")
+	}
 }
 
 type fakeTelemetry struct{}
@@ -176,10 +285,37 @@ func (fakeProductReader) GetProduct(_ context.Context, code string) (domain.Prod
 	return domain.Product{Code: "ONLY", Name: "Only product"}, true, nil
 }
 
-type fakeAddress string
+// stallingProductReader ignores cancellation so shutdown must force the transports closed.
+type stallingProductReader struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
 
-func (address fakeAddress) Network() string { return "tcp" }
-func (address fakeAddress) String() string  { return string(address) }
+func (reader *stallingProductReader) ListProducts(context.Context) ([]domain.Product, error) {
+	reader.once.Do(func() { close(reader.started) })
+	<-reader.release
+	return nil, nil
+}
+
+func (reader *stallingProductReader) GetProduct(
+	context.Context,
+	string,
+) (domain.Product, bool, error) {
+	reader.once.Do(func() { close(reader.started) })
+	<-reader.release
+	return domain.Product{}, false, nil
+}
+
+type recordingTelemetry struct {
+	fakeTelemetry
+	shutdowns int
+}
+
+func (provider *recordingTelemetry) Shutdown(context.Context) error {
+	provider.shutdowns++
+	return nil
+}
 
 func waitForAddresses(t *testing.T, mu *sync.Mutex, addresses *[]string) (string, string, string) {
 	t.Helper()
@@ -230,6 +366,7 @@ func loadTestSettings(t *testing.T) config.Config {
 	t.Setenv("HEALTH_ADDR", "127.0.0.1:18080")
 	t.Setenv("STARTUP_TIMEOUT", "2s")
 	t.Setenv("PROBE_TIMEOUT", "500ms")
+	t.Setenv("REQUEST_TIMEOUT", "1s")
 	t.Setenv("SHUTDOWN_TIMEOUT", "2s")
 	t.Setenv("OTEL_ENABLED", "false")
 	t.Setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "500ms")
@@ -238,4 +375,27 @@ func loadTestSettings(t *testing.T) config.Config {
 		t.Fatal(err)
 	}
 	return settings
+}
+
+func assertOneStartupRecord(
+	t *testing.T,
+	logs []byte,
+	grpcAddress, httpAddress, healthAddress string,
+) {
+	t.Helper()
+	var startups []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("decode log %q: %v", line, err)
+		}
+		if entry["msg"] == "service started" {
+			startups = append(startups, entry)
+		}
+	}
+	if len(startups) != 1 || startups[0]["grpc_address"] != grpcAddress ||
+		startups[0]["http_address"] != httpAddress ||
+		startups[0]["health_address"] != healthAddress {
+		t.Errorf("startup records = %v", startups)
+	}
 }

@@ -1,14 +1,11 @@
-// Package telemetry retains Product's signal and propagation policy over shared provider mechanics.
+// Package telemetry owns Product request signals and composes shared provider mechanics.
 package telemetry
 
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 
-	"go.opentelemetry.io/contrib/propagators/b3"
-	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
@@ -58,12 +55,7 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		}
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
-		RuntimeScope: "insurance-hub/product/runtime",
-		HTTPPropagator: propagation.NewCompositeTextMapPropagator(
-			propagation.TraceContext{},
-			b3.New(b3.WithInjectEncoding(b3.B3MultipleHeader)),
-		),
-		GRPCPropagator: propagation.TraceContext{},
+		RuntimeScope: "insurance-hub/service/runtime",
 		MetricViews: []sdkmetric.View{
 			kittelemetry.HistogramView(
 				"insurance_hub.product.request.duration",
@@ -80,9 +72,4 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		return nil, err
 	}
 	return &Provider{Provider: provider}, nil
-}
-
-// InstallDiagnostics owns the process-wide SDK error handler until its cleanup is called.
-func InstallDiagnostics(logger *slog.Logger) func() {
-	return kittelemetry.InstallDiagnostics(logger)
 }

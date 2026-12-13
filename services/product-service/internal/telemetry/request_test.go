@@ -29,12 +29,13 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+
 	productv1 "github.com/igor-baiborodine/insurance-hub/services/product-service/gen/product/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/domain"
 	gateway "github.com/igor-baiborodine/insurance-hub/services/product-service/internal/gateway"
 	productgrpc "github.com/igor-baiborodine/insurance-hub/services/product-service/internal/grpc"
-	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/logger"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/telemetry"
 )
 

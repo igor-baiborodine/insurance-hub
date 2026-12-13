@@ -1,10 +1,6 @@
 package config
 
 import (
-	"errors"
-	"fmt"
-	"log/slog"
-	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -43,7 +39,7 @@ type Config struct {
 	kitconfig.Telemetry
 }
 
-// Identity adds Product validation policy to the shared resource and log fields.
+// Identity adds Product's fixed service name to the shared resource and log fields.
 type Identity struct{ kitidentity.Identity }
 
 // DevelopmentIdentity labels startup diagnostics before configuration is validated.
@@ -51,15 +47,8 @@ func DevelopmentIdentity(serviceName string) Identity {
 	return Identity{Identity: kitidentity.DevelopmentIdentity(serviceName, os.Getpid())}
 }
 
-// Address is a validated TCP listen address with a host and numeric port.
-type Address struct {
-	host string
-	port uint16
-}
-
-func (address Address) String() string {
-	return net.JoinHostPort(address.host, strconv.FormatUint(uint64(address.port), 10))
-}
+// Address uses the shared TCP address parser and preserves ephemeral ports.
+type Address = kitconfig.Address
 
 // Database contains the restricted Product reader connection and pool limits.
 type Database struct {
@@ -105,15 +94,24 @@ func Load() (Config, error) {
 type lookupEnv = kitconfig.Lookup
 
 func load(lookup lookupEnv) (Config, error) {
-	serviceName, err := valueOrDefault(lookup, kitconfig.EnvServiceName, DefaultServiceName)
+	runtimeDefaults := kitconfig.DefaultRuntime()
+
+	serviceName, err := kitconfig.ValueOrDefault(
+		lookup,
+		kitconfig.EnvServiceName,
+		DefaultServiceName,
+	)
 	if err != nil {
 		return Config{}, err
 	}
-	if strings.TrimSpace(serviceName) == "" {
-		return Config{}, invalid(kitconfig.EnvServiceName, "must not be blank")
+	if serviceName != DefaultServiceName {
+		return Config{}, kitconfig.Invalid(
+			kitconfig.EnvServiceName,
+			"must match the service's fixed logical name",
+		)
 	}
 
-	httpAddress, err := loadAddress(
+	httpAddress, err := kitconfig.LoadAddress(
 		lookup,
 		kitconfig.EnvHTTPAddress,
 		kitconfig.DefaultHTTPAddress,
@@ -121,7 +119,7 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	grpcAddress, err := loadAddress(
+	grpcAddress, err := kitconfig.LoadAddress(
 		lookup,
 		kitconfig.EnvGRPCAddress,
 		kitconfig.DefaultGRPCAddress,
@@ -129,7 +127,7 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	healthAddress, err := loadAddress(
+	healthAddress, err := kitconfig.LoadAddress(
 		lookup,
 		kitconfig.EnvHealthAddress,
 		kitconfig.DefaultHealthAddress,
@@ -145,7 +143,7 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	databaseMaxConnections, err := loadBoundedInt(
+	databaseMaxConnections, err := kitconfig.LoadBoundedInt(
 		lookup,
 		databaseMaxConnsSetting,
 		"8",
@@ -155,7 +153,7 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	databaseConnectTimeout, err := loadPositiveDuration(
+	databaseConnectTimeout, err := kitconfig.LoadPositiveDuration(
 		lookup,
 		databaseConnectSetting,
 		"3s",
@@ -163,7 +161,7 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	databaseAcquireTimeout, err := loadPositiveDuration(
+	databaseAcquireTimeout, err := kitconfig.LoadPositiveDuration(
 		lookup,
 		databaseAcquireSetting,
 		"2s",
@@ -171,7 +169,7 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	databaseQueryTimeout, err := loadPositiveDuration(
+	databaseQueryTimeout, err := kitconfig.LoadPositiveDuration(
 		lookup,
 		databaseQuerySetting,
 		"5s",
@@ -179,15 +177,19 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	startupTimeout, err := loadPositiveDuration(lookup, startupTimeoutSetting, "10s")
+	startupTimeout, err := kitconfig.LoadPositiveDuration(lookup, startupTimeoutSetting, "10s")
 	if err != nil {
 		return Config{}, err
 	}
-	requestTimeout, err := loadPositiveDuration(lookup, kitconfig.EnvRequestTimeout, "8s")
+	requestTimeout, err := kitconfig.LoadPositiveDuration(
+		lookup, kitconfig.EnvRequestTimeout, runtimeDefaults.RequestTimeout.String(),
+	)
 	if err != nil {
 		return Config{}, err
 	}
-	probeTimeout, err := loadPositiveDuration(lookup, kitconfig.EnvProbeTimeout, "2s")
+	probeTimeout, err := kitconfig.LoadPositiveDuration(
+		lookup, kitconfig.EnvProbeTimeout, runtimeDefaults.ProbeTimeout.String(),
+	)
 	if err != nil {
 		return Config{}, err
 	}
@@ -222,11 +224,21 @@ func load(lookup lookupEnv) (Config, error) {
 		return Config{}, err
 	}
 
-	shutdownTimeout, err := loadPositiveDuration(lookup, kitconfig.EnvShutdownTimeout, "10s")
+	shutdownTimeout, err := kitconfig.LoadPositiveDuration(
+		lookup, kitconfig.EnvShutdownTimeout, runtimeDefaults.ShutdownTimeout.String(),
+	)
 	if err != nil {
 		return Config{}, err
 	}
-	logLevel, err := loadLogLevel(lookup)
+	logLevelValue, err := kitconfig.ValueOrDefault(
+		lookup,
+		kitconfig.EnvLogLevel,
+		runtimeDefaults.LogLevel.String(),
+	)
+	if err != nil {
+		return Config{}, err
+	}
+	logLevel, err := kitconfig.ParseLogLevel(kitconfig.EnvLogLevel, logLevelValue)
 	if err != nil {
 		return Config{}, err
 	}
@@ -284,52 +296,25 @@ func load(lookup lookupEnv) (Config, error) {
 	}, nil
 }
 
-func valueOrDefault(lookup lookupEnv, name, fallback string) (string, error) {
-	value, exists := lookup(name)
-	if !exists {
-		return fallback, nil
-	}
-	if value == "" {
-		return "", invalid(name, "must not be empty")
-	}
-	return value, nil
-}
-
-func loadAddress(lookup lookupEnv, name, fallback string) (Address, error) {
-	value, err := valueOrDefault(lookup, name, fallback)
-	if err != nil {
-		return Address{}, err
-	}
-	return parseAddress(name, value)
-}
-
-func parseAddress(name, value string) (Address, error) {
-	host, port, err := net.SplitHostPort(value)
-	if err != nil || !kitconfig.ValidHost(host) || port == "" {
-		return Address{}, invalid(name, "must include a valid host and numeric port")
-	}
-	portNumber, err := strconv.ParseUint(port, 10, 16)
-	if err != nil {
-		return Address{}, invalid(name, "must include a valid host and numeric port")
-	}
-	return Address{host: host, port: uint16(portNumber)}, nil
-}
-
 func validateDistinctAddresses(httpAddress, grpcAddress, healthAddress Address) error {
-	addresses := map[string]string{}
-	for _, candidate := range []struct {
+	listeners := []struct {
 		name    string
 		address Address
 	}{
-		{name: kitconfig.EnvHTTPAddress, address: httpAddress},
-		{name: kitconfig.EnvGRPCAddress, address: grpcAddress},
-		{name: kitconfig.EnvHealthAddress, address: healthAddress},
-	} {
-		address := candidate.address.String()
-		if other, exists := addresses[address]; exists {
-			return invalid(candidate.name, "must be distinct from "+other)
+		{kitconfig.EnvHTTPAddress, httpAddress},
+		{kitconfig.EnvGRPCAddress, grpcAddress},
+		{kitconfig.EnvHealthAddress, healthAddress},
+	}
+	for left := range listeners {
+		for right := left + 1; right < len(listeners); right++ {
+			if listeners[left].address.Port() != 0 &&
+				listeners[left].address.String() == listeners[right].address.String() {
+				return kitconfig.Invalid(
+					listeners[right].name,
+					"must be distinct from "+listeners[left].name,
+				)
+			}
 		}
-		addresses[address] = candidate.name
 	}
 	return nil
 }
@@ -337,22 +322,28 @@ func validateDistinctAddresses(httpAddress, grpcAddress, healthAddress Address) 
 func loadDatabaseURL(lookup lookupEnv) (DatabaseURL, error) {
 	value, exists := lookup(databaseURLSetting)
 	if !exists || strings.TrimSpace(value) == "" {
-		return DatabaseURL{}, invalid(databaseURLSetting, "is required")
+		return DatabaseURL{}, kitconfig.Invalid(databaseURLSetting, "is required")
 	}
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") ||
 		!kitconfig.ValidHost(parsed.Hostname()) || parsed.User == nil ||
 		strings.TrimSpace(parsed.User.Username()) == "" || parsed.Fragment != "" ||
 		parsed.Path == "" || parsed.Path == "/" {
-		return DatabaseURL{}, invalid(databaseURLSetting, "must be a PostgreSQL URL")
+		return DatabaseURL{}, kitconfig.Invalid(
+			databaseURLSetting,
+			"must be a PostgreSQL URL",
+		)
 	}
 	if _, overridesUser := parsed.Query()["user"]; overridesUser {
-		return DatabaseURL{}, invalid(databaseURLSetting, "must be a PostgreSQL URL")
+		return DatabaseURL{}, kitconfig.Invalid(
+			databaseURLSetting,
+			"must be a PostgreSQL URL",
+		)
 	}
 	if port := parsed.Port(); port != "" {
 		portNumber, portErr := strconv.ParseUint(port, 10, 16)
 		if portErr != nil || portNumber == 0 {
-			return DatabaseURL{}, invalid(
+			return DatabaseURL{}, kitconfig.Invalid(
 				databaseURLSetting,
 				"must be a PostgreSQL URL",
 			)
@@ -361,75 +352,37 @@ func loadDatabaseURL(lookup lookupEnv) (DatabaseURL, error) {
 	return DatabaseURL{value: value}, nil
 }
 
-func loadBoundedInt(
-	lookup lookupEnv,
-	name string,
-	fallback string,
-	minimum int,
-	maximum int,
-) (int, error) {
-	value, err := valueOrDefault(lookup, name, fallback)
-	if err != nil {
-		return 0, err
-	}
-	parsed, err := strconv.Atoi(value)
-	if err != nil || parsed < minimum || parsed > maximum {
-		return 0, invalid(
-			name,
-			fmt.Sprintf("must be an integer from %d through %d", minimum, maximum),
-		)
-	}
-	return parsed, nil
-}
-
-func loadPositiveDuration(lookup lookupEnv, name, fallback string) (time.Duration, error) {
-	value, err := valueOrDefault(lookup, name, fallback)
-	if err != nil {
-		return 0, err
-	}
-	return parsePositiveDuration(name, value)
-}
-
-func parsePositiveDuration(name, value string) (time.Duration, error) {
-	duration, err := time.ParseDuration(value)
-	if err != nil || duration <= 0 {
-		return 0, invalid(name, "must be a positive duration")
-	}
-	return duration, nil
-}
-
-func loadLogLevel(lookup lookupEnv) (slog.Level, error) {
-	value, err := valueOrDefault(lookup, kitconfig.EnvLogLevel, "info")
-	if err != nil {
-		return 0, err
-	}
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(value)); err != nil {
-		return 0, invalid(kitconfig.EnvLogLevel, "must be a supported slog level")
-	}
-	return level, nil
-}
-
 func loadTelemetry(lookup lookupEnv, serviceName string) (Telemetry, error) {
-	enabledValue, err := valueOrDefault(lookup, kitconfig.EnvOTELEnabled, "false")
+	telemetryDefaults := kitconfig.DefaultTelemetry()
+	enabledValue, err := kitconfig.ValueOrDefault(
+		lookup, kitconfig.EnvOTELEnabled, strconv.FormatBool(telemetryDefaults.Enabled),
+	)
 	if err != nil {
 		return Telemetry{}, err
 	}
-	enabled, err := strconv.ParseBool(enabledValue)
+	enabled, err := kitconfig.ParseBool(kitconfig.EnvOTELEnabled, enabledValue)
 	if err != nil {
-		return Telemetry{}, invalid(kitconfig.EnvOTELEnabled, "must be a boolean")
+		return Telemetry{}, err
 	}
-	timeout, err := loadPositiveDuration(lookup, kitconfig.EnvOTELExporterOTLPTimeout, "2s")
+	timeout, err := kitconfig.LoadPositiveDuration(
+		lookup,
+		kitconfig.EnvOTELExporterOTLPTimeout,
+		telemetryDefaults.ExporterTimeout.String(),
+	)
 	if err != nil {
 		return Telemetry{}, err
 	}
 	if enabled && timeout != 2*time.Second {
-		return Telemetry{}, invalid(
+		return Telemetry{}, kitconfig.Invalid(
 			kitconfig.EnvOTELExporterOTLPTimeout,
 			"must be 2s when telemetry is enabled",
 		)
 	}
-	endpoint, err := parseOptionalEndpoint(lookup, enabled)
+	endpoint, err := kitconfig.OptionalEndpoint(
+		lookup,
+		kitconfig.EnvOTELExporterOTLPEndpoint,
+		enabled,
+	)
 	if err != nil {
 		return Telemetry{}, err
 	}
@@ -464,7 +417,7 @@ func loadIdentity(lookup lookupEnv, serviceName string, enabled bool) (Identity,
 		if enabled {
 			fallback = ""
 		}
-		value, err := valueOrDefault(lookup, field.name, fallback)
+		value, err := kitconfig.ValueOrDefault(lookup, field.name, fallback)
 		if err != nil {
 			return Identity{}, err
 		}
@@ -476,130 +429,9 @@ func loadIdentity(lookup lookupEnv, serviceName string, enabled bool) (Identity,
 	return identity, nil
 }
 
-// Validate enforces Product's logical and deployed identity contract.
+// Validate applies the shared deployment identity policy with the fixed service name.
 func (identity Identity) Validate(enabled bool) error {
-	if identity.ServiceNamespace != "insurance-hub" || identity.Implementation != "go" {
-		return kitconfig.Invalid(
-			"telemetry identity",
-			"must use the insurance-hub namespace and Go implementation",
-		)
-	}
-	if identity.ServiceName != DefaultServiceName {
-		return kitconfig.Invalid(
-			kitconfig.EnvServiceName,
-			"must identify the Product service",
-		)
-	}
-	for _, field := range []struct{ name, value string }{
-		{kitconfig.EnvServiceName, identity.ServiceName},
-		{kitconfig.EnvDeploymentEnvironment, identity.Environment},
-		{kitconfig.EnvServiceVersion, identity.ServiceVersion},
-		{kitconfig.EnvServiceInstanceID, identity.ServiceInstance},
-	} {
-		if !validIdentityValue(field.value) {
-			return kitconfig.Invalid(
-				field.name,
-				"must contain 1 through 128 ASCII letters, digits, dots, underscores or hyphens",
-			)
-		}
-	}
-	if enabled &&
-		(identity.Environment == "development" || identity.ServiceVersion == "development" || strings.HasPrefix(identity.ServiceInstance, "local-")) {
-		return kitconfig.Invalid(
-			"telemetry identity",
-			"must use explicit non-development environment, version and instance when enabled",
-		)
-	}
-	if identity.Environment != "development" && !validSourceVersion(identity.ServiceVersion) {
-		return kitconfig.Invalid(
-			kitconfig.EnvServiceVersion,
-			"must be git- followed by 12 nonzero lowercase source revision characters",
-		)
-	}
-	return nil
-}
-
-func validSourceVersion(value string) bool {
-	if len(value) != len("git-")+12 || !strings.HasPrefix(value, "git-") {
-		return false
-	}
-	suffix := strings.TrimPrefix(value, "git-")
-	allZero := true
-	for _, ch := range suffix {
-		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
-			return false
-		}
-		if ch != '0' {
-			allZero = false
-		}
-	}
-	return !allZero
-}
-
-func validIdentityValue(value string) bool {
-	if len(value) == 0 || len(value) > 128 {
-		return false
-	}
-	for _, ch := range value {
-		if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') &&
-			ch != '.' && ch != '_' && ch != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-func parseOptionalEndpoint(lookup lookupEnv, enabled bool) (*url.URL, error) {
-	value, exists := lookup(kitconfig.EnvOTELExporterOTLPEndpoint)
-	if !exists || value == "" {
-		if enabled {
-			return nil, invalid(
-				kitconfig.EnvOTELExporterOTLPEndpoint,
-				"is required when telemetry is enabled",
-			)
-		}
-		return nil, nil
-	}
-
-	endpoint, err := url.Parse(value)
-	if err != nil || endpoint.Opaque != "" || endpoint.User != nil || endpoint.RawQuery != "" ||
-		endpoint.Fragment != "" {
-		return nil, invalid(
-			kitconfig.EnvOTELExporterOTLPEndpoint,
-			"must be an HTTP or HTTPS OTLP/gRPC URL",
-		)
-	}
-	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
-		return nil, invalid(
-			kitconfig.EnvOTELExporterOTLPEndpoint,
-			"must use the http or https scheme",
-		)
-	}
-	if endpoint.Path != "" && endpoint.Path != "/" {
-		return nil, invalid(
-			kitconfig.EnvOTELExporterOTLPEndpoint,
-			"must not include an OTLP/HTTP path",
-		)
-	}
-
-	host := endpoint.Hostname()
-	port := endpoint.Port()
-	if !kitconfig.ValidHost(host) || port == "" {
-		return nil, invalid(
-			kitconfig.EnvOTELExporterOTLPEndpoint,
-			"must include a valid host and numeric port",
-		)
-	}
-	portNumber, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || portNumber == 0 {
-		return nil, invalid(
-			kitconfig.EnvOTELExporterOTLPEndpoint,
-			"must include a valid host and numeric port",
-		)
-	}
-
-	endpoint.Path = ""
-	return endpoint, nil
+	return kitidentity.Validate(identity.Identity, DefaultServiceName, enabled)
 }
 
 type timeoutRelationships struct {
@@ -628,35 +460,26 @@ func validateTimeoutRelationships(timeouts timeoutRelationships) error {
 		{databaseQuerySetting, timeouts.databaseQuery, kitconfig.EnvRequestTimeout, timeouts.request},
 		{kitconfig.EnvProbeTimeout, timeouts.probe, databaseQuerySetting, timeouts.databaseQuery},
 		{kitconfig.EnvHTTPReadHeaderTimeout, timeouts.httpReadHeader, kitconfig.EnvHTTPReadTimeout, timeouts.httpRead},
-		{kitconfig.EnvRequestTimeout, timeouts.request, kitconfig.EnvHTTPWriteTimeout, timeouts.httpWrite},
-		{kitconfig.EnvOTELExporterOTLPTimeout, timeouts.otelExporter, kitconfig.EnvShutdownTimeout, timeouts.shutdown},
+		{kitconfig.EnvHTTPReadTimeout, timeouts.httpRead, kitconfig.EnvHTTPWriteTimeout, timeouts.httpWrite},
 	} {
 		if relationship.value > relationship.maximum {
-			return invalid(relationship.setting, "must not exceed "+relationship.bound)
+			return kitconfig.Invalid(
+				relationship.setting,
+				"must not exceed "+relationship.bound,
+			)
 		}
 	}
-	return nil
-}
-
-func invalid(name, problem string) error {
-	return &validationError{setting: name, problem: problem}
-}
-
-// validationError contains only validator-owned setting names and reasons, never input values.
-type validationError struct {
-	setting string
-	problem string
-}
-
-func (err *validationError) Error() string {
-	return fmt.Sprintf("invalid %s: %s", err.setting, err.problem)
-}
-
-// ErrorDetails exposes safe configuration diagnostics without rendering arbitrary errors.
-// Unknown errors retain a constant category; wrappers cannot contribute text to the log fields.
-func ErrorDetails(err error) (setting, reason string) {
-	if validation, ok := errors.AsType[*validationError](err); ok {
-		return validation.setting, validation.problem
+	if timeouts.request >= timeouts.httpWrite {
+		return kitconfig.Invalid(
+			kitconfig.EnvRequestTimeout,
+			"must be less than HTTP_WRITE_TIMEOUT",
+		)
 	}
-	return kitconfig.ErrorDetails(err)
+	if timeouts.shutdown < timeouts.request+timeouts.otelExporter {
+		return kitconfig.Invalid(
+			kitconfig.EnvShutdownTimeout,
+			"must cover REQUEST_TIMEOUT plus OTEL_EXPORTER_OTLP_TIMEOUT",
+		)
+	}
+	return nil
 }

@@ -91,7 +91,7 @@ HTTP or gRPC status. Completion logs contain constant messages and the reviewed 
 trace and span IDs remain JSON fields. Product codes, raw paths, query strings, caller identity,
 headers, database addresses, SQL parameters, payloads, arbitrary errors, and stack traces are not
 telemetry fields. The [Product instrumentation](internal/telemetry/telemetry.go),
-[logger](internal/logger/logger.go), [Alloy pipeline](../../k8s/overlays/qa/infra/alloy/config.alloy),
+[ServiceKit logger](../../libs/servicekit/logger/logger.go), [Alloy pipeline](../../k8s/overlays/qa/infra/alloy/config.alloy),
 and [Product monitoring checks](../../k8s/observability/services/product/monitoring.json) own the
 emitted fields and the backend expectations.
 

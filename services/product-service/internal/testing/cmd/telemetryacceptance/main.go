@@ -25,9 +25,10 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+
 	productv1 "github.com/igor-baiborodine/insurance-hub/services/product-service/gen/product/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/config"
-	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/logger"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/service"
 	integrationtest "github.com/igor-baiborodine/insurance-hub/services/product-service/internal/testing"
 )
@@ -148,7 +149,7 @@ func runServer(arguments []string) (runErr error) {
 			settings,
 			logger.NewIdentity(
 				os.Stdout,
-				config.Identity{Identity: settings.Identity},
+				settings.Identity,
 				settings.LogLevel,
 			),
 		)

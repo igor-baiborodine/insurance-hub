@@ -46,12 +46,11 @@ PROTOVALIDATE_GO_VERSION := v1.4.0
 PROTOVALIDATE_SCHEMA_GO_VERSION := v1.36.12-20260825204119-511051f7f437.1
 OTEL_VERSION := v1.47.0
 OTEL_GRPC_VERSION := v0.71.0
-OTEL_B3_VERSION := v1.46.0
 X_NET_VERSION := v0.64.0
 PGX_VERSION := v5.11.0
 GOOSE_VERSION := v3.27.0
 TESTCONTAINERS_VERSION := v0.44.0
-SERVICEKIT_VERSION := v1.1.0
+SERVICEKIT_VERSION := v1.2.0
 GENPROTO_GOOGLEAPIS_API_VERSION := v0.0.0-20260928230214-8a89bd6388cc
 MOBY_GO_ARCHIVE_VERSION := v0.3.0
 POSTGRES_IMAGE := postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
@@ -215,7 +214,6 @@ update-deps:
 		go.opentelemetry.io/otel/sdk/metric@$(OTEL_VERSION) \
 		go.opentelemetry.io/otel/trace@$(OTEL_VERSION) \
 		go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@$(OTEL_GRPC_VERSION) \
-		go.opentelemetry.io/contrib/propagators/b3@$(OTEL_B3_VERSION) \
 		google.golang.org/grpc@$(GRPC_GO_VERSION) \
 		github.com/grpc-ecosystem/grpc-gateway/v2@$(GRPC_GATEWAY_VERSION) \
 		google.golang.org/genproto/googleapis/api@$(GENPROTO_GOOGLEAPIS_API_VERSION) \

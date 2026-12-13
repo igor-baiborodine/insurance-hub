@@ -18,7 +18,7 @@ import (
 func TestRun_LogsServiceIdentityWithoutInvalidConfigurationValue(t *testing.T) {
 	// given
 	const privateMarker = "private-credential-marker"
-	t.Setenv("SERVICE_NAME", "configured-service")
+	t.Setenv("SERVICE_NAME", "product-service")
 	t.Setenv("HEALTH_ADDR", "127.0.0.1:0")
 	t.Setenv(
 		"PRODUCT_DATABASE_URL",

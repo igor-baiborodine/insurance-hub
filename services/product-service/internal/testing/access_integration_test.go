@@ -31,8 +31,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+
 	productv1 "github.com/igor-baiborodine/insurance-hub/services/product-service/gen/product/v1"
-	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/logger"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/service"
 )
 
@@ -922,7 +923,7 @@ func assertStructuredSafeLogs(t *testing.T, content, serviceName string) {
 			t.Fatal("log lacks service/level/message context")
 		}
 		switch entry["msg"] {
-		case "product service started":
+		case "service started":
 			started = true
 		case "Product request completed":
 			failedRequest = entry["outcome"] == "storage_unavailable" ||
