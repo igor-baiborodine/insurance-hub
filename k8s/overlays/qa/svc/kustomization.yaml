@@ -5,7 +5,6 @@ resources:
 - ./auth/legacy
 - ./chat
 - ./dashboard
-- ./dashboard/legacy
 - ./document
 - ./jsreport
 - ./payment

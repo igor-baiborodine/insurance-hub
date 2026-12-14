@@ -35,8 +35,7 @@ namespace `qa-data` and the shared Flux source on branch `main` at `./k8s/overla
 
 The Go resources are `dashboard-api`, `dashboard-api-management`, the generated
 `dashboard-config-<hash>` ConfigMap and the `dashboard-api` NetworkPolicy after the environment
-prefix is applied. The protected Java
-Deployment and Service are both named `dashboard-api-legacy` after the same prefix.
+prefix is applied.
 
 The Go Deployment uses `Recreate`; registration ownership must never use a surging rollout. The
 edge route remains a separate setting.
@@ -244,9 +243,8 @@ Confirm that the Go endpoints disappear. Restore the same accepted image with th
 
 ## Stage and observe QA
 
-The shared QA aggregate composes the Go service through `./dashboard`. Its separate
-`./dashboard/legacy` entry preserves the retained Java manifests. The Go overlay directly selects
-ordinary event processing.
+The shared QA aggregate composes the Go service through `./dashboard`. The Go overlay directly
+selects ordinary event processing.
 The release owner publishes a reviewed semantic image, records its immutable digest and exact image
 source revision, and updates the Go overlay through the guarded release workflow. Flux performs
 every persistent QA mutation; direct status and verification commands do not own desired state.
