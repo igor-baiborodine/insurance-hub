@@ -4,6 +4,7 @@ namespace: local-dev-all
 namePrefix: local-dev-
 labels:
   - includeSelectors: false
+    includeTemplates: true
     pairs:
       environment: local-dev
 resources:
@@ -21,6 +22,8 @@ configMapGenerator:
       - KAFKA_REGISTERED_TOPIC=policy-registered
       - KAFKA_TERMINATED_TOPIC=policy-terminated
       - KAFKA_CA_FILE=/etc/policy-search/kafka/ca.crt
+      - DEPLOYMENT_ENVIRONMENT=local-dev
+      - SERVICE_VERSION=git-000000000000
 images:
   - name: insurance-hub-policy-search-api
     newName: insurance-hub-policy-search-api
@@ -34,3 +37,17 @@ patches:
     target:
       kind: NetworkPolicy
       name: policy-search-api
+replacements:
+  - source:
+      kind: ConfigMap
+      name: policy-search-config
+      fieldPath: data.SERVICE_VERSION
+    targets:
+      - select:
+          kind: Deployment
+          name: policy-search-api
+        fieldPaths:
+          - metadata.labels.app\.kubernetes\.io/version
+          - spec.template.metadata.labels.app\.kubernetes\.io/version
+        options:
+          create: true

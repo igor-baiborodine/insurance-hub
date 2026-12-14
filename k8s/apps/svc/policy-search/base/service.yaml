@@ -4,6 +4,7 @@ metadata:
   name: policy-search-api
   labels:
     app.kubernetes.io/name: policy-search-api
+    app.kubernetes.io/instance: insurance-hub-policy-search-api
     app.kubernetes.io/component: api
 spec:
   type: ClusterIP
@@ -14,8 +15,4 @@ spec:
     - name: http
       port: 80
       targetPort: http
-      protocol: TCP
-    - name: grpc
-      port: 9090
-      targetPort: grpc
       protocol: TCP

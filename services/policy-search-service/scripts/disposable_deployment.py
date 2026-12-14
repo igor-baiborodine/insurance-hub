@@ -111,6 +111,11 @@ def render(
     pod = deployment["spec"]["template"]["spec"]
     container = pod["containers"][0]
     container["image"] = image
+    for labels in (
+        deployment["metadata"]["labels"],
+        deployment["spec"]["template"]["metadata"]["labels"],
+    ):
+        labels["app.kubernetes.io/version"] = f"git-{source_short}"
     kafka_volume = next(volume for volume in pod["volumes"] if volume["name"] == "kafka-ca")
     referenced_secrets = [
         variable.get("valueFrom", {}).get("secretKeyRef", {}).get("name", "")
@@ -869,7 +874,6 @@ def verify_network_denial(cluster: Cluster, probe_image: str) -> None:
     management = "local-dev-policy-search-api-management"
     for name, address in (
         ("denied-http", f"{business}:80"),
-        ("denied-grpc", f"{business}:9090"),
         ("denied-management", f"{management}:8081"),
     ):
         probe(
@@ -896,17 +900,6 @@ def verify_business_transports(cluster: Cluster, probe_image: str) -> None:
             "--mode=http",
             "--address=http://local-dev-policy-search-api/policies",
             "--query=Synthetic Person",
-        ],
-        labels,
-    )
-    probe(
-        cluster,
-        probe_image,
-        "allowed-grpc",
-        [
-            "--mode=grpc",
-            "--address=local-dev-policy-search-api:9090",
-            "--query=POLICY-SYNTHETIC-001",
         ],
         labels,
     )

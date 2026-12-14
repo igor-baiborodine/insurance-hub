@@ -34,6 +34,14 @@ from scripts.python.process_runner import CommandError, run_command  # noqa: E40
 SERVICE = "policy-search"
 EXPECTED_KINDS = {"ConfigMap", "Deployment", "Service", "NetworkPolicy"}
 BUSINESS_CLIENT_LABEL = "insurance-hub.io/policy-search-business-client"
+PLACEHOLDER_VERSION = "git-000000000000"
+# Before replacement, live objects need only these ownership labels; the rest may be added.
+OWNERSHIP_LABELS = {"app.kubernetes.io/name", "app.kubernetes.io/component", "environment"}
+QA_IMAGE = re.compile(
+    r"ghcr\.io/igor-baiborodine/insurance-hub/policy-search-api:1\.[0-9]+\.[0-9]+"
+    r"@sha256:[0-9a-f]{64}"
+)
+LOCAL_IMAGE = re.compile(r"insurance-hub-policy-search-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}")
 
 
 class DeploymentError(RuntimeError):
@@ -107,10 +115,7 @@ def expected_ingress(environment: str) -> list[dict[str, Any]]:
                     },
                 }
             ],
-            "ports": [
-                {"port": 8080, "protocol": "TCP"},
-                {"port": 9090, "protocol": "TCP"},
-            ],
+            "ports": [{"port": 8080, "protocol": "TCP"}],
         }
     ]
 
@@ -195,12 +200,7 @@ def matching_named_entries(actual: Any, expected: Any) -> bool:
 def staged_image_matches(environment: str, image: str) -> bool:
     if environment == "local-dev":
         return image == "insurance-hub-policy-search-api:1.0.0-local.000000000000"
-    return bool(
-        re.fullmatch(
-            r"ghcr\.io/igor-baiborodine/insurance-hub/policy-search-api:1\.[0-9]+\.[0-9]+",
-            image,
-        )
-    )
+    return bool(QA_IMAGE.fullmatch(image))
 
 
 def render(environment: str) -> str:
@@ -260,9 +260,26 @@ def validate_render(
         spec.get("strategy", {}).get("rollingUpdate", {}).get("maxUnavailable") == 0,
         "rolling availability differs",
     )
+    selector = {
+        "app.kubernetes.io/name": "policy-search-api",
+        "app.kubernetes.io/component": "api",
+    }
+    require(spec.get("selector", {}).get("matchLabels") == selector, "workload selector differs")
     pod = spec["template"]
     labels = pod["metadata"].get("labels", {})
-    require(labels.get("app.kubernetes.io/name") == "policy-search-api", "pod identity differs")
+    require(
+        labels_include(
+            labels,
+            {
+                **selector,
+                "app.kubernetes.io/instance": "insurance-hub-policy-search-api",
+                "app.kubernetes.io/part-of": "insurance-hub",
+                "app.kubernetes.io/managed-by": "kustomize",
+                "environment": environment,
+            },
+        ),
+        "pod identity differs",
+    )
     containers = pod["spec"].get("containers", [])
     require(
         len(containers) == 1 and containers[0].get("name") == "policy-search-api",
@@ -271,6 +288,11 @@ def validate_render(
     container = containers[0]
     image = container.get("image", "")
     require(staged_image_matches(environment, image), "staged image identity differs")
+    require(
+        container.get("imagePullPolicy")
+        == ("Never" if environment == "local-dev" else "IfNotPresent"),
+        "image pull policy differs",
+    )
     require(
         container.get("resources")
         == {
@@ -374,7 +396,7 @@ def validate_render(
             probe.get("httpGet", {}).get("path") == path
             and probe.get("httpGet", {}).get("port") == "management"
             and probe.get("periodSeconds") == period
-            and probe.get("timeoutSeconds") == 2
+            and probe.get("timeoutSeconds") == 3
             and probe.get("failureThreshold") == failures,
             f"{name} differs",
         )
@@ -384,6 +406,31 @@ def validate_render(
         all(item.get("spec", {}).get("type") == "ClusterIP" for item in services),
         "Service exposure differs",
     )
+    for name, component, port in (
+        (prefix + "policy-search-api", "api", {"name": "http", "port": 80, "targetPort": "http"}),
+        (
+            prefix + "policy-search-api-management",
+            "management",
+            {"name": "management", "port": 8081, "targetPort": "management"},
+        ),
+    ):
+        service = resource(items, "Service", name)
+        require(
+            labels_include(
+                service.get("metadata", {}).get("labels"),
+                {
+                    "app.kubernetes.io/name": "policy-search-api",
+                    "app.kubernetes.io/instance": "insurance-hub-policy-search-api",
+                    "app.kubernetes.io/component": component,
+                },
+            ),
+            "Service labels differ",
+        )
+        require(
+            service.get("spec", {}).get("selector") == selector
+            and service.get("spec", {}).get("ports") == [{**port, "protocol": "TCP"}],
+            f"Service {name} ports or selector differ",
+        )
     policies = [item for item in items if item.get("kind") == "NetworkPolicy"]
     require(len(policies) == 1, "overlay must own one NetworkPolicy")
     policy = policies[0]["spec"]
@@ -411,7 +458,7 @@ def validate_render(
     required_data = {
         "SERVICE_NAME": "policy-search-service",
         "HTTP_ADDR": "0.0.0.0:8080",
-        "GRPC_ADDR": "0.0.0.0:9090",
+        "GRPC_ADDR": "127.0.0.1:9090",
         "HEALTH_ADDR": "0.0.0.0:8081",
         "REQUEST_TIMEOUT": "8s",
         "SHUTDOWN_TIMEOUT": "10s",
@@ -441,6 +488,22 @@ def validate_render(
         "OTEL_EXPORTER_OTLP_TIMEOUT" not in data,
         "exporter timeout must use the application default",
     )
+    version = data.get("SERVICE_VERSION", "")
+    if environment == "local-dev":
+        # The direct deploy path injects the source-derived version and image.
+        require(version == PLACEHOLDER_VERSION, "local-dev must commit the placeholder version")
+    else:
+        require(
+            bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and version != PLACEHOLDER_VERSION,
+            "runtime version is unresolved",
+        )
+    require(
+        data.get("DEPLOYMENT_ENVIRONMENT") == environment
+        and deployment.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/version")
+        == version
+        and labels.get("app.kubernetes.io/version") == version,
+        "deployment identity differs",
+    )
     if environment == "local-dev":
         require(
             data.get("OTEL_ENABLED") == "false"
@@ -453,19 +516,13 @@ def validate_render(
         require(
             data.get("OTEL_ENABLED") == "true"
             and data.get("OTEL_EXPORTER_OTLP_ENDPOINT")
-            == "http://qa-alloy.qa-monitoring.svc.cluster.local:4317"
-            and bool(re.fullmatch(r"git-[0-9a-f]{12}", data.get("SERVICE_VERSION", ""))),
+            == "http://qa-alloy.qa-monitoring.svc.cluster.local:4317",
             "QA telemetry identity differs",
         )
         require(
             data.get("ELASTICSEARCH_URL") == "https://qa-elasticsearch-es-http.qa-data.svc:9200"
             and data.get("ELASTICSEARCH_CA_FILE") == "/etc/policy-search/elasticsearch/ca.crt",
             "QA dependency configuration differs",
-        )
-        require(
-            labels.get("environment") == "qa"
-            and labels.get("app.kubernetes.io/version") == data.get("SERVICE_VERSION"),
-            "QA Pod and telemetry versions differ",
         )
     encoded_items = json.dumps(items).lower()
     require(
@@ -537,17 +594,15 @@ class Target:
         items = validate_render(self.environment, text)
         deployment = next(item for item in items if item.get("kind") == "Deployment")
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
-        if requested_image:
-            require(self.environment == "local-dev", "DEPLOY_IMAGE_REF is direct-local only")
+        if self.environment == "local-dev":
             require(
-                bool(
-                    re.fullmatch(
-                        r"insurance-hub-policy-search-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}",
-                        requested_image,
-                    )
-                ),
-                "DEPLOY_IMAGE_REF differs",
+                bool(LOCAL_IMAGE.fullmatch(requested_image))
+                and not requested_image.endswith("." + PLACEHOLDER_VERSION[4:]),
+                "select the exact local Policy Search image for the source revision",
             )
+        else:
+            require(not requested_image, "DEPLOY_IMAGE_REF is direct-local only")
+        if requested_image:
             source_short = requested_image.rsplit(".", 1)[1]
             version = f"git-{source_short}"
             deployment["spec"]["template"]["spec"]["containers"][0]["image"] = requested_image
@@ -565,6 +620,17 @@ class Target:
         return self.render_contract(os.environ.get("DEPLOY_IMAGE_REF", ""))
 
     def live(self, items: list[dict[str, Any]], *, require_deployment: bool) -> None:
+        """Check ownership before replacement and the complete desired contract after it."""
+
+        def owned(actual: Any, labels: dict[str, str]) -> bool:
+            if require_deployment:
+                return labels_include(actual, labels)
+            ownership = {key: value for key, value in labels.items() if key in OWNERSHIP_LABELS}
+            # The name label is new on the NetworkPolicy; a different value is still foreign.
+            if isinstance(actual, dict) and "app.kubernetes.io/name" not in actual:
+                ownership.pop("app.kubernetes.io/name", None)
+            return labels_include(actual, ownership)
+
         desired_deployment = resource(items, "Deployment", self.deployment)
         desired_container = desired_deployment["spec"]["template"]["spec"]["containers"][0]
         desired_image = desired_container["image"]
@@ -572,12 +638,7 @@ class Target:
         if previous_image:
             require(
                 self.configuration["mode"] == "direct"
-                and bool(
-                    re.fullmatch(
-                        r"insurance-hub-policy-search-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}",
-                        previous_image,
-                    )
-                ),
+                and bool(LOCAL_IMAGE.fullmatch(previous_image)),
                 "DEPLOY_PREVIOUS_IMAGE_REF is valid only for a direct local rollout",
             )
         allowed_images = {desired_image}
@@ -615,7 +676,7 @@ class Target:
             require(
                 actual_metadata.get("name") == name
                 and actual_metadata.get("namespace") == metadata.get("namespace")
-                and labels_include(actual_metadata.get("labels"), expected_metadata_labels),
+                and owned(actual_metadata.get("labels"), expected_metadata_labels),
                 f"live {kind}/{name} identity differs from rendered identity",
             )
             desired_metadata_version = metadata.get("labels", {}).get("app.kubernetes.io/version")
@@ -652,7 +713,7 @@ class Target:
                 require(
                     spec.get("type") == "ClusterIP"
                     and spec.get("selector") == desired_spec.get("selector")
-                    and spec.get("ports") == desired_spec.get("ports")
+                    and (not require_deployment or spec.get("ports") == desired_spec.get("ports"))
                     and not any(
                         field in spec for field in ("externalIPs", "loadBalancerIP", "externalName")
                     )
@@ -663,7 +724,8 @@ class Target:
 
             if kind == "NetworkPolicy":
                 require(
-                    matching_network_policy_spec(actual.get("spec"), desired.get("spec")),
+                    not require_deployment
+                    or matching_network_policy_spec(actual.get("spec"), desired.get("spec")),
                     f"live NetworkPolicy/{name} differs from rendered policy",
                 )
                 continue
@@ -673,10 +735,15 @@ class Target:
             desired_spec = desired["spec"]
             require(
                 spec.get("selector") == desired_spec.get("selector")
-                and spec.get("minReadySeconds") == desired_spec.get("minReadySeconds")
-                and spec.get("progressDeadlineSeconds")
-                == desired_spec.get("progressDeadlineSeconds")
-                and spec.get("strategy") == desired_spec.get("strategy")
+                and (
+                    not require_deployment
+                    or (
+                        spec.get("minReadySeconds") == desired_spec.get("minReadySeconds")
+                        and spec.get("progressDeadlineSeconds")
+                        == desired_spec.get("progressDeadlineSeconds")
+                        and spec.get("strategy") == desired_spec.get("strategy")
+                    )
+                )
                 and spec.get("replicas")
                 in ({desired_spec.get("replicas")} if require_deployment else {0, 1}),
                 f"live Deployment/{name} rollout settings differ",
@@ -692,7 +759,7 @@ class Target:
                 and (require_deployment or key != "environment")
             }
             require(
-                labels_include(template_labels, stable_labels),
+                owned(template_labels, stable_labels),
                 f"live Deployment/{name} pod identity differs",
             )
             if not require_deployment and "environment" in desired_labels:
@@ -767,12 +834,13 @@ class Target:
                     )
                     continue
                 require(
-                    container.get(field) == desired_container.get(field),
+                    not require_deployment or container.get(field) == desired_container.get(field),
                     f"live Deployment/{name} container {field} differs",
                 )
             for field in ("startupProbe", "livenessProbe", "readinessProbe"):
                 require(
-                    matching_probe(container.get(field), desired_container.get(field)),
+                    not require_deployment
+                    or matching_probe(container.get(field), desired_container.get(field)),
                     f"live Deployment/{name} container {field} differs",
                 )
             require(
@@ -831,14 +899,7 @@ def secret_and_image(target: Target, image: str) -> None:
     if target.configuration["mode"] == "flux":
         require(staged_image_matches(target.environment, image), "image tag differs")
         return
-    require(
-        bool(
-            re.fullmatch(
-                r"insurance-hub-policy-search-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}", image
-            )
-        ),
-        "image tag differs",
-    )
+    require(bool(LOCAL_IMAGE.fullmatch(image)), "image tag differs")
     details = json.loads(run([os.environ.get("DOCKER", "docker"), "image", "inspect", image]))
     require(len(details) == 1, "local image inspect differs")
     revision = (

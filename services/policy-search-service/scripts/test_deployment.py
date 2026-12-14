@@ -161,12 +161,121 @@ def test_target_renders_steady_state_contract() -> None:
     target = object.__new__(checks.Target)
     target.environment = "local-dev"
 
-    text, items, _ = target.render_contract()
+    text, items, image = target.render_contract(
+        "insurance-hub-policy-search-api:1.0.0-local.123456789abc"
+    )
 
-    checks.validate_render("local-dev", text)
+    assert image == "insurance-hub-policy-search-api:1.0.0-local.123456789abc"
     config = next(item for item in items if item["kind"] == "ConfigMap")
+    deployment = next(item for item in items if item["kind"] == "Deployment")
+    assert config["data"]["SERVICE_VERSION"] == "git-123456789abc"
+    assert config["data"]["DEPLOYMENT_ENVIRONMENT"] == "local-dev"
     assert config["data"]["EVENT_WORKERS_ENABLED"] == "true"
     assert config["data"]["KAFKA_GROUP"] == "policy-search-service"
+    for labels in (
+        deployment["metadata"]["labels"],
+        deployment["spec"]["template"]["metadata"]["labels"],
+    ):
+        assert labels["app.kubernetes.io/version"] == "git-123456789abc"
+    assert "git-123456789abc" in text
+
+
+@pytest.mark.parametrize(
+    ("environment", "image", "message"),
+    [
+        ("local-dev", "", "exact local Policy Search image"),
+        (
+            "local-dev",
+            "insurance-hub-policy-search-api:1.0.0-local.000000000000",
+            "exact local Policy Search image",
+        ),
+        ("qa", "insurance-hub-policy-search-api:1.0.0-local.123456789abc", "direct-local only"),
+    ],
+)
+def test_target_requires_exact_image_only_for_local_dev(
+    environment: str, image: str, message: str
+) -> None:
+    # given
+    target = object.__new__(checks.Target)
+    target.environment = environment
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match=message):
+        target.render_contract(image)
+
+
+def test_render_requires_committed_placeholders_and_matching_versions() -> None:
+    # given
+    local = checks.render("local-dev")
+    qa = checks.render("qa")
+    committed = local.replace("git-000000000000", "git-1a2b3c4d5e6f")
+    qa_items = checks.documents(qa)
+    qa_version = next(item for item in qa_items if item["kind"] == "ConfigMap")["data"][
+        "SERVICE_VERSION"
+    ]
+
+    # when / then
+    checks.validate_render("local-dev", local)
+    with pytest.raises(checks.DeploymentError, match="placeholder version"):
+        checks.validate_render("local-dev", committed)
+    with pytest.raises(checks.DeploymentError, match="runtime version is unresolved"):
+        checks.validate_render("qa", qa.replace(qa_version, "git-000000000000"))
+    with pytest.raises(checks.DeploymentError, match="deployment identity differs"):
+        checks.validate_render(
+            "local-dev",
+            local.replace(
+                "app.kubernetes.io/version: git-000000000000",
+                "app.kubernetes.io/version: git-1a2b3c4d5e6f",
+                1,
+            ),
+        )
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+@pytest.mark.parametrize(
+    "label", ["app.kubernetes.io/instance", "app.kubernetes.io/part-of", "environment"]
+)
+def test_render_requires_common_template_labels(environment: str, label: str) -> None:
+    # given
+    items = rendered_items(environment)
+    deployment = next(item for item in items if item["kind"] == "Deployment")
+    deployment["spec"]["template"]["metadata"]["labels"].pop(label)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="pod identity differs"):
+        checks.validate_render(environment, checks.yaml.safe_dump_all(items))
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_render_keeps_grpc_on_loopback_and_probe_margin(environment: str) -> None:
+    # given
+    rendered = checks.render(environment)
+    exposed = rendered.replace("GRPC_ADDR: 127.0.0.1:9090", "GRPC_ADDR: 0.0.0.0:9090")
+    tight = rendered.replace("timeoutSeconds: 3", "timeoutSeconds: 2", 1)
+    items = checks.documents(rendered)
+    business = next(
+        item
+        for item in items
+        if item["kind"] == "Service" and item["metadata"]["name"].endswith("policy-search-api")
+    )
+    business["spec"]["ports"].append(
+        {"name": "grpc", "port": 9090, "targetPort": "grpc", "protocol": "TCP"}
+    )
+    service_grpc = checks.yaml.safe_dump_all(items)
+    items = checks.documents(rendered)
+    policy = next(item for item in items if item["kind"] == "NetworkPolicy")
+    policy["spec"]["ingress"][0]["ports"].append({"port": 9090, "protocol": "TCP"})
+    ingress_grpc = checks.yaml.safe_dump_all(items)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="runtime budgets"):
+        checks.validate_render(environment, exposed)
+    with pytest.raises(checks.DeploymentError, match="Probe differs"):
+        checks.validate_render(environment, tight)
+    with pytest.raises(checks.DeploymentError, match="ports or selector differ"):
+        checks.validate_render(environment, service_grpc)
+    with pytest.raises(checks.DeploymentError, match="caller selectors differ"):
+        checks.validate_render(environment, ingress_grpc)
 
 
 def test_render_rejects_wrong_elasticsearch_secret_and_egress() -> None:
@@ -297,7 +406,8 @@ def test_qa_preflight_accepts_staged_registry_image_without_local_inspection() -
     # when
     with patch.object(checks, "run", command):
         checks.secret_and_image(
-            target, "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.0.0"
+            target,
+            "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.0.0@sha256:" + "a" * 64,
         )
 
     # then
@@ -318,8 +428,15 @@ def test_qa_preflight_rejects_unreleased_registry_image() -> None:
 @pytest.mark.parametrize(
     ("image", "accepted"),
     [
-        ("ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.27.305", True),
-        ("ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:2.0.0", False),
+        (
+            "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.27.305@sha256:" + "a" * 64,
+            True,
+        ),
+        ("ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.27.305", False),
+        (
+            "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:2.0.0@sha256:" + "a" * 64,
+            False,
+        ),
         ("ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.2.3-rc.1", False),
         ("ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:latest", False),
     ],
@@ -369,7 +486,7 @@ def test_release_preparation_produces_valid_qa_render(tmp_path) -> None:
     config = next(item for item in items if item["kind"] == "ConfigMap")
     assert (
         deployment["spec"]["template"]["spec"]["containers"][0]["image"]
-        == "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.27.305"
+        == "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.27.305@sha256:" + "b" * 64
     )
     assert config["data"]["SERVICE_VERSION"] == "git-aaaaaaaaaaaa"
     assert config["data"]["ELASTICSEARCH_INDEX"] == "policy-views"
@@ -678,11 +795,60 @@ def test_live_state_rejects_obsolete_environment_and_egress_before_rollout() -> 
 
     container["env"] = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
     actual[("networkpolicy", policy["metadata"]["name"])]["spec"].pop("egress")
-    with (
-        patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True),
-        pytest.raises(checks.DeploymentError, match="NetworkPolicy/.+ differs"),
-    ):
+    with patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True):
+        # the replacement applies the rendered policy; only the result is verified.
         target.live(items, require_deployment=False)
+        container["image"] = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
+        with pytest.raises(checks.DeploymentError, match="NetworkPolicy/.+ differs"):
+            target.live(items, require_deployment=True)
+
+
+def test_live_state_accepts_spec_changes_only_before_replacement() -> None:
+    # given the previous manifests: no Service instance label, no common template labels,
+    # a gRPC Service port, gRPC ingress and 2s probe timeouts.
+    items = rendered_items()
+    deployment = next(item for item in items if item["kind"] == "Deployment")
+    policy = next(item for item in items if item["kind"] == "NetworkPolicy")
+    actual = {(item["kind"].lower(), item["metadata"]["name"]): deepcopy(item) for item in items}
+    service = actual[("service", "local-dev-policy-search-api")]
+    service["metadata"]["labels"].pop("app.kubernetes.io/instance")
+    service["spec"]["ports"].append(
+        {"name": "grpc", "port": 9090, "targetPort": "grpc", "protocol": "TCP"}
+    )
+    actual[("networkpolicy", policy["metadata"]["name"])]["spec"]["ingress"][0]["ports"].append(
+        {"port": 9090, "protocol": "TCP"}
+    )
+    live_policy = actual[("networkpolicy", policy["metadata"]["name"])]
+    live_policy["metadata"]["labels"].pop("app.kubernetes.io/name")
+    template = actual[("deployment", deployment["metadata"]["name"])]["spec"]["template"]
+    template["metadata"]["labels"].pop("app.kubernetes.io/part-of")
+    template["spec"]["containers"][0]["readinessProbe"]["timeoutSeconds"] = 2
+    target = object.__new__(checks.Target)
+    target.deployment = deployment["metadata"]["name"]
+    target.configuration = {"mode": "direct"}
+    target.json = Mock(side_effect=lambda _, kind, name, _ignore: actual[(kind, name)])
+
+    with patch.dict(os.environ, {}, clear=True):
+        # when / then the replacement may change them, but status requires the new contract.
+        target.live(items, require_deployment=False)
+        with pytest.raises(checks.DeploymentError, match="identity differs"):
+            target.live(items, require_deployment=True)
+        service["metadata"]["labels"]["app.kubernetes.io/instance"] = (
+            "insurance-hub-policy-search-api"
+        )
+        with pytest.raises(checks.DeploymentError, match="drift or external exposure"):
+            target.live(items, require_deployment=True)
+
+        # given same-name objects owned by another component or environment.
+        service["metadata"]["labels"]["app.kubernetes.io/name"] = "foreign-api"
+
+        # when / then ownership is still required before replacement.
+        with pytest.raises(checks.DeploymentError, match="identity differs"):
+            target.live(items, require_deployment=False)
+        service["metadata"]["labels"]["app.kubernetes.io/name"] = "policy-search-api"
+        live_policy["metadata"]["labels"].pop("environment")
+        with pytest.raises(checks.DeploymentError, match="NetworkPolicy/.+ identity differs"):
+            target.live(items, require_deployment=False)
 
 
 def test_deploy_rejects_foreign_same_name_resource_before_apply() -> None:
@@ -691,7 +857,7 @@ def test_deploy_rejects_foreign_same_name_resource_before_apply() -> None:
     deployment = next(item for item in items if item["kind"] == "Deployment")
     actual = {(item["kind"].lower(), item["metadata"]["name"]): deepcopy(item) for item in items}
     actual[("deployment", deployment["metadata"]["name"])]["metadata"]["labels"][
-        "app.kubernetes.io/instance"
+        "app.kubernetes.io/name"
     ] = "foreign-policy-search"
     target = object.__new__(checks.Target)
     target.service = "policy-search"
