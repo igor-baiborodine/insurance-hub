@@ -1060,14 +1060,12 @@ def validate_gateway_business_admission(environment: str) -> None:
     )
     application = yaml.safe_load((overlay / "application.yml").read_text(encoding="utf-8"))
     services = application.get("micronaut", {}).get("http", {}).get("services", {})
-    route = services.get("policy-search-service")
-    if environment == "qa":
-        require(
-            route == {"urls": ["http://qa-policy-search-api.qa-svc.svc.cluster.local:80"]},
-            "QA gateway Policy Search route differs",
-        )
-    else:
-        require(route is None, "local-dev gateway Policy Search route must remain inherited")
+    namespace = "local-dev-all" if environment == "local-dev" else "qa-svc"
+    expected = f"http://{environment}-policy-search-api.{namespace}.svc.cluster.local:80"
+    require(
+        services.get("policy-search-service") == {"urls": [expected]},
+        f"{environment} gateway Policy Search route differs",
+    )
 
 
 def validate_qa_aggregate(resources: Any) -> None:

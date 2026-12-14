@@ -149,6 +149,24 @@ def test_qa_aggregate_uses_only_go_policy_search() -> None:
         checks.validate_qa_aggregate(["./product"])
 
 
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_gateway_routes_policy_search_to_the_go_service(environment: str) -> None:
+    # given the committed gateway override and one that keeps the Java upstream.
+    overlay = checks.ROOT / f"k8s/overlays/{environment}/svc/agent-portal-gateway/legacy"
+    committed = (overlay / "application.yml").read_text(encoding="utf-8")
+    java = committed.replace(
+        f"{environment}-policy-search-api.", f"{environment}-policy-search-api-legacy.", 1
+    )
+
+    # when / then
+    checks.validate_gateway_business_admission(environment)
+    with (
+        patch.object(checks.Path, "read_text", return_value=java),
+        pytest.raises(checks.DeploymentError, match="gateway Policy Search route differs"),
+    ):
+        checks.validate_gateway_business_admission(environment)
+
+
 def test_deployed_search_requires_nonempty_canonical_results() -> None:
     checks.validate_deployed_search(200, b'{"policies":[{"number":"SYN-236"}]}')
 
