@@ -236,7 +236,7 @@ business Service.
 
 Deployment verification reaches business and management Services through bounded local
 port-forwards. The disposable smoke retains unlabeled Pod checks for default-deny behavior on ports
-8080, 9090 and 8081; steady-state manifests contain no synthetic probe identities.
+8080 and 8081; steady-state manifests contain no synthetic probe identities.
 
 For QA, use the [observability runbook](observability-runbook.md) to verify Alloy delivery,
 dashboard data, alert state and safe log/trace correlation for the same source, image and Pod

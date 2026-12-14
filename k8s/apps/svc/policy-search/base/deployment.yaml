@@ -88,7 +88,7 @@ spec:
               port: management
               scheme: HTTP
             periodSeconds: 2
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 30
           livenessProbe:
             httpGet:
@@ -96,7 +96,7 @@ spec:
               port: management
               scheme: HTTP
             periodSeconds: 10
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 3
           readinessProbe:
             httpGet:
@@ -104,5 +104,5 @@ spec:
               port: management
               scheme: HTTP
             periodSeconds: 5
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 2

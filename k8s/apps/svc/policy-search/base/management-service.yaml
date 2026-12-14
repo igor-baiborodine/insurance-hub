@@ -4,6 +4,7 @@ metadata:
   name: policy-search-api-management
   labels:
     app.kubernetes.io/name: policy-search-api
+    app.kubernetes.io/instance: insurance-hub-policy-search-api
     app.kubernetes.io/component: management
 spec:
   type: ClusterIP

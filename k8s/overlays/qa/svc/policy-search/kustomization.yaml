@@ -13,6 +13,7 @@ images:
   - name: insurance-hub-policy-search-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/policy-search-api
     newTag: 1.4.8
+    digest: sha256:454058c08bc362cba2bae192a50e008ecf086b1265f245316a7295293c914979
 configMapGenerator:
   - name: policy-search-config
     behavior: merge
