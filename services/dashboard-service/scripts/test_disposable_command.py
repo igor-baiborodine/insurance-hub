@@ -46,7 +46,7 @@ def rendered_items() -> list[dict[str, object]]:
         {
             "apiVersion": "v1",
             "kind": "ConfigMap",
-            "metadata": {**deepcopy(metadata), "name": "local-dev-dashboard-config"},
+            "metadata": {**deepcopy(metadata), "name": "local-dev-dashboard-config-aaaaaaaaaa"},
             "data": {
                 "SERVICE_VERSION": "git-aaaaaaaaaaaa",
                 "EVENT_WORKERS_ENABLED": "true",
@@ -160,9 +160,7 @@ def test_render_adds_owned_dependency_reader_secret_and_exact_identity(
         actual, "Deployment", "local-dev-dashboard-api"
     )
     assert deployment["spec"]["template"]["spec"]["containers"][0]["image"].endswith("0123456789ab")
-    config = disposable_deployment.checks.resource(
-        actual, "ConfigMap", "local-dev-dashboard-config"
-    )["data"]
+    config = disposable_deployment.checks.config_map(actual, "local-dev-")["data"]
     assert config["SERVICE_VERSION"] == "git-0123456789ab"
     assert config["ELASTICSEARCH_USERNAME"] == disposable_deployment.READER_USERNAME
     assert config["EVENT_WORKERS_ENABLED"] == "false"
@@ -229,9 +227,7 @@ def test_registration_enabled_render_uses_only_ordinary_inputs(
         workers_enabled=True,
     )
 
-    config = disposable_deployment.checks.resource(
-        actual, "ConfigMap", "local-dev-dashboard-config"
-    )["data"]
+    config = disposable_deployment.checks.config_map(actual, "local-dev-")["data"]
     assert config["EVENT_WORKERS_ENABLED"] == "true"
     assert config["ELASTICSEARCH_INDEX"] == "policy_stats"
     assert config["KAFKA_REGISTERED_TOPIC"] == "policy-registered"

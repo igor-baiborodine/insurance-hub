@@ -12,13 +12,13 @@ resources:
 images:
   - name: insurance-hub-dashboard-api
     newName: insurance-hub-dashboard-api
-    newTag: 1.0.0-local.7091b35cae12
+    newTag: 1.0.0-local.000000000000
 configMapGenerator:
   - name: dashboard-config
     behavior: merge
     literals:
       - DEPLOYMENT_ENVIRONMENT=local-dev
-      - SERVICE_VERSION=git-7091b35cae12
+      - SERVICE_VERSION=git-000000000000
       - ELASTICSEARCH_URL=http://local-dev-elasticsearch-es-http.local-dev-all.svc:9200
       - EVENT_WORKERS_ENABLED=true
       - PROBE_TIMEOUT=30s

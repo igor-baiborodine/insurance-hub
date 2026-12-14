@@ -44,6 +44,13 @@ PROBE_IMAGE = (
     "sha256:463eaf6072688fe96ac64fa623fe73e1dbe25d8ad6c34404a669ad3ce1f104b6"
 )
 ROLLOUT_TIMEOUT_SECONDS = {"local-dev": 180, "qa": 600}
+PLACEHOLDER_VERSION = "git-000000000000"
+# Before replacement, live objects need only these ownership labels; the rest may be added.
+OWNERSHIP_LABELS = {"app.kubernetes.io/name", "app.kubernetes.io/component", "environment"}
+QA_IMAGE = re.compile(
+    r"ghcr\.io/igor-baiborodine/insurance-hub/dashboard-api:1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"
+)
+LOCAL_IMAGE = re.compile(r"insurance-hub-dashboard-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}")
 
 
 class DeploymentError(RuntimeError):
@@ -93,6 +100,19 @@ def resource(items: list[dict[str, Any]], kind: str, name: str) -> dict[str, Any
         if item.get("kind") == kind and item.get("metadata", {}).get("name") == name
     ]
     require(len(matches) == 1, f"expected exactly one {kind}/{name}")
+    return matches[0]
+
+
+def config_map(items: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
+    """Resolve the one generated ConfigMap, whose name carries a content hash."""
+    pattern = re.compile(re.escape(prefix + "dashboard-config-") + r"[a-z0-9]{10}")
+    matches = [
+        item
+        for item in items
+        if item.get("kind") == "ConfigMap"
+        and pattern.fullmatch(str(item.get("metadata", {}).get("name", "")))
+    ]
+    require(len(matches) == 1, "expected exactly one generated Dashboard ConfigMap")
     return matches[0]
 
 
@@ -153,10 +173,7 @@ def expected_ingress(environment: str) -> list[dict[str, Any]]:
                     }
                 }
             ],
-            "ports": [
-                {"port": 8080, "protocol": "TCP"},
-                {"port": 9090, "protocol": "TCP"},
-            ],
+            "ports": [{"port": 8080, "protocol": "TCP"}],
         },
     ]
 
@@ -251,8 +268,9 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     )
     require(len(items) == 5, "Dashboard resource inventory differs")
     prefix = f"{environment}-"
+    config = config_map(items, prefix)
     expected_names = {
-        "ConfigMap": {prefix + "dashboard-config"},
+        "ConfigMap": {config["metadata"]["name"]},
         "Deployment": {prefix + "dashboard-api"},
         "Service": {prefix + "dashboard-api", prefix + "dashboard-api-management"},
         "NetworkPolicy": {prefix + "dashboard-api"},
@@ -280,19 +298,22 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "resource labels differ",
         )
 
-    config = resource(items, "ConfigMap", prefix + "dashboard-config")
     data = config.get("data", {})
     version = data.get("SERVICE_VERSION", "")
-    require(
-        bool(re.fullmatch(r"git-[0-9a-f]{12}", version)),
-        "runtime version is unresolved",
-    )
+    if environment == "local-dev":
+        # The direct deploy path injects the source-derived version and image.
+        require(version == PLACEHOLDER_VERSION, "local-dev must commit the placeholder version")
+    else:
+        require(
+            bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and version != PLACEHOLDER_VERSION,
+            "runtime version is unresolved",
+        )
     expected_config = {
         "SERVICE_NAME": "dashboard-service",
         "DEPLOYMENT_ENVIRONMENT": environment,
         "SERVICE_VERSION": version,
         "HTTP_ADDR": "0.0.0.0:8080",
-        "GRPC_ADDR": "0.0.0.0:9090",
+        "GRPC_ADDR": "127.0.0.1:9090",
         "HEALTH_ADDR": "0.0.0.0:8081",
         "LOG_LEVEL": "info",
         "REQUEST_TIMEOUT": "8s",
@@ -367,6 +388,33 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         and spec.get("strategy") == {"type": "Recreate"},
         "rollout settings differ",
     )
+    selector = {"app.kubernetes.io/name": "dashboard-api", "app.kubernetes.io/component": "api"}
+    require(spec.get("selector", {}).get("matchLabels") == selector, "workload selector differs")
+    template_labels = spec.get("template", {}).get("metadata", {}).get("labels")
+    require(
+        labels_include(
+            template_labels,
+            {
+                **selector,
+                "app.kubernetes.io/instance": "insurance-hub-dashboard-api",
+                "app.kubernetes.io/part-of": "insurance-hub",
+                "app.kubernetes.io/managed-by": "kustomize",
+                "environment": environment,
+            },
+        )
+        and deployment.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/version")
+        == version
+        and labels_include(template_labels, {"app.kubernetes.io/version": version}),
+        "workload identity or version differs",
+    )
+    image = spec.get("template", {}).get("spec", {}).get("containers", [{}])[0].get("image", "")
+    if environment == "local-dev":
+        require(
+            image == "insurance-hub-dashboard-api:1.0.0-local.000000000000",
+            "image identity differs",
+        )
+    else:
+        require(bool(QA_IMAGE.fullmatch(image)), "image identity differs")
     pod = spec.get("template", {}).get("spec", {})
     require(
         pod.get("automountServiceAccountToken") is False
@@ -402,7 +450,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     require(
         container.get("name") == "dashboard-api"
         and container.get("imagePullPolicy")
-        == ("Never" if environment == "local-dev" else "Always")
+        == ("Never" if environment == "local-dev" else "IfNotPresent")
         and container.get("securityContext")
         == {
             "allowPrivilegeEscalation": False,
@@ -415,7 +463,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "limits": {"cpu": "300m", "memory": "256Mi"},
         }
         and container.get("volumeMounts", []) == expected_mounts
-        and container.get("envFrom") == [{"configMapRef": {"name": prefix + "dashboard-config"}}],
+        and container.get("envFrom") == [{"configMapRef": {"name": config["metadata"]["name"]}}],
         "container security or resources differ",
     )
     ports = {(item.get("name"), item.get("containerPort")) for item in container.get("ports", [])}
@@ -450,9 +498,9 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         "writer environment differs",
     )
     probes = {
-        "startupProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 2, 2, 30),
-        "livenessProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 10, 2, 3),
-        "readinessProbe": ({"path": "/readyz", "port": "management", "scheme": "HTTP"}, 5, 2, 2),
+        "startupProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 2, 3, 30),
+        "livenessProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 10, 3, 3),
+        "readinessProbe": ({"path": "/readyz", "port": "management", "scheme": "HTTP"}, 5, 3, 2),
     }
     for name, (http_get, period, timeout, failures) in probes.items():
         require(
@@ -468,12 +516,23 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
 
     business = resource(items, "Service", prefix + "dashboard-api")
     management = resource(items, "Service", prefix + "dashboard-api-management")
+    for service, component in ((business, "api"), (management, "management")):
+        require(
+            labels_include(
+                service.get("metadata", {}).get("labels"),
+                {
+                    "app.kubernetes.io/name": "dashboard-api",
+                    "app.kubernetes.io/instance": "insurance-hub-dashboard-api",
+                    "app.kubernetes.io/component": component,
+                },
+            ),
+            "Service labels differ",
+        )
     require(
         business.get("spec", {}).get("type") == "ClusterIP"
         and business.get("spec", {}).get("ports")
         == [
             {"name": "http", "port": 80, "protocol": "TCP", "targetPort": "http"},
-            {"name": "grpc", "port": 9090, "protocol": "TCP", "targetPort": "grpc"},
         ]
         and management.get("spec", {}).get("type") == "ClusterIP"
         and management.get("spec", {}).get("ports")
@@ -599,31 +658,34 @@ class Target:
         deployment = resource(items, "Deployment", self.deployment)
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
         requested = os.environ.get("DEPLOY_IMAGE_REF", "")
-        if requested:
-            require(self.environment == "local-dev", "DEPLOY_IMAGE_REF is direct-local only")
+        if self.environment == "local-dev":
             require(
-                bool(
-                    re.fullmatch(
-                        r"insurance-hub-dashboard-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}",
-                        requested,
-                    )
-                ),
-                "DEPLOY_IMAGE_REF differs",
+                bool(LOCAL_IMAGE.fullmatch(requested))
+                and not requested.endswith("." + PLACEHOLDER_VERSION[4:]),
+                "select the exact local Dashboard image for the source revision",
             )
+        else:
+            require(not requested, "DEPLOY_IMAGE_REF is direct-local only")
+        if requested:
             version = "git-" + requested.rsplit(".", 1)[1]
             deployment["spec"]["template"]["spec"]["containers"][0]["image"] = requested
             deployment["metadata"].setdefault("labels", {})["app.kubernetes.io/version"] = version
             deployment["spec"]["template"]["metadata"].setdefault("labels", {})[
                 "app.kubernetes.io/version"
             ] = version
-            resource(items, "ConfigMap", f"{self.environment}-dashboard-config")["data"][
-                "SERVICE_VERSION"
-            ] = version
+            config_map(items, f"{self.environment}-")["data"]["SERVICE_VERSION"] = version
             text = yaml.safe_dump_all(items, explicit_start=True, sort_keys=False)
             image = requested
         return text, items, image
 
     def live(self, items: list[dict[str, Any]], *, require_deployment: bool) -> None:
+        """Check ownership before replacement and the complete desired contract after it."""
+
+        def required(labels: dict[str, str]) -> dict[str, str]:
+            if require_deployment:
+                return labels
+            return {key: value for key, value in labels.items() if key in OWNERSHIP_LABELS}
+
         desired_deployment = resource(items, "Deployment", self.deployment)
         desired_container = desired_deployment["spec"]["template"]["spec"]["containers"][0]
         desired_image = desired_container["image"]
@@ -631,15 +693,10 @@ class Target:
         if previous_image:
             require(
                 self.configuration["mode"] == "direct"
-                and bool(
-                    re.fullmatch(
-                        r"insurance-hub-dashboard-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}",
-                        previous_image,
-                    )
-                ),
+                and bool(LOCAL_IMAGE.fullmatch(previous_image)),
                 "DEPLOY_PREVIOUS_IMAGE_REF is valid only for a direct local rollout",
             )
-        desired_config = resource(items, "ConfigMap", f"{self.environment}-dashboard-config")
+        desired_config = config_map(items, f"{self.environment}-")
         allowed_images = {desired_image}
         allowed_versions = {
             desired_deployment.get("metadata", {})
@@ -672,7 +729,7 @@ class Target:
                 actual.get("kind") == kind
                 and actual_metadata.get("name") == name
                 and actual_metadata.get("namespace") == metadata.get("namespace") == self.namespace
-                and labels_include(actual_metadata.get("labels"), expected_labels)
+                and labels_include(actual_metadata.get("labels"), required(expected_labels))
                 and not actual_metadata.get("ownerReferences")
                 and not actual_metadata.get("deletionTimestamp"),
                 f"live {kind}/{name} identity differs from rendered identity",
@@ -708,7 +765,7 @@ class Target:
                 require(
                     spec.get("type") == "ClusterIP"
                     and spec.get("selector") == desired_spec.get("selector")
-                    and spec.get("ports") == desired_spec.get("ports")
+                    and (not require_deployment or spec.get("ports") == desired_spec.get("ports"))
                     and not any(
                         field in spec for field in ("externalIPs", "loadBalancerIP", "externalName")
                     )
@@ -719,7 +776,8 @@ class Target:
 
             if kind == "NetworkPolicy":
                 require(
-                    normalized_policy_spec(actual.get("spec"))
+                    not require_deployment
+                    or normalized_policy_spec(actual.get("spec"))
                     == normalized_policy_spec(desired.get("spec")),
                     f"live NetworkPolicy/{name} differs from rendered policy",
                 )
@@ -730,10 +788,16 @@ class Target:
             actual_spec = actual.get("spec", {})
             require(
                 actual_spec.get("selector") == desired_spec.get("selector")
-                and actual_spec.get("strategy") == desired_spec.get("strategy")
-                and actual_spec.get("minReadySeconds") == desired_spec.get("minReadySeconds")
-                and actual_spec.get("progressDeadlineSeconds")
-                == desired_spec.get("progressDeadlineSeconds")
+                and (
+                    not require_deployment
+                    or (
+                        actual_spec.get("strategy") == desired_spec.get("strategy")
+                        and actual_spec.get("minReadySeconds")
+                        == desired_spec.get("minReadySeconds")
+                        and actual_spec.get("progressDeadlineSeconds")
+                        == desired_spec.get("progressDeadlineSeconds")
+                    )
+                )
                 and actual_spec.get("replicas")
                 in ({desired_spec.get("replicas")} if require_deployment else {0, 1}),
                 f"live Deployment/{name} rollout settings differ",
@@ -749,7 +813,7 @@ class Target:
             require(
                 labels_include(
                     template.get("metadata", {}).get("labels"),
-                    stable_template_labels,
+                    required(stable_template_labels),
                 ),
                 f"live Deployment/{name} Pod identity differs",
             )
@@ -803,14 +867,15 @@ class Target:
                         container.get(field) in allowed_images,
                         f"live Deployment/{name} container image differs",
                     )
-                else:
+                elif require_deployment:
                     require(
                         container.get(field) == desired_container.get(field),
                         f"live Deployment/{name} container {field} differs",
                     )
             for field in ("startupProbe", "livenessProbe", "readinessProbe"):
                 require(
-                    matching_probe(container.get(field), desired_container.get(field)),
+                    not require_deployment
+                    or matching_probe(container.get(field), desired_container.get(field)),
                     f"live Deployment/{name} container {field} differs",
                 )
 
@@ -953,24 +1018,9 @@ def secret_and_image(target: Target, image: str) -> None:
     require(not os.environ.get("DEPLOY_SECRET"), "Dashboard accepts no deployment Secret")
     workload_dependencies(target)
     if target.configuration["mode"] == "flux":
-        require(
-            bool(
-                re.fullmatch(
-                    r"ghcr\.io/igor-baiborodine/insurance-hub/dashboard-api:1\.[0-9]+\.[0-9]+",
-                    image,
-                )
-            ),
-            "QA image tag differs",
-        )
+        require(bool(QA_IMAGE.fullmatch(image)), "QA image tag differs")
         return
-    require(
-        bool(
-            re.fullmatch(
-                r"insurance-hub-dashboard-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}", image
-            )
-        ),
-        "local image tag differs",
-    )
+    require(bool(LOCAL_IMAGE.fullmatch(image)), "local image tag differs")
     details = json.loads(run([os.environ.get("DOCKER", "docker"), "image", "inspect", image]))
     require(len(details) == 1, "local image inspect differs")
     revision = (
@@ -1417,17 +1467,18 @@ def verify(target: Target, items: list[dict[str, Any]]) -> None:
     http_port, management_port, grpc_port = _free_port(), _free_port(), _free_port()
     failures: list[str] = []
     with ExitStack() as forwards:
-        for service, local_port, remote_port in (
-            (target.business, http_port, 80),
-            (target.management, management_port, 8081),
-            (target.business, grpc_port, 9090),
+        for resource_ref, local_port, remote_port in (
+            (f"service/{target.business}", http_port, 80),
+            (f"service/{target.management}", management_port, 8081),
+            # gRPC binds Pod loopback and has no Service port; port-forward reaches it in the Pod.
+            (f"deployment/{target.deployment}", grpc_port, 9090),
         ):
             forwards.enter_context(
                 OwnedPortForward(
                     PortForwardSpec(
                         context=target.context,
                         namespace=target.namespace,
-                        resource=f"service/{service}",
+                        resource=resource_ref,
                         local_port=local_port,
                         remote_port=remote_port,
                     ),

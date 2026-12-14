@@ -7,7 +7,7 @@ spec:
     spec:
       containers:
         - name: dashboard-api
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           env:
             - name: ELASTICSEARCH_USERNAME
               valueFrom:

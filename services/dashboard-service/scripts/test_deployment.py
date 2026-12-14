@@ -119,7 +119,7 @@ def test_local_image_requires_exact_source_identity() -> None:
     "image",
     [
         "insurance-hub-dashboard-api:1.0.0-local.aaaaaaaaaaaa",
-        "ghcr.io/igor-baiborodine/insurance-hub/dashboard-api:1.2.3",
+        "ghcr.io/igor-baiborodine/insurance-hub/dashboard-api:1.2.3@sha256:" + "a" * 64,
     ],
 )
 def test_image_shape_is_bound_to_target_ownership(image: str) -> None:
@@ -362,6 +362,7 @@ def test_verify_runs_rpc_and_access_after_all_http_smokes_fail() -> None:
         namespace="local-dev-all",
         business="local-dev-dashboard-api",
         management="local-dev-dashboard-api-management",
+        deployment="local-dev-dashboard-api",
     )
     forwards = [MagicMock(), MagicMock(), MagicMock()]
     with (
@@ -403,6 +404,7 @@ def test_verify_accepts_empty_and_populated_trend_envelopes(
         namespace="local-dev-all",
         business="local-dev-dashboard-api",
         management="local-dev-dashboard-api-management",
+        deployment="local-dev-dashboard-api",
     )
     forwards = [MagicMock(), MagicMock(), MagicMock()]
     with (
@@ -438,6 +440,7 @@ def test_verify_cleans_every_port_forward_when_direct_rpc_stops(failure: BaseExc
         namespace="local-dev-all",
         business="local-dev-dashboard-api",
         management="local-dev-dashboard-api-management",
+        deployment="local-dev-dashboard-api",
     )
     forwards = [MagicMock(), MagicMock(), MagicMock()]
     with (
@@ -463,7 +466,8 @@ def test_verify_cleans_every_port_forward_when_direct_rpc_stops(failure: BaseExc
         checks.verify(target, [])
 
     assert owner.call_count == 3
-    assert owner.call_args_list[2].args[0].resource == "service/local-dev-dashboard-api"
+    # gRPC binds Pod loopback, so the direct-RPC forward targets the Deployment.
+    assert owner.call_args_list[2].args[0].resource == "deployment/local-dev-dashboard-api"
     assert owner.call_args_list[2].args[0].local_port == 19090
     assert owner.call_args_list[2].args[0].remote_port == 9090
     for forward in forwards:
@@ -571,7 +575,7 @@ def test_render_requires_the_runtime_config_map_linkage() -> None:
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 def test_ordinary_worker_configuration_is_rendered_directly(environment: str) -> None:
     items = checks.documents(checks.render(environment))
-    config = checks.resource(items, "ConfigMap", f"{environment}-dashboard-config")
+    config = checks.config_map(items, f"{environment}-")
     deployment = checks.resource(items, "Deployment", f"{environment}-dashboard-api")
     policy = checks.resource(items, "NetworkPolicy", f"{environment}-dashboard-api")
     container = deployment["spec"]["template"]["spec"]["containers"][0]
@@ -600,7 +604,7 @@ def test_ordinary_worker_configuration_is_rendered_directly(environment: str) ->
 )
 def test_render_rejects_undeclared_runtime_configuration(environment: str, key: str) -> None:
     items = checks.documents(checks.render(environment))
-    config = checks.resource(items, "ConfigMap", f"{environment}-dashboard-config")
+    config = checks.config_map(items, f"{environment}-")
     config["data"][key] = "private-or-undeclared-value"
 
     with pytest.raises(checks.DeploymentError, match="runtime configuration differs"):
@@ -609,7 +613,7 @@ def test_render_rejects_undeclared_runtime_configuration(environment: str, key: 
 
 def test_render_requires_the_application_exporter_timeout_default() -> None:
     items = checks.documents(checks.render("local-dev"))
-    config = checks.resource(items, "ConfigMap", "local-dev-dashboard-config")
+    config = checks.config_map(items, "local-dev-")
     config["data"]["OTEL_EXPORTER_OTLP_TIMEOUT"] = "2000"
 
     with pytest.raises(checks.DeploymentError, match="application default"):
@@ -619,7 +623,7 @@ def test_render_requires_the_application_exporter_timeout_default() -> None:
 @pytest.mark.parametrize("value", [None, "", "Local", "UTC", " GMT"])
 def test_render_requires_the_accepted_sales_trends_time_zone(value: str | None) -> None:
     items = checks.documents(checks.render("local-dev"))
-    config = checks.resource(items, "ConfigMap", "local-dev-dashboard-config")
+    config = checks.config_map(items, "local-dev-")
     if value is None:
         config["data"].pop("SALES_TRENDS_TIME_ZONE")
     else:
@@ -689,7 +693,8 @@ def test_java_edge_identity_requires_the_dedicated_dashboard_marker() -> None:
 def test_live_state_rejects_wrong_resource_identity() -> None:
     items = rendered_resources()
     target, actual = target_with_live_resources(items)
-    actual[("configmap", "local-dev-dashboard-config")]["metadata"]["name"] = "foreign"
+    config_name = checks.config_map(items, "local-dev-")["metadata"]["name"]
+    actual[("configmap", config_name)]["metadata"]["name"] = "foreign"
 
     with pytest.raises(checks.DeploymentError, match="identity differs"):
         target.live(items, require_deployment=True)
@@ -810,6 +815,8 @@ def test_live_state_rejects_foreign_or_drifted_resources(
 ) -> None:
     items = rendered_resources()
     target, actual = target_with_live_resources(items)
+    if kind == "ConfigMap":
+        name = checks.config_map(items, "local-dev-")["metadata"]["name"]
     mutation(actual[(kind.lower(), name)])
 
     with pytest.raises(checks.DeploymentError, match=message):
@@ -921,3 +928,157 @@ def test_deployment_adapter_reports_guard_failure(monkeypatch, capsys) -> None:
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "dashboard-deployment: synthetic guard" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("environment", "image", "message"),
+    [
+        ("local-dev", "", "exact local Dashboard image"),
+        (
+            "local-dev",
+            "insurance-hub-dashboard-api:1.0.0-local.000000000000",
+            "exact local Dashboard image",
+        ),
+        ("qa", "insurance-hub-dashboard-api:1.0.0-local.123456789abc", "direct-local only"),
+    ],
+)
+def test_rendered_requires_exact_image_only_for_local_dev(
+    environment: str, image: str, message: str
+) -> None:
+    # given
+    target = object.__new__(checks.Target)
+    target.environment = environment
+    target.deployment = f"{environment}-dashboard-api"
+
+    # when / then
+    with (
+        patch.dict(os.environ, {"DEPLOY_IMAGE_REF": image}),
+        pytest.raises(checks.DeploymentError, match=message),
+    ):
+        target.rendered()
+
+
+def test_rendered_injects_the_local_source_identity() -> None:
+    # given
+    target = object.__new__(checks.Target)
+    target.environment = "local-dev"
+    target.deployment = "local-dev-dashboard-api"
+    image = "insurance-hub-dashboard-api:1.0.0-local.123456789abc"
+
+    # when
+    with patch.dict(os.environ, {"DEPLOY_IMAGE_REF": image, "PATH": os.environ["PATH"]}):
+        _text, items, rendered_image = target.rendered()
+
+    # then
+    deployment = checks.resource(items, "Deployment", "local-dev-dashboard-api")
+    assert rendered_image == image
+    assert checks.config_map(items, "local-dev-")["data"]["SERVICE_VERSION"] == "git-123456789abc"
+    for labels in (
+        deployment["metadata"]["labels"],
+        deployment["spec"]["template"]["metadata"]["labels"],
+    ):
+        assert labels["app.kubernetes.io/version"] == "git-123456789abc"
+
+
+def test_render_requires_committed_placeholders_and_resolved_qa_identity() -> None:
+    # given
+    local = checks.render("local-dev")
+    qa = checks.render("qa")
+    committed = local.replace("git-000000000000", "git-1a2b3c4d5e6f").replace(
+        "1.0.0-local.000000000000", "1.0.0-local.1a2b3c4d5e6f"
+    )
+    qa_items = checks.documents(qa)
+    qa_version = checks.config_map(qa_items, "qa-")["data"]["SERVICE_VERSION"]
+    qa_image = checks.resource(qa_items, "Deployment", "qa-dashboard-api")["spec"]["template"][
+        "spec"
+    ]["containers"][0]["image"]
+
+    # when / then
+    checks.validate_render("local-dev", local)
+    with pytest.raises(checks.DeploymentError, match="placeholder version"):
+        checks.validate_render("local-dev", committed)
+    with pytest.raises(checks.DeploymentError, match="runtime version is unresolved"):
+        checks.validate_render("qa", qa.replace(qa_version, "git-000000000000"))
+    with pytest.raises(checks.DeploymentError, match="image identity"):
+        checks.validate_render("qa", qa.replace(qa_image, qa_image.split("@", 1)[0], 1))
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+@pytest.mark.parametrize("label", ["app.kubernetes.io/part-of", "environment"])
+def test_render_requires_common_template_labels(environment: str, label: str) -> None:
+    # given
+    items = checks.documents(checks.render(environment))
+    deployment = checks.resource(items, "Deployment", f"{environment}-dashboard-api")
+    deployment["spec"]["template"]["metadata"]["labels"].pop(label)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="workload identity or version"):
+        checks.validate_render(environment, yaml.safe_dump_all(items))
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_render_keeps_grpc_on_loopback_with_hashed_config_and_probe_margin(
+    environment: str,
+) -> None:
+    # given
+    rendered = checks.render(environment)
+    name = checks.config_map(checks.documents(rendered), f"{environment}-")["metadata"]["name"]
+    fixed = rendered.replace(name, f"{environment}-dashboard-config")
+    tight = rendered.replace("timeoutSeconds: 3", "timeoutSeconds: 2", 1)
+    exposed = rendered.replace("GRPC_ADDR: 127.0.0.1:9090", "GRPC_ADDR: 0.0.0.0:9090")
+    items = checks.documents(rendered)
+    checks.resource(items, "Service", f"{environment}-dashboard-api")["spec"]["ports"].append(
+        {"name": "grpc", "port": 9090, "protocol": "TCP", "targetPort": "grpc"}
+    )
+    service_grpc = yaml.safe_dump_all(items)
+    items = checks.documents(rendered)
+    checks.resource(items, "NetworkPolicy", f"{environment}-dashboard-api")["spec"]["ingress"][0][
+        "ports"
+    ].append({"port": 9090, "protocol": "TCP"})
+    ingress_grpc = yaml.safe_dump_all(items)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="generated Dashboard ConfigMap"):
+        checks.validate_render(environment, fixed)
+    with pytest.raises(checks.DeploymentError, match="Probe differs"):
+        checks.validate_render(environment, tight)
+    with pytest.raises(checks.DeploymentError, match="runtime configuration differs"):
+        checks.validate_render(environment, exposed)
+    with pytest.raises(checks.DeploymentError, match="private Service exposure differs"):
+        checks.validate_render(environment, service_grpc)
+    with pytest.raises(checks.DeploymentError, match="NetworkPolicy admission differs"):
+        checks.validate_render(environment, ingress_grpc)
+
+
+def test_live_state_accepts_spec_changes_only_before_replacement() -> None:
+    # given the previous manifests: no Service instance label, no common template labels,
+    # a gRPC Service port, gRPC ingress and 2s probe timeouts.
+    items = rendered_resources()
+    target, actual = target_with_live_resources(items)
+    service = actual[("service", "local-dev-dashboard-api")]
+    service["metadata"]["labels"].pop("app.kubernetes.io/instance")
+    service["spec"]["ports"].append(
+        {"name": "grpc", "port": 9090, "protocol": "TCP", "targetPort": "grpc"}
+    )
+    actual[("networkpolicy", "local-dev-dashboard-api")]["spec"]["ingress"][0]["ports"].append(
+        {"port": 9090, "protocol": "TCP"}
+    )
+    template = actual[("deployment", "local-dev-dashboard-api")]["spec"]["template"]
+    template["metadata"]["labels"].pop("app.kubernetes.io/part-of")
+    template["spec"]["containers"][0]["readinessProbe"]["timeoutSeconds"] = 2
+
+    with patch.dict(os.environ, {}, clear=True):
+        # when / then the replacement may change them, but status requires the new contract.
+        target.live(items, require_deployment=False)
+        with pytest.raises(checks.DeploymentError, match="identity differs"):
+            target.live(items, require_deployment=True)
+        service["metadata"]["labels"]["app.kubernetes.io/instance"] = "insurance-hub-dashboard-api"
+        with pytest.raises(checks.DeploymentError, match="drift or external exposure"):
+            target.live(items, require_deployment=True)
+
+        # given a same-name Service owned by another component.
+        service["metadata"]["labels"]["app.kubernetes.io/name"] = "foreign-api"
+
+        # when / then ownership is still required before replacement.
+        with pytest.raises(checks.DeploymentError, match="identity differs"):
+            target.live(items, require_deployment=False)

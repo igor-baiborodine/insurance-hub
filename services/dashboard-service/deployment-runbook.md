@@ -33,8 +33,9 @@ Use catalog service `dashboard` only. Local development uses context
 `local-dev-insurance-hub`. QA uses context `qa-insurance-hub`, service namespace `qa-svc`, data
 namespace `qa-data` and the shared Flux source on branch `main` at `./k8s/overlays/qa/svc`.
 
-The Go resources are `dashboard-api`, `dashboard-api-management`, `dashboard-config` and the
-`dashboard-api` NetworkPolicy after the environment prefix is applied. The protected Java
+The Go resources are `dashboard-api`, `dashboard-api-management`, the generated
+`dashboard-config-<hash>` ConfigMap and the `dashboard-api` NetworkPolicy after the environment
+prefix is applied. The protected Java
 Deployment and Service are both named `dashboard-api-legacy` after the same prefix.
 
 The Go Deployment uses `Recreate`; registration ownership must never use a surging rollout. The

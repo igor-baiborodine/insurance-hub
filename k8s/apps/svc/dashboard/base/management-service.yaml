@@ -4,6 +4,7 @@ metadata:
   name: dashboard-api-management
   labels:
     app.kubernetes.io/name: dashboard-api
+    app.kubernetes.io/instance: insurance-hub-dashboard-api
     app.kubernetes.io/component: management
 spec:
   type: ClusterIP

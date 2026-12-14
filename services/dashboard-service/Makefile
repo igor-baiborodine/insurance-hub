@@ -187,6 +187,12 @@ deploy-test-tooling: python-toolchain-check ## Exercise fail-closed Dashboard de
 		scripts/test_deployment.py::test_java_edge_identity_requires_the_dedicated_dashboard_marker \
 		scripts/test_deployment.py::test_live_state_rejects_wrong_resource_identity \
 		scripts/test_deployment.py::test_live_state_accepts_the_complete_rendered_contract \
+		scripts/test_deployment.py::test_rendered_requires_exact_image_only_for_local_dev \
+		scripts/test_deployment.py::test_rendered_injects_the_local_source_identity \
+		scripts/test_deployment.py::test_render_requires_committed_placeholders_and_resolved_qa_identity \
+		scripts/test_deployment.py::test_render_requires_common_template_labels \
+		scripts/test_deployment.py::test_render_keeps_grpc_on_loopback_with_hashed_config_and_probe_margin \
+		scripts/test_deployment.py::test_live_state_accepts_spec_changes_only_before_replacement \
 		scripts/test_event_integration.py::test_main_passes_only_exact_ordinary_coordinates_to_go \
 		scripts/test_disposable_command.py \
 		scripts/test_disposable_deployment.py \
