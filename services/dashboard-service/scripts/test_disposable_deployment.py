@@ -19,9 +19,7 @@ def test_registration_render_uses_only_ordinary_coordinates() -> None:
         workers_enabled=True,
     )
 
-    config = disposable_deployment.checks.resource(
-        items, "ConfigMap", "local-dev-dashboard-config"
-    )["data"]
+    config = disposable_deployment.checks.config_map(items, "local-dev-")["data"]
     deployment = disposable_deployment.checks.resource(
         items, "Deployment", "local-dev-dashboard-api"
     )

@@ -684,10 +684,8 @@ def render(
     deployment["spec"]["template"]["metadata"].setdefault("labels", {})[
         "app.kubernetes.io/version"
     ] = version
-    checks.resource(items, "ConfigMap", "local-dev-dashboard-config")["data"]["SERVICE_VERSION"] = (
-        version
-    )
-    config = checks.resource(items, "ConfigMap", "local-dev-dashboard-config")["data"]
+    config = checks.config_map(items, "local-dev-")["data"]
+    config["SERVICE_VERSION"] = version
     for name in (
         "EVENT_WORKERS_ENABLED",
         "KAFKA_BROKERS",
@@ -967,13 +965,13 @@ def setup_kafka(cluster: Cluster, image: str) -> bytes:
     return certificates["ca.crt"]
 
 
-def forwarded_service(cluster: Cluster, service: str, remote_port: int):
+def forwarded_service(cluster: Cluster, service: str, remote_port: int, kind: str = "service"):
     port = loopback_port()
     return OwnedPortForward(
         PortForwardSpec(
             context=CONTEXT,
             namespace=cluster.namespace,
-            resource=f"service/{service}",
+            resource=f"{kind}/{service}",
             local_port=port,
             remote_port=remote_port,
         ),
@@ -1469,7 +1467,8 @@ def require_go_test_passed(output: str, test_name: str) -> None:
 
 
 def direct_rpc(cluster: Cluster) -> None:
-    with forwarded_service(cluster, "local-dev-dashboard-api", 9090) as port:
+    # gRPC binds Pod loopback and has no Service port; port-forward reaches it in the Pod.
+    with forwarded_service(cluster, "local-dev-dashboard-api", 9090, "deployment") as port:
 
         def reachable() -> bool:
             try:
@@ -1750,7 +1749,8 @@ def safe_state_record(state: StateSnapshot) -> dict[str, Any]:
 
 def deployment_configuration_sha256(cluster: Cluster) -> str:
     deployment = cluster.json("get", "deployment", "local-dev-dashboard-api")
-    config = cluster.json("get", "configmap", "local-dev-dashboard-config")
+    reference = deployment["spec"]["template"]["spec"]["containers"][0]["envFrom"][0]
+    config = cluster.json("get", "configmap", reference["configMapRef"]["name"])
     selected = {
         "template": deployment.get("spec", {}).get("template"),
         "config": config.get("data"),

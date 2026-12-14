@@ -13,6 +13,7 @@ images:
   - name: insurance-hub-dashboard-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/dashboard-api
     newTag: 1.7.7
+    digest: sha256:9629142c582714cadfd73316cb9a6451b42be2898d8798cb871588e2cc5122fb
 configMapGenerator:
   - name: dashboard-config
     behavior: merge
