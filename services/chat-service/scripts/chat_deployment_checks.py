@@ -35,6 +35,13 @@ from scripts.python.process_runner import CommandError, run_command  # noqa: E40
 SERVICE = "chat"
 EXPECTED_KINDS = {"ConfigMap", "Deployment", "Service", "NetworkPolicy"}
 ROLLOUT_TIMEOUT_SECONDS = {"local-dev": 180, "qa": 600}
+PLACEHOLDER_VERSION = "git-000000000000"
+# Before replacement, live objects need only these ownership labels; the rest may be added.
+OWNERSHIP_LABELS = {"app.kubernetes.io/name", "app.kubernetes.io/component", "environment"}
+QA_IMAGE = re.compile(
+    r"ghcr\.io/igor-baiborodine/insurance-hub/chat-api:1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"
+)
+LOCAL_IMAGE = re.compile(r"insurance-hub-chat-api:1\.0\.0-local\.[0-9a-f]{12}")
 EXPECTED_CHAT_ROUTES = {
     "local-dev": "http://local-dev-chat-api.local-dev-all.svc.cluster.local",
     "qa": "http://qa-chat-api.qa-svc.svc.cluster.local",
@@ -79,6 +86,19 @@ def resource(items: list[dict[str, Any]], kind: str, name: str) -> dict[str, Any
         if item.get("kind") == kind and item.get("metadata", {}).get("name") == name
     ]
     require(len(matches) == 1, f"expected exactly one {kind}/{name}")
+    return matches[0]
+
+
+def config_map(items: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
+    """Resolve the one generated ConfigMap, whose name carries a content hash."""
+    pattern = re.compile(re.escape(prefix + "chat-config-") + r"[a-z0-9]{10}")
+    matches = [
+        item
+        for item in items
+        if item.get("kind") == "ConfigMap"
+        and pattern.fullmatch(str(item.get("metadata", {}).get("name", "")))
+    ]
+    require(len(matches) == 1, "expected exactly one generated Chat ConfigMap")
     return matches[0]
 
 
@@ -182,8 +202,9 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     require({item.get("kind") for item in items} == EXPECTED_KINDS, "resource kinds differ")
     require(len(items) == 5, "Chat resource inventory differs")
     prefix = f"{environment}-"
+    config = config_map(items, prefix)
     expected_names = {
-        "ConfigMap": {prefix + "chat-config"},
+        "ConfigMap": {config["metadata"]["name"]},
         "Deployment": {prefix + "chat-api"},
         "Service": {prefix + "chat-api", prefix + "chat-api-management"},
         "NetworkPolicy": {prefix + "chat-api"},
@@ -208,7 +229,6 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "resource labels differ",
         )
 
-    config = resource(items, "ConfigMap", prefix + "chat-config")
     data = config.get("data", {})
     expected_config = {
         "SERVICE_NAME": "chat-service",
@@ -236,10 +256,14 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     )
     require(data == expected_config, "runtime configuration differs")
     version = data.get("SERVICE_VERSION", "")
-    require(
-        bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and set(version[4:]) != {"0"},
-        "runtime version is unresolved",
-    )
+    if environment == "local-dev":
+        # The direct deploy path injects the source-derived version and image.
+        require(version == PLACEHOLDER_VERSION, "local-dev must commit the placeholder version")
+    else:
+        require(
+            bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and version != PLACEHOLDER_VERSION,
+            "runtime version is unresolved",
+        )
 
     deployment = resource(items, "Deployment", prefix + "chat-api")
     spec = deployment.get("spec", {})
@@ -253,8 +277,15 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     selector = {"app.kubernetes.io/name": "chat-api", "app.kubernetes.io/component": "api"}
     require(spec.get("selector", {}).get("matchLabels") == selector, "workload selector differs")
     template = spec.get("template", {})
+    workload_labels = {
+        **selector,
+        "app.kubernetes.io/instance": "insurance-hub-chat-api",
+        "app.kubernetes.io/part-of": "insurance-hub",
+        "app.kubernetes.io/managed-by": "kustomize",
+        "environment": environment,
+    }
     require(
-        labels_include(template.get("metadata", {}).get("labels"), selector)
+        labels_include(template.get("metadata", {}).get("labels"), workload_labels)
         and deployment.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/version")
         == version
         and template.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/version")
@@ -291,17 +322,10 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "image identity differs",
         )
     else:
-        require(
-            bool(
-                re.fullmatch(
-                    r"ghcr\.io/igor-baiborodine/insurance-hub/chat-api:1\.[0-9]+\.[0-9]+",
-                    image,
-                )
-            ),
-            "image identity differs",
-        )
+        require(bool(QA_IMAGE.fullmatch(image)), "image identity differs")
     require(
-        container.get("imagePullPolicy") == ("Never" if environment == "local-dev" else "Always")
+        container.get("imagePullPolicy")
+        == ("Never" if environment == "local-dev" else "IfNotPresent")
         and container.get("securityContext")
         == {
             "allowPrivilegeEscalation": False,
@@ -320,13 +344,13 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
                 "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}},
             }
         ]
-        and container.get("envFrom") == [{"configMapRef": {"name": prefix + "chat-config"}}],
+        and container.get("envFrom") == [{"configMapRef": {"name": config["metadata"]["name"]}}],
         "container security, ports or configuration differs",
     )
     expected_probes = {
-        "startupProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 2, 2, 30),
-        "livenessProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 10, 2, 3),
-        "readinessProbe": ({"path": "/readyz", "port": "management", "scheme": "HTTP"}, 5, 2, 2),
+        "startupProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 2, 3, 30),
+        "livenessProbe": ({"path": "/livez", "port": "management", "scheme": "HTTP"}, 10, 3, 3),
+        "readinessProbe": ({"path": "/readyz", "port": "management", "scheme": "HTTP"}, 5, 3, 2),
     }
     for name, (http_get, period, timeout, failures) in expected_probes.items():
         require(
@@ -342,6 +366,18 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
 
     business = resource(items, "Service", prefix + "chat-api")
     management = resource(items, "Service", prefix + "chat-api-management")
+    for service, component in ((business, "api"), (management, "management")):
+        require(
+            labels_include(
+                service.get("metadata", {}).get("labels"),
+                {
+                    "app.kubernetes.io/name": "chat-api",
+                    "app.kubernetes.io/instance": "insurance-hub-chat-api",
+                    "app.kubernetes.io/component": component,
+                },
+            ),
+            "Service labels differ",
+        )
     require(
         business.get("spec", {}).get("type") == "ClusterIP"
         and business.get("spec", {}).get("selector") == selector
@@ -413,30 +449,36 @@ class Target:
         deployment = resource(items, "Deployment", self.deployment)
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
         requested = os.environ.get("DEPLOY_IMAGE_REF", "")
-        if requested:
-            require(self.environment == "local-dev", "DEPLOY_IMAGE_REF is direct-local only")
+        if self.environment == "local-dev":
             require(
-                bool(
-                    re.fullmatch(r"insurance-hub-chat-api:1\.0\.0-local\.[0-9a-f]{12}", requested)
-                ),
-                "DEPLOY_IMAGE_REF differs",
+                bool(LOCAL_IMAGE.fullmatch(requested))
+                and not requested.endswith("." + PLACEHOLDER_VERSION[4:]),
+                "select the exact local Chat image for the source revision",
             )
+        else:
+            require(not requested, "DEPLOY_IMAGE_REF is direct-local only")
+        if requested:
             version = "git-" + requested.rsplit(".", 1)[1]
             deployment["spec"]["template"]["spec"]["containers"][0]["image"] = requested
             deployment["metadata"]["labels"]["app.kubernetes.io/version"] = version
             deployment["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/version"] = (
                 version
             )
-            resource(items, "ConfigMap", f"{self.environment}-chat-config")["data"][
-                "SERVICE_VERSION"
-            ] = version
+            config_map(items, f"{self.environment}-")["data"]["SERVICE_VERSION"] = version
             text = yaml.safe_dump_all(items, explicit_start=True, sort_keys=False)
             image = requested
         return text, items, image
 
     def live(self, items: list[dict[str, Any]], *, require_deployment: bool) -> None:
+        """Check ownership before replacement and the complete desired contract after it."""
+
+        def required(labels: dict[str, str]) -> dict[str, str]:
+            if require_deployment:
+                return labels
+            return {key: value for key, value in labels.items() if key in OWNERSHIP_LABELS}
+
         desired_deployment = resource(items, "Deployment", self.deployment)
-        desired_config = resource(items, "ConfigMap", f"{self.environment}-chat-config")
+        desired_config = config_map(items, f"{self.environment}-")
         desired_image = desired_deployment["spec"]["template"]["spec"]["containers"][0]["image"]
         desired_version = desired_config["data"]["SERVICE_VERSION"]
         previous_image = os.environ.get("DEPLOY_PREVIOUS_IMAGE_REF", "")
@@ -473,7 +515,9 @@ class Target:
                 actual.get("kind") == kind
                 and actual.get("metadata", {}).get("name") == name
                 and actual.get("metadata", {}).get("namespace") == self.namespace
-                and labels_include(actual.get("metadata", {}).get("labels"), stable_labels)
+                and labels_include(
+                    actual.get("metadata", {}).get("labels"), required(stable_labels)
+                )
                 and not actual.get("metadata", {}).get("ownerReferences")
                 and not actual.get("metadata", {}).get("deletionTimestamp"),
                 f"live {kind}/{name} identity differs",
@@ -494,10 +538,15 @@ class Target:
                 require(
                     observed.get("replicas") in ({1} if require_deployment else {0, 1})
                     and observed.get("selector") == expected.get("selector")
-                    and observed.get("strategy") == expected.get("strategy")
-                    and observed.get("minReadySeconds") == expected.get("minReadySeconds")
-                    and observed.get("progressDeadlineSeconds")
-                    == expected.get("progressDeadlineSeconds"),
+                    and (
+                        not require_deployment
+                        or (
+                            observed.get("strategy") == expected.get("strategy")
+                            and observed.get("minReadySeconds") == expected.get("minReadySeconds")
+                            and observed.get("progressDeadlineSeconds")
+                            == expected.get("progressDeadlineSeconds")
+                        )
+                    ),
                     f"live Deployment/{name} rollout settings differ",
                 )
                 expected_template = expected.get("template", {})
@@ -512,7 +561,7 @@ class Target:
                 require(
                     labels_include(
                         observed_template.get("metadata", {}).get("labels"),
-                        expected_labels,
+                        required(expected_labels),
                     ),
                     f"live Deployment/{name} workload labels differ",
                 )
@@ -571,14 +620,15 @@ class Target:
                             observed_container.get(field) in allowed_image_versions,
                             f"live Deployment/{name} container image differs",
                         )
-                    else:
+                    elif require_deployment:
                         require(
                             observed_container.get(field) == expected_container.get(field),
                             f"live Deployment/{name} container {field} differs",
                         )
                 for field in ("startupProbe", "livenessProbe", "readinessProbe"):
                     require(
-                        matching_probe(
+                        not require_deployment
+                        or matching_probe(
                             observed_container.get(field), expected_container.get(field)
                         ),
                         f"live Deployment/{name} container {field} differs",
@@ -594,7 +644,7 @@ class Target:
                 require(
                     observed.get("type") == "ClusterIP"
                     and observed.get("selector") == expected.get("selector")
-                    and observed.get("ports") == expected.get("ports")
+                    and (not require_deployment or observed.get("ports") == expected.get("ports"))
                     and not any(
                         field in observed
                         for field in ("externalIPs", "loadBalancerIP", "externalName")
@@ -612,7 +662,7 @@ class Target:
                 }
                 observed_version = actual_data.get("SERVICE_VERSION", "")
                 require(
-                    actual_stable_data == desired_stable_data
+                    (not require_deployment or actual_stable_data == desired_stable_data)
                     and observed_version in allowed_image_versions.values()
                     and not actual.get("binaryData")
                     and actual.get("immutable") in (None, False),
@@ -622,8 +672,11 @@ class Target:
             else:
                 require(
                     kind == "NetworkPolicy"
-                    and normalized_policy_spec(actual.get("spec"))
-                    == normalized_policy_spec(desired.get("spec")),
+                    and (
+                        not require_deployment
+                        or normalized_policy_spec(actual.get("spec"))
+                        == normalized_policy_spec(desired.get("spec"))
+                    ),
                     f"live {kind}/{name} differs",
                 )
 
@@ -643,11 +696,7 @@ def secret_and_image(target: Target, image: str) -> None:
     require(not os.environ.get("DEPLOY_SECRET"), "Chat accepts no deployment Secret")
     if target.configuration["mode"] == "flux":
         require(
-            bool(
-                re.fullmatch(
-                    r"ghcr\.io/igor-baiborodine/insurance-hub/chat-api:1\.[0-9]+\.[0-9]+", image
-                )
-            ),
+            bool(QA_IMAGE.fullmatch(image)),
             "QA image tag differs",
         )
         return

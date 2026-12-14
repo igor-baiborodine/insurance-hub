@@ -12,13 +12,13 @@ resources:
 images:
   - name: insurance-hub-chat-api
     newName: insurance-hub-chat-api
-    newTag: 1.0.0-local.1a5c95f7e8d5
+    newTag: 1.0.0-local.000000000000
 configMapGenerator:
   - name: chat-config
     behavior: merge
     literals:
       - DEPLOYMENT_ENVIRONMENT=local-dev
-      - SERVICE_VERSION=git-1a5c95f7e8d5
+      - SERVICE_VERSION=git-000000000000
 patches:
   - path: deployment-patch.yaml
     target:

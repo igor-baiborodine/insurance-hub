@@ -74,7 +74,7 @@ def test_prepared_resources_rewrite_owned_identity_and_default_deny() -> None:
     deployment = checks.resource(items, "Deployment", "local-dev-chat-api")
     assert deployment["spec"]["template"]["spec"]["containers"][0]["image"] == image
     assert deployment["metadata"]["labels"]["app.kubernetes.io/version"] == "git-aaaaaaaaaaaa"
-    config = checks.resource(items, "ConfigMap", "local-dev-chat-config")
+    config = checks.config_map(items, "local-dev-")
     assert config["data"]["SERVICE_VERSION"] == "git-aaaaaaaaaaaa"
     policy = checks.resource(items, "NetworkPolicy", "local-dev-chat-api")
     assert policy["spec"]["ingress"] == []

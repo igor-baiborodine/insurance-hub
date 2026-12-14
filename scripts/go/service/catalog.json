@@ -422,7 +422,8 @@
             "sharedPath": "./k8s/overlays/qa/svc",
             "branch": "main",
             "activationKustomization": "k8s/overlays/qa/svc/kustomization.yaml",
-            "activationResource": "./chat"
+            "activationResource": "./chat",
+            "pinDigest": true
           }
         }
       }

@@ -113,7 +113,7 @@ def test_render_rejects_replica_port_and_security_mutations(mutation, message: s
 def test_render_requires_the_application_exporter_timeout_default() -> None:
     # given
     items = checks.documents(checks.render("local-dev"))
-    config = checks.resource(items, "ConfigMap", "local-dev-chat-config")
+    config = checks.config_map(items, "local-dev-")
     config["data"]["OTEL_EXPORTER_OTLP_TIMEOUT"] = "2s"
 
     # when / then
@@ -149,24 +149,58 @@ def test_render_allows_only_web_vue_ingress(environment: str, mutation) -> None:
         checks.validate_render(environment, yaml.safe_dump_all(weakened))
 
 
-def test_render_rejects_placeholder_and_mismatched_versions() -> None:
+def test_render_requires_committed_placeholders_and_matching_versions() -> None:
     # given
-    rendered = checks.render("local-dev")
+    local = checks.render("local-dev")
+    qa = checks.render("qa")
+    committed = local.replace("git-000000000000", "git-1a2b3c4d5e6f").replace(
+        "1.0.0-local.000000000000", "1.0.0-local.1a2b3c4d5e6f"
+    )
+    qa_version = checks.config_map(checks.documents(qa), "qa-")["data"]["SERVICE_VERSION"]
 
     # when / then
+    checks.validate_render("local-dev", local)
+    with pytest.raises(checks.DeploymentError, match="placeholder version"):
+        checks.validate_render("local-dev", committed)
     with pytest.raises(checks.DeploymentError, match="runtime version"):
-        checks.validate_render(
-            "local-dev", rendered.replace("git-1a5c95f7e8d5", "git-000000000000")
-        )
+        checks.validate_render("qa", qa.replace(qa_version, "git-000000000000"))
     with pytest.raises(checks.DeploymentError, match="workload identity or version"):
         checks.validate_render(
             "local-dev",
-            rendered.replace(
-                "app.kubernetes.io/version: git-1a5c95f7e8d5",
+            local.replace(
+                "app.kubernetes.io/version: git-000000000000",
                 "app.kubernetes.io/version: git-aaaaaaaaaaaa",
                 1,
             ),
         )
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+@pytest.mark.parametrize("label", ["app.kubernetes.io/part-of", "environment"])
+def test_render_requires_common_template_labels(environment: str, label: str) -> None:
+    # given
+    items = checks.documents(checks.render(environment))
+    deployment = checks.resource(items, "Deployment", f"{environment}-chat-api")
+    deployment["spec"]["template"]["metadata"]["labels"].pop(label)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="workload identity or version"):
+        checks.validate_render(environment, yaml.safe_dump_all(items))
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_render_requires_hashed_config_and_probe_margin(environment: str) -> None:
+    # given
+    rendered = checks.render(environment)
+    name = checks.config_map(checks.documents(rendered), f"{environment}-")["metadata"]["name"]
+    fixed = rendered.replace(name, f"{environment}-chat-config")
+    tight = rendered.replace("timeoutSeconds: 3", "timeoutSeconds: 2", 1)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="generated Chat ConfigMap"):
+        checks.validate_render(environment, fixed)
+    with pytest.raises(checks.DeploymentError, match="Probe differs"):
+        checks.validate_render(environment, tight)
 
 
 def test_qa_render_allows_only_dns_and_alloy_egress() -> None:
@@ -190,17 +224,22 @@ def test_qa_render_accepts_canonical_future_release_tag() -> None:
     items = checks.documents(rendered)
     deployment = checks.resource(items, "Deployment", "qa-chat-api")
     current_image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
-    repository, version = current_image.rsplit(":", 1)
+    reference, digest = current_image.split("@", 1)
+    repository, version = reference.rsplit(":", 1)
     major, minor, patch_version = (int(part) for part in version.split("."))
     future_release = rendered.replace(
-        current_image, f"{repository}:{major}.{minor}.{patch_version + 1}", 1
+        current_image, f"{repository}:{major}.{minor}.{patch_version + 1}@sha256:{'e' * 64}", 1
     )
-    invalid_release = rendered.replace(current_image, f"{repository}:2.{minor}.{patch_version}", 1)
+    invalid_release = rendered.replace(
+        current_image, f"{repository}:2.{minor}.{patch_version}@{digest}", 1
+    )
+    tag_only = rendered.replace(current_image, reference, 1)
 
     # when / then
     checks.validate_render("qa", future_release)
-    with pytest.raises(checks.DeploymentError, match="image identity"):
-        checks.validate_render("qa", invalid_release)
+    for release in (invalid_release, tag_only):
+        with pytest.raises(checks.DeploymentError, match="image identity"):
+            checks.validate_render("qa", release)
 
 
 def test_qa_aggregate_accepts_only_the_final_go_state() -> None:
@@ -392,7 +431,8 @@ def predecessor_live_state() -> tuple[
     deployment_item["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/version"] = (
         previous_version
     )
-    actual[("configmap", "local-dev-chat-config")]["data"]["SERVICE_VERSION"] = previous_version
+    config_name = checks.config_map(items, "local-dev-")["metadata"]["name"]
+    actual[("configmap", config_name)]["data"]["SERVICE_VERSION"] = previous_version
     target = object.__new__(checks.Target)
     target.environment = "local-dev"
     target.namespace = "local-dev-all"
@@ -411,6 +451,64 @@ def test_live_state_accepts_declared_predecessor_only_before_replacement() -> No
         target.live(items, require_deployment=False)
         with pytest.raises(checks.DeploymentError, match="differs"):
             target.live(items, require_deployment=True)
+
+
+def test_live_state_accepts_spec_changes_only_before_replacement() -> None:
+    # given
+    items, target, actual, previous_image = predecessor_live_state()
+    service = actual[("service", "local-dev-chat-api")]
+    service["metadata"]["labels"].pop("app.kubernetes.io/instance")
+    template = actual[("deployment", "local-dev-chat-api")]["spec"]["template"]
+    template["metadata"]["labels"].pop("app.kubernetes.io/part-of")
+    container = template["spec"]["containers"][0]
+    container["envFrom"] = [{"configMapRef": {"name": "local-dev-chat-config"}}]
+    container["readinessProbe"]["timeoutSeconds"] = 2
+
+    # when / then
+    with patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True):
+        target.live(items, require_deployment=False)
+    service["metadata"]["labels"]["app.kubernetes.io/name"] = "foreign-api"
+    with (
+        patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True),
+        pytest.raises(checks.DeploymentError, match="identity differs"),
+    ):
+        target.live(items, require_deployment=False)
+
+
+def test_live_state_requires_the_complete_contract_after_replacement() -> None:
+    # given
+    items = checks.validate_render("local-dev", checks.render("local-dev"))
+    actual = {(item["kind"].lower(), item["metadata"]["name"]): deepcopy(item) for item in items}
+    actual[("deployment", "local-dev-chat-api")]["status"] = {"availableReplicas": 1}
+    actual[("service", "local-dev-chat-api")]["metadata"]["labels"].pop(
+        "app.kubernetes.io/instance"
+    )
+    stale = deepcopy(actual)
+    stale[("deployment", "local-dev-chat-api")]["spec"]["template"]["spec"]["containers"][0][
+        "readinessProbe"
+    ]["timeoutSeconds"] = 2
+    stale[("service", "local-dev-chat-api")]["metadata"]["labels"]["app.kubernetes.io/instance"] = (
+        "insurance-hub-chat-api"
+    )
+    target = object.__new__(checks.Target)
+    target.environment = "local-dev"
+    target.namespace = "local-dev-all"
+    target.deployment = "local-dev-chat-api"
+    target.configuration = {"mode": "direct"}
+    target.json = Mock(side_effect=lambda _get, kind, name, _ignore: actual[(kind, name)])
+
+    # when / then
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        pytest.raises(checks.DeploymentError, match="identity differs"),
+    ):
+        target.live(items, require_deployment=True)
+    target.json = Mock(side_effect=lambda _get, kind, name, _ignore: stale[(kind, name)])
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        pytest.raises(checks.DeploymentError, match="readinessProbe differs"),
+    ):
+        target.live(items, require_deployment=True)
 
 
 @pytest.mark.parametrize(
@@ -435,8 +533,8 @@ def test_live_state_rejects_invalid_predecessor(previous_image: str) -> None:
 def test_live_state_rejects_mixed_predecessor_version_identity() -> None:
     # given
     items, target, actual, previous_image = predecessor_live_state()
-    desired = checks.resource(items, "ConfigMap", "local-dev-chat-config")
-    actual[("configmap", "local-dev-chat-config")]["data"]["SERVICE_VERSION"] = desired["data"][
+    desired = checks.config_map(items, "local-dev-")
+    actual[("configmap", desired["metadata"]["name"])]["data"]["SERVICE_VERSION"] = desired["data"][
         "SERVICE_VERSION"
     ]
 
