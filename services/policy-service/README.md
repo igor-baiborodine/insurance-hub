@@ -369,8 +369,8 @@ availability is not part of readiness: an unreachable provider fails only the af
 
 The Agent Portal Gateway owns authentication and supplies the authenticated principal as the agent
 login when it issues a policy. Policy does not trust a conflicting login submitted by the caller.
-The private Kubernetes Service is a ClusterIP selected only by Policy Pods, and its network policy
-allows business HTTP only from the intended gateway Pods.
+The private Kubernetes business and management Services are ClusterIPs selected only by Policy
+Pods, and the network policy allows business HTTP only from the intended gateway Pods.
 
 ```mermaid
 flowchart TD

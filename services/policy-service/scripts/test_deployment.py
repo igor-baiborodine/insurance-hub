@@ -101,6 +101,81 @@ def test_local_render_mounts_only_the_writer_database_path(defect: str) -> None:
         policy.validate_render("local-dev", yaml.safe_dump_all(items.values()))
 
 
+@pytest.mark.parametrize(
+    "environment,pull_policy", [("local-dev", "Never"), ("qa", "IfNotPresent")]
+)
+def test_render_follows_the_common_conventions(environment: str, pull_policy: str) -> None:
+    # given / when
+    items = policy.validate_render(environment, policy.render(environment))
+
+    # then
+    config_name = items["ConfigMap"]["metadata"]["name"]
+    assert config_name.startswith(f"{environment}-policy-config-")
+    assert len(config_name) == len(f"{environment}-policy-config-") + 10
+    template = items["Deployment"]["spec"]["template"]
+    container = template["spec"]["containers"][0]
+    assert container["envFrom"] == [{"configMapRef": {"name": config_name}}]
+    assert container["imagePullPolicy"] == pull_policy
+    assert {
+        container[probe]["timeoutSeconds"]
+        for probe in ("startupProbe", "livenessProbe", "readinessProbe")
+    } == {3}
+    assert items["ConfigMap"]["data"]["PROBE_TIMEOUT"] == "2s"
+    assert template["metadata"]["labels"]["app.kubernetes.io/part-of"] == "insurance-hub"
+    assert template["metadata"]["labels"]["environment"] == environment
+    assert items["Deployment"]["spec"]["strategy"] == {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0},
+    }
+    management = items["ManagementService"]
+    assert management["metadata"]["name"] == f"{environment}-policy-api-management"
+    assert management["spec"]["ports"] == [
+        {"name": "management", "port": 8081, "targetPort": "management", "protocol": "TCP"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "resolved local version",
+        "missing template label",
+        "management port",
+        "fixed ConfigMap name",
+        "probe margin",
+        "pull policy",
+        "Recreate rollout",
+    ],
+)
+def test_local_render_rejects_common_convention_defects(defect: str) -> None:
+    # given
+    items = policy.validate_render("local-dev", policy.render("local-dev"))
+    deployment = items["Deployment"]
+    template = deployment["spec"]["template"]
+    container = template["spec"]["containers"][0]
+    if defect == "resolved local version":
+        items["ConfigMap"]["data"]["SERVICE_VERSION"] = "git-1a2b3c4d5e6f"
+        for metadata in (deployment["metadata"], template["metadata"]):
+            metadata["labels"][policy.VERSION_LABEL] = "git-1a2b3c4d5e6f"
+        container["image"] = "insurance-hub-policy-api:1.0.0-local.1a2b3c4d5e6f"
+    elif defect == "missing template label":
+        del template["metadata"]["labels"]["app.kubernetes.io/part-of"]
+    elif defect == "management port":
+        items["ManagementService"]["spec"]["ports"][0]["port"] = 9090
+    elif defect == "fixed ConfigMap name":
+        items["ConfigMap"]["metadata"]["name"] = "local-dev-policy-config"
+        container["envFrom"][0]["configMapRef"]["name"] = "local-dev-policy-config"
+    elif defect == "probe margin":
+        container["readinessProbe"]["timeoutSeconds"] = 2
+    elif defect == "pull policy":
+        container["imagePullPolicy"] = "IfNotPresent"
+    else:
+        deployment["spec"]["strategy"] = {"type": "Recreate"}
+
+    # when / then
+    with pytest.raises(DeploymentError):
+        policy.validate_render("local-dev", yaml.safe_dump_all(items.values()))
+
+
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 @pytest.mark.parametrize(
     "defect", ["wrong topic", "wrong CA Secret", "namespace-wide Kafka egress"]
@@ -280,11 +355,13 @@ def test_qa_requires_exact_flux_inventory(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("DEPLOY_SOURCE_REVISION", revision)
     target = policy.Target()
     items = policy.validate_render("qa", policy.render("qa"))
+    config_name = items["ConfigMap"]["metadata"]["name"]
     entries = [
         {"id": "qa-svc_qa-policy-api_apps_Deployment", "v": "v1"},
         {"id": "qa-svc_qa-policy-api__Service", "v": "v1"},
+        {"id": "qa-svc_qa-policy-api-management__Service", "v": "v1"},
         {"id": "qa-svc_qa-policy-api_networking.k8s.io_NetworkPolicy", "v": "v1"},
-        {"id": "qa-svc_qa-policy-config__ConfigMap", "v": "v1"},
+        {"id": f"qa-svc_{config_name}__ConfigMap", "v": "v1"},
     ]
 
     def owner(*args: str) -> dict:
@@ -368,10 +445,11 @@ def test_release_prepares_published_version_and_activation(
     assert {key: after[key] for key in before} == before
     assert {key[3] for key in added} == {
         "qa-policy-api",
-        "qa-policy-config",
+        "qa-policy-api-management",
+        items["ConfigMap"]["metadata"]["name"],
     }
-    assert len(added) == 4
-    assert {item["kind"]: item for item in added.values()} == items
+    assert len(added) == 5
+    assert sorted(added.values(), key=json.dumps) == sorted(items.values(), key=json.dumps)
 
 
 def test_denial_cleanup_preserves_primary_error(
@@ -470,28 +548,35 @@ def test_policy_http_requires_gateway_identity_and_ordinary_denial(
     assert probes[1] == ("policy-http-denied", [address], None)
 
 
-def test_requested_route_supports_shared_runner_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("management", [True, False])
+def test_requested_route_supports_shared_runner_hook(
+    monkeypatch: pytest.MonkeyPatch, management: bool
+) -> None:
     # given
     monkeypatch.setenv("DEPLOY_ENV", "local-dev")
     monkeypatch.setenv("DEPLOY_CONTEXT", "kind-local-dev-insurance-hub")
     monkeypatch.setenv("DEPLOY_SVC_NS", "local-dev-all")
     target = policy.Target()
+    names = [target.deployment, *([f"{target.deployment}-management"] if management else [])]
     monkeypatch.setattr(
         target,
         "json",
         lambda *_args, **_kwargs: {
             "items": [
-                {
-                    "metadata": {"name": target.deployment},
-                    "spec": {"selector": dict(policy.SELECTOR)},
-                }
+                {"metadata": {"name": name}, "spec": {"selector": dict(policy.SELECTOR)}}
+                for name in names
             ]
         },
     )
     target.template_labels = dict(policy.SELECTOR)
 
     # when / then
-    policy.check_requested_route(target)
+    policy.check_requested_route(target, required=False)
+    if management:
+        policy.check_requested_route(target)
+    else:
+        with pytest.raises(DeploymentError, match="management Services"):
+            policy.check_requested_route(target)
 
 
 def test_denial_probe_waits_for_network_policy_convergence(
@@ -546,9 +631,12 @@ def test_go_service_selects_only_the_ready_go_pod(
             {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "other-0"}}
         )
 
+    services: list[str] = []
+
     def read(*args: str, **_kwargs: object) -> dict:
         if args[:2] == ("get", "endpointslices"):
-            assert args[2:] == ("-l", "kubernetes.io/service-name=qa-policy-api")
+            assert args[2] == "-l"
+            services.append(args[3])
             return {"items": [{"endpoints": endpoints}]}
         assert args == ("get", "pod", "go-0")
         return {"metadata": {"labels": policy.SELECTOR}}
@@ -562,6 +650,10 @@ def test_go_service_selects_only_the_ready_go_pod(
             policy.verify_go_service(target, go_pod)
     else:
         policy.verify_go_service(target, go_pod)
+        assert services == [
+            "kubernetes.io/service-name=qa-policy-api",
+            "kubernetes.io/service-name=qa-policy-api-management",
+        ]
 
 
 @pytest.mark.parametrize(
