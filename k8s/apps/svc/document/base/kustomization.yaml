@@ -2,6 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:
   - includeSelectors: false
+    includeTemplates: true
     pairs:
       app.kubernetes.io/name: document-api
       app.kubernetes.io/part-of: insurance-hub
@@ -11,25 +12,29 @@ resources:
   - service.yaml
   - management-service.yaml
   - network-policy.yaml
-generatorOptions:
-  disableNameSuffixHash: true
 configMapGenerator:
   - name: document-config
     literals:
       - SERVICE_NAME=document-service
+      # HTTP and management bind all Pod interfaces; the code defaults bind loopback only.
       - HTTP_ADDR=0.0.0.0:8080
-      - GRPC_ADDR=0.0.0.0:9090
       - HEALTH_ADDR=0.0.0.0:8081
-      - REQUEST_TIMEOUT=4s
-      - PROBE_TIMEOUT=2s
-      - SHUTDOWN_TIMEOUT=10s
+      # No in-cluster gRPC client is registered, so gRPC stays on loopback.
+      - GRPC_ADDR=127.0.0.1:9090
+      - DEPLOYMENT_ENVIRONMENT=unconfigured
+      - SERVICE_VERSION=git-000000000000
+      - LOG_LEVEL=info
+      - OTEL_ENABLED=false
       - OTEL_EXPORTER_OTLP_TIMEOUT=2s
       - HTTP_READ_HEADER_TIMEOUT=5s
       - HTTP_READ_TIMEOUT=10s
       - HTTP_WRITE_TIMEOUT=10s
       - HTTP_IDLE_TIMEOUT=30s
       - HTTP_MAX_HEADER_BYTES=16384
-      - HTTP_MAX_BODY_BYTES=1048576
+      - HTTP_MAX_BODY_BYTES=4096
+      - REQUEST_TIMEOUT=4s
+      - PROBE_TIMEOUT=2s
+      - SHUTDOWN_TIMEOUT=10s
       - GRPC_MAX_RECV_BYTES=25165824
       - GRPC_MAX_SEND_BYTES=25165824
       - DB_MAX_CONNS=4
@@ -43,8 +48,4 @@ configMapGenerator:
       - DOCUMENT_RESPONSE_MAX_BYTES=16777216
       - HTTP_RESPONSE_MAX_BYTES=25165824
       - DOCUMENT_MAX_CONCURRENT_LOOKUPS=2
-      - LOG_LEVEL=info
-      - OTEL_ENABLED=false
       - EVENT_WORKERS_ENABLED=false
-      - DEPLOYMENT_ENVIRONMENT=unconfigured
-      - SERVICE_VERSION=git-000000000000

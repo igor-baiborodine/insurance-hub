@@ -439,8 +439,8 @@ Use the [deployment runbook](deployment-runbook.md) for candidate, local-dev, Fl
 guarded monitoring coordinates. Use the [observability runbook](observability-runbook.md) for
 truthful state meaning, source/disposable checks, the fresh identity preflight, guarded
 provisioning and read-back, Dashboard-first investigation, alert response and restoration. The Go
-workload exposes
-separate private HTTP/gRPC and management Services. Both final-state overlays admit only the
+workload exposes separate private HTTP and management Services; gRPC binds Pod loopback for the
+in-process gateway. Both final-state overlays admit only the
 explicitly labeled gateway, enable group `documents-service`, add bounded Kafka/JSReport egress and
 writer inputs, render Java at zero replicas and select the Go gateway destination.
 

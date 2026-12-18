@@ -3,9 +3,6 @@ kind: Deployment
 metadata:
   name: document-api
 spec:
-  strategy:
-    type: Recreate
-    rollingUpdate: null
   template:
     metadata:
       annotations:
@@ -14,7 +11,7 @@ spec:
     spec:
       containers:
         - name: document-api
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           env:
             - name: DOCUMENT_DATABASE_URL
               valueFrom:

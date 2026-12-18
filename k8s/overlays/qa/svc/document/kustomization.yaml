@@ -13,6 +13,7 @@ images:
   - name: insurance-hub-document-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/document-api
     newTag: 1.5.2
+    digest: sha256:b6159ba4bfdd1d887d11030a24cf556a5a042407cf875547ca90327b664a5e77
 configMapGenerator:
   - name: document-config
     behavior: merge

@@ -58,9 +58,7 @@ def prepared_resources(
     deployment["spec"]["template"]["spec"]["containers"][0]["image"] = image
     deployment["metadata"]["labels"]["app.kubernetes.io/version"] = version
     deployment["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/version"] = version
-    checks.resource(items, "ConfigMap", "local-dev-document-config")["data"]["SERVICE_VERSION"] = (
-        version
-    )
+    checks.config_map(items, "local-dev-")["data"]["SERVICE_VERSION"] = version
     policy = checks.resource(items, "NetworkPolicy", "local-dev-document-api")
     for direction in ("ingress", "egress"):
         for rule in policy.get("spec", {}).get(direction, []):

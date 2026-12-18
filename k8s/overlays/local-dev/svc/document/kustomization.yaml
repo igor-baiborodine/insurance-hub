@@ -12,13 +12,13 @@ resources:
 images:
   - name: insurance-hub-document-api
     newName: insurance-hub-document-api
-    newTag: 1.0.0-local.0e53205ebf0b
+    newTag: 1.0.0-local.000000000000
 configMapGenerator:
   - name: document-config
     behavior: merge
     literals:
       - DEPLOYMENT_ENVIRONMENT=local-dev
-      - SERVICE_VERSION=git-0e53205ebf0b
+      - SERVICE_VERSION=git-000000000000
       - EVENT_WORKERS_ENABLED=true
       - KAFKA_BROKERS=local-dev-kafka-kafka-bootstrap:9093
       - KAFKA_GROUP=documents-service
