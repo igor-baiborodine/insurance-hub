@@ -232,7 +232,7 @@ def test_local_job_selects_image_only_for_unselected_local_tag(
     assert [item["image"] for item in pod["initContainers"] + pod["containers"]] == [image, image]
 
 
-def test_release_image_uses_digest_and_rejects_wrong_source(tmp_path, monkeypatch):
+def test_release_image_keeps_tag_beside_digest_and_rejects_wrong_source(tmp_path, monkeypatch):
     # given
     from scripts.go.service.release import prepare_release
 
@@ -251,10 +251,22 @@ def test_release_image_uses_digest_and_rejects_wrong_source(tmp_path, monkeypatc
     monkeypatch.setenv("DEPLOY_SOURCE_REVISION", "a" * 40)
 
     # when / then
-    assert deployment.release_image(target) == record["registryImage"] + "@sha256:" + "b" * 64
+    assert deployment.release_image(target) == (
+        record["registryImage"] + ":1.2.3@sha256:" + "b" * 64
+    )
     assert deployment.release_substitutions(target) == {
         "PRODUCT_SERVICE_VERSION": "git-aaaaaaaaaaaa"
     }
+    bundle_path = tmp_path / record["deploymentTargets"]["qa"]["flux"]["bundle"]
+    bundle = list(yaml.safe_load_all(bundle_path.read_text()))
+    api = next(item for item in bundle if item["metadata"]["name"] == "qa-product-api")
+    del api["spec"]["images"][0]["newTag"]
+    bundle_path.write_text(yaml.safe_dump_all(bundle))
+    assert deployment.release_image(target) == record["registryImage"] + "@sha256:" + "b" * 64
+    api["spec"]["images"][0]["newTag"] = "latest"
+    bundle_path.write_text(yaml.safe_dump_all(bundle))
+    with pytest.raises(deployment.DeploymentError, match="not a published version"):
+        deployment.release_image(target)
     monkeypatch.setenv("DEPLOY_SOURCE_REVISION", "c" * 40)
     with pytest.raises(deployment.DeploymentError, match="source differs"):
         deployment.release_image(target)
