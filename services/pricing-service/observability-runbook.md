@@ -352,8 +352,8 @@ make verify-service-observability \
   VERIFY_SOURCE_REVISION="$PRICING_RELEASE_REVISION"
 ```
 
-The verifier is read-only, but it creates bounded local port-forwards to the Pricing Deployment's
-loopback ports and to the monitoring services. It requires and checks:
+The verifier is read-only, but it creates bounded local port-forwards to the Pricing business and
+management Services and to the monitoring services. It requires and checks:
 
 - that the Flux release source and `qa-pricing-api` both report `PRICING_RELEASE_REVISION` as
   applied;
