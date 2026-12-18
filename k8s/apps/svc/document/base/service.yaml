@@ -4,6 +4,7 @@ metadata:
   name: document-api
   labels:
     app.kubernetes.io/name: document-api
+    app.kubernetes.io/instance: insurance-hub-document-api
     app.kubernetes.io/component: api
 spec:
   type: ClusterIP
@@ -15,7 +16,3 @@ spec:
       port: 80
       protocol: TCP
       targetPort: http
-    - name: grpc
-      port: 9090
-      protocol: TCP
-      targetPort: grpc

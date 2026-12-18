@@ -20,8 +20,11 @@
 The private Go lookup uses catalog key `document`. Local development is directly owned at
 context `kind-local-dev-insurance-hub`, namespace `local-dev-all`; QA is reconciled by
 `GitRepository/insurance-hub` and `Kustomization/qa-svc` in `flux-system` into namespace `qa-svc`.
-The Go Deployment is `<environment>-document-api`. Its private business Service exposes HTTP 80
-and gRPC 9090; `<environment>-document-api-management` exposes management 8081. The local-dev
+The Go Deployment is `<environment>-document-api`, configured from the generated
+`<environment>-document-config-<hash>` ConfigMap. Its private business Service exposes HTTP 80
+only; gRPC binds Pod loopback for the in-process gateway and has no Service port.
+`<environment>-document-api-management` exposes management 8081. The Deployment uses `Recreate`
+because its worker is the only member of the `documents-service` consumer group. The local-dev
 final-state source admits the explicitly labeled gateway, enables the worker with group
 `documents-service`, and permits only the required Kafka and JSReport egress in addition to DNS,
 Document PostgreSQL and Document MinIO. The active local-dev and QA owners include only Go and
@@ -91,12 +94,13 @@ the retained legacy Services, but the rendered overlay configuration is the ordi
 
 ## Candidate identity and caller proof
 
-The local overlay selects the committed application source `0e53205ebf0ba43322e202e4485b4555fd59f9f5`
-as image `insurance-hub-document-api:1.0.0-local.0e53205ebf0b` with runtime version
-`git-0e53205ebf0b`. Qualification must independently record the OCI revision and local image ID;
-the ID is not a registry digest. Do not identify an image as a later dirty working tree or reuse
-this identity after runtime source changes. Ordinary local-dev and Flux-owned QA observations
-remain the live acceptance boundary.
+The local overlay commits the placeholder runtime version `git-000000000000` and image tag
+`1.0.0-local.000000000000`. A local-dev operation requires the exact source-derived
+`DEPLOY_IMAGE_REF`, `insurance-hub-document-api:1.0.0-local.<12>`, and injects that image, the
+matching `git-<12>` runtime version and the Deployment version labels. Qualification must
+independently record the OCI revision and local image ID; the ID is not a registry digest. Do not
+identify an image as a later dirty working tree or reuse an identity after runtime source changes.
+Ordinary local-dev and Flux-owned QA observations remain the live acceptance boundary.
 
 ## Worker qualification boundary
 
@@ -177,7 +181,7 @@ export DEPLOY_ENV=local-dev
 export DEPLOY_CONTEXT=kind-local-dev-insurance-hub
 export DEPLOY_SVC_NS=local-dev-all
 export DEPLOY_DATA_NS=local-dev-all
-export DEPLOY_IMAGE_REF="insurance-hub-document-api:1.0.0-local.0e53205ebf0b"
+: "${DEPLOY_IMAGE_REF:?set the exact source-derived local Document image reference}"
 
 make go-svc-deploy-preflight SVC_NAME=document
 make go-svc-image-load SVC_NAME=document
@@ -235,9 +239,10 @@ Java.
 
 The Document overlay is already selected once in `k8s/overlays/qa/svc/kustomization.yaml`. The
 main-branch `.github/workflows/go-release-svc.yml` owner builds and pushes the image, resolves its
-registry digest, then `go-svc-release-prepare` updates the semantic tag and source-derived runtime
-version while keeping the shared activation idempotent. Document has no catalog initialization
-owner, so its dormant release-bundle metadata is not the executable deployment path. The actual
+registry digest, then `go-svc-release-prepare` updates the semantic tag, its digest and the
+source-derived runtime version while keeping the shared activation idempotent. QA pins
+`document-api:<semver>@sha256:<digest>` with pull policy `IfNotPresent`. Document has no catalog
+initialization owner or release bundle. The actual
 owner is the shared `GitRepository/insurance-hub` plus `Kustomization/qa-svc`; do not apply the QA
 overlay directly or invent a per-service GitOps owner.
 

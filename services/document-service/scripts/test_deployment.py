@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import document_deployment_checks as checks
 import pytest
+import yaml
 from scripts.go.service import deployment as lifecycle
 
 import deployment
@@ -113,25 +114,24 @@ def test_local_image_requires_exact_source_identity() -> None:
         checks.secret_and_image(target, image)
 
 
-def test_runbook_deploys_checked_in_local_candidate() -> None:
+def test_runbook_requires_the_source_derived_local_image() -> None:
     # given
-    items = checks.validate_render("local-dev", checks.render("local-dev"))
-    deployment = checks.resource(items, "Deployment", "local-dev-document-api")
-    expected_image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
     runbook = (checks.ROOT / "services/document-service/deployment-runbook.md").read_text()
 
     # when
-    references = re.findall(r'^export DEPLOY_IMAGE_REF="([^"]+)"$', runbook, re.MULTILINE)
+    exported = re.findall(r"^export DEPLOY_IMAGE_REF=", runbook, re.MULTILINE)
+    required = re.findall(r'^: "\$\{DEPLOY_IMAGE_REF:\?', runbook, re.MULTILINE)
 
-    # then
-    assert references == [expected_image]
+    # then the committed overlay carries placeholders, so no fixed image is exported.
+    assert exported == []
+    assert len(required) == 1
 
 
 @pytest.mark.parametrize(
     "image",
     [
         "insurance-hub-document-api:1.0.0-local.aaaaaaaaaaaa",
-        "ghcr.io/igor-baiborodine/insurance-hub/document-api:1.2.3",
+        "ghcr.io/igor-baiborodine/insurance-hub/document-api:1.2.3@sha256:" + "a" * 64,
     ],
 )
 def test_image_shape_is_bound_to_target_ownership(image: str) -> None:
@@ -159,11 +159,9 @@ def test_render_rejects_admin_credentials_incomplete_inventory_and_placeholder_v
             "local-dev",
             "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: local-dev-document-config\n",
         )
-    rendered = checks.render("local-dev")
+    rendered = checks.render("qa")
     with pytest.raises(checks.DeploymentError, match="runtime version"):
-        checks.validate_render(
-            "local-dev", re.sub(r"git-[0-9a-f]{12}", "git-000000000000", rendered)
-        )
+        checks.validate_render("qa", re.sub(r"git-[0-9a-f]{12}", "git-000000000000", rendered))
 
 
 def test_render_rejects_weakened_target_security() -> None:
@@ -239,24 +237,6 @@ def test_local_render_rejects_wrong_transfer_authority(mutation) -> None:
     # when / then
     with pytest.raises(checks.DeploymentError):
         checks.validate_render("local-dev", mutation(rendered))
-
-
-def test_previous_render_accepts_only_valid_final_worker_authority() -> None:
-    # given
-    rendered = checks.render("local-dev")
-
-    # when
-    resources = checks.previous_render_resources("local-dev", rendered)
-
-    # then
-    assert len(resources) == 5
-
-    # when / then
-    with pytest.raises(checks.DeploymentError):
-        checks.previous_render_resources(
-            "local-dev",
-            rendered.replace("KAFKA_GROUP: documents-service", "KAFKA_GROUP: foreign-group"),
-        )
 
 
 def test_qa_aggregate_requires_go_only_document_ownership() -> None:
@@ -338,7 +318,8 @@ def use_previous_identity(
     actual: dict[tuple[str, str], dict[str, object]], previous_image: str
 ) -> None:
     previous_version = "git-" + previous_image.rsplit(".", 1)[1]
-    actual[("configmap", "local-dev-document-config")]["data"]["SERVICE_VERSION"] = previous_version
+    config = next(value for (kind, _name), value in actual.items() if kind == "configmap")
+    config["data"]["SERVICE_VERSION"] = previous_version
     deployment = actual[("deployment", "local-dev-document-api")]
     deployment["metadata"]["labels"]["app.kubernetes.io/version"] = previous_version
     deployment["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/version"] = (
@@ -351,7 +332,8 @@ def test_live_state_rejects_wrong_resource_identity() -> None:
     # given
     items = rendered_resources()
     target, actual = target_with_live_resources(items)
-    actual[("configmap", "local-dev-document-config")]["metadata"]["name"] = "foreign"
+    config_name = checks.config_map(items, "local-dev-")["metadata"]["name"]
+    actual[("configmap", config_name)]["metadata"]["name"] = "foreign"
 
     # when / then
     with pytest.raises(checks.DeploymentError, match="identity differs"):
@@ -366,48 +348,7 @@ def test_preflight_accepts_declared_previous_document_identity() -> None:
     use_previous_identity(actual, previous_image)
 
     # when / then
-    with (
-        patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True),
-        patch.object(checks, "predecessor_resources", return_value={}),
-    ):
-        target.live(items, require_deployment=False)
-
-
-def test_preflight_accepts_source_verified_previous_configuration() -> None:
-    # given
-    items = rendered_resources()
-    previous = deepcopy(items)
-    previous_config = next(item for item in previous if item["kind"] == "ConfigMap")
-    previous_config["data"]["REQUEST_TIMEOUT"] = "8s"
-    target, actual = target_with_live_resources(previous)
-    previous_image = "insurance-hub-document-api:1.0.0-local.abcdef123456"
-    use_previous_identity(actual, previous_image)
-    indexed = {(str(item["kind"]), str(item["metadata"]["name"])): item for item in previous}
-
-    # when / then
-    with (
-        patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True),
-        patch.object(checks, "predecessor_resources", return_value=indexed),
-    ):
-        target.live(items, require_deployment=False)
-
-
-def test_preflight_accepts_previous_image_with_final_configuration() -> None:
-    # given
-    items = rendered_resources()
-    previous = deepcopy(items)
-    previous_config = next(item for item in previous if item["kind"] == "ConfigMap")
-    previous_config["data"]["EVENT_WORKERS_ENABLED"] = "false"
-    target, actual = target_with_live_resources(items)
-    previous_image = "insurance-hub-document-api:1.4.0-local.abcdef123456"
-    use_previous_identity(actual, previous_image)
-    indexed = {(str(item["kind"]), str(item["metadata"]["name"])): item for item in previous}
-
-    # when / then
-    with (
-        patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True),
-        patch.object(checks, "predecessor_resources", return_value=indexed),
-    ):
+    with patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True):
         target.live(items, require_deployment=False)
 
 
@@ -623,3 +564,196 @@ def test_deployment_adapter_maps_interrupt_to_shell_status(monkeypatch) -> None:
 
     # then
     assert status == 128 + signal.SIGINT
+
+
+@pytest.mark.parametrize(
+    ("environment", "image", "message"),
+    [
+        ("local-dev", "", "exact local Document image"),
+        (
+            "local-dev",
+            "insurance-hub-document-api:1.0.0-local.000000000000",
+            "exact local Document image",
+        ),
+        ("qa", "insurance-hub-document-api:1.0.0-local.123456789abc", "direct-local only"),
+    ],
+)
+def test_rendered_requires_exact_image_only_for_local_dev(
+    environment: str, image: str, message: str
+) -> None:
+    # given
+    target = object.__new__(checks.Target)
+    target.environment = environment
+    target.deployment = f"{environment}-document-api"
+
+    # when / then
+    with (
+        patch.dict(os.environ, {"DEPLOY_IMAGE_REF": image}),
+        pytest.raises(checks.DeploymentError, match=message),
+    ):
+        target.rendered()
+
+
+def test_rendered_injects_the_local_source_identity() -> None:
+    # given
+    target = object.__new__(checks.Target)
+    target.environment = "local-dev"
+    target.deployment = "local-dev-document-api"
+    image = "insurance-hub-document-api:1.0.0-local.123456789abc"
+
+    # when
+    with patch.dict(os.environ, {"DEPLOY_IMAGE_REF": image}):
+        _text, items, rendered_image = target.rendered()
+
+    # then
+    deployment = checks.resource(items, "Deployment", "local-dev-document-api")
+    assert rendered_image == image
+    assert checks.config_map(items, "local-dev-")["data"]["SERVICE_VERSION"] == "git-123456789abc"
+    for labels in (
+        deployment["metadata"]["labels"],
+        deployment["spec"]["template"]["metadata"]["labels"],
+    ):
+        assert labels["app.kubernetes.io/version"] == "git-123456789abc"
+
+
+def test_render_requires_committed_placeholders_and_resolved_qa_identity() -> None:
+    # given
+    local = checks.render("local-dev")
+    qa = checks.render("qa")
+    committed = local.replace("git-000000000000", "git-1a2b3c4d5e6f").replace(
+        "1.0.0-local.000000000000", "1.0.0-local.1a2b3c4d5e6f"
+    )
+    qa_items = checks.documents(qa)
+    qa_version = checks.config_map(qa_items, "qa-")["data"]["SERVICE_VERSION"]
+    qa_image = checks.resource(qa_items, "Deployment", "qa-document-api")["spec"]["template"][
+        "spec"
+    ]["containers"][0]["image"]
+
+    # when / then
+    checks.validate_render("local-dev", local)
+    with pytest.raises(checks.DeploymentError, match="placeholder version"):
+        checks.validate_render("local-dev", committed)
+    with pytest.raises(checks.DeploymentError, match="runtime version is unresolved"):
+        checks.validate_render("qa", qa.replace(qa_version, "git-000000000000"))
+    with pytest.raises(checks.DeploymentError, match="image identity"):
+        checks.validate_render("qa", qa.replace(qa_image, qa_image.split("@", 1)[0], 1))
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+@pytest.mark.parametrize("label", ["app.kubernetes.io/part-of", "environment"])
+def test_render_requires_common_template_labels(environment: str, label: str) -> None:
+    # given
+    items = checks.documents(checks.render(environment))
+    deployment = checks.resource(items, "Deployment", f"{environment}-document-api")
+    deployment["spec"]["template"]["metadata"]["labels"].pop(label)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="workload identity or version"):
+        checks.validate_render(environment, yaml.safe_dump_all(items))
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_render_keeps_grpc_on_loopback_with_hashed_config_and_probe_margin(
+    environment: str,
+) -> None:
+    # given
+    rendered = checks.render(environment)
+    name = checks.config_map(checks.documents(rendered), f"{environment}-")["metadata"]["name"]
+    fixed = rendered.replace(name, f"{environment}-document-config")
+    tight = rendered.replace("timeoutSeconds: 3", "timeoutSeconds: 2", 1)
+    exposed = rendered.replace("GRPC_ADDR: 127.0.0.1:9090", "GRPC_ADDR: 0.0.0.0:9090")
+    items = checks.documents(rendered)
+    checks.resource(items, "Service", f"{environment}-document-api")["spec"]["ports"].append(
+        {"name": "grpc", "port": 9090, "protocol": "TCP", "targetPort": "grpc"}
+    )
+    service_grpc = yaml.safe_dump_all(items)
+    items = checks.documents(rendered)
+    checks.resource(items, "NetworkPolicy", f"{environment}-document-api")["spec"]["ingress"][0][
+        "ports"
+    ].append({"port": 9090, "protocol": "TCP"})
+    ingress_grpc = yaml.safe_dump_all(items)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="generated Document ConfigMap"):
+        checks.validate_render(environment, fixed)
+    with pytest.raises(checks.DeploymentError, match="Probe differs"):
+        checks.validate_render(environment, tight)
+    with pytest.raises(checks.DeploymentError, match="runtime configuration differs"):
+        checks.validate_render(environment, exposed)
+    with pytest.raises(checks.DeploymentError, match="Service differs"):
+        checks.validate_render(environment, service_grpc)
+    with pytest.raises(checks.DeploymentError, match="NetworkPolicy differs"):
+        checks.validate_render(environment, ingress_grpc)
+
+
+def test_live_state_accepts_spec_changes_only_before_replacement() -> None:
+    # given the previous manifests: no Service instance label, no common template labels,
+    # a gRPC Service port, gRPC ingress and 2s probe timeouts.
+    items = rendered_resources()
+    target, actual = target_with_live_resources(items)
+    service = actual[("service", "local-dev-document-api")]
+    service["metadata"]["labels"].pop("app.kubernetes.io/instance")
+    service["spec"]["ports"].append(
+        {"name": "grpc", "port": 9090, "protocol": "TCP", "targetPort": "grpc"}
+    )
+    actual[("networkpolicy", "local-dev-document-api")]["spec"]["ingress"][0]["ports"].append(
+        {"port": 9090, "protocol": "TCP"}
+    )
+    template = actual[("deployment", "local-dev-document-api")]["spec"]["template"]
+    template["metadata"]["labels"].pop("app.kubernetes.io/part-of")
+    template["spec"]["containers"][0]["readinessProbe"]["timeoutSeconds"] = 2
+    actual[("deployment", "local-dev-document-api")]["status"] = {"availableReplicas": 1}
+
+    with patch.dict(os.environ, {}, clear=True):
+        # when / then the replacement may change them, but status requires the new contract.
+        target.live(items, require_deployment=False)
+        with pytest.raises(checks.DeploymentError, match="identity differs"):
+            target.live(items, require_deployment=True)
+        service["metadata"]["labels"]["app.kubernetes.io/instance"] = "insurance-hub-document-api"
+        with pytest.raises(checks.DeploymentError, match="externally exposed"):
+            target.live(items, require_deployment=True)
+
+        # given a same-name Service owned by another component.
+        service["metadata"]["labels"]["app.kubernetes.io/name"] = "foreign-api"
+
+        # when / then ownership is still required before replacement.
+        with pytest.raises(checks.DeploymentError, match="identity differs"):
+            target.live(items, require_deployment=False)
+
+
+def test_verify_reaches_loopback_grpc_through_the_deployment() -> None:
+    # given
+    target = SimpleNamespace(
+        context="kind-local-dev-insurance-hub",
+        namespace="local-dev-all",
+        business="local-dev-document-api",
+        management="local-dev-document-api-management",
+        deployment="local-dev-document-api",
+        kubectl_binary="kubectl",
+        live=Mock(),
+    )
+    lookup = {"documents": []}
+
+    # when
+    with (
+        patch.object(checks, "loopback_port", side_effect=[18080, 18081, 19090]),
+        patch.object(checks, "OwnedPortForward") as owner,
+        patch.object(checks, "_wait_for_port"),
+        patch.object(
+            checks,
+            "_http",
+            side_effect=[(200, b"live\n"), (200, b"ready\n"), (200, json.dumps(lookup).encode())],
+        ),
+        patch.object(checks, "verify_qualification_access"),
+        patch.object(checks, "verify_untrusted_access_denied"),
+    ):
+        checks.verify(target, [])
+
+    # then
+    resources = [call.args[0].resource for call in owner.call_args_list]
+    assert resources == [
+        "service/local-dev-document-api",
+        "service/local-dev-document-api-management",
+        "deployment/local-dev-document-api",
+    ]
+    assert owner.call_args_list[2].args[0].remote_port == 9090
