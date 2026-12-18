@@ -20,15 +20,19 @@
 
 Use catalog key `payment`. The workload is `<environment>-payment-api`, selected by
 `app.kubernetes.io/name=payment-api`. The authenticated gateway's `payment-service` upstream
-is `http://<environment>-payment-api.<service-namespace>.svc.cluster.local:80`. The ClusterIP
-Service exposes business HTTP only. The NetworkPolicy admits only same-namespace gateway Pods
-labelled `insurance-hub.io/payment-business-client: "true"`. gRPC is loopback-only and kubelet
-health uses port 8081. There is no public Payment ingress or workload token.
+is `http://<environment>-payment-api.<service-namespace>.svc.cluster.local:80`. The business
+ClusterIP Service exposes HTTP 80 only; `<environment>-payment-api-management` exposes management
+8081 for verification and observability. The Deployment is configured from the generated
+`<environment>-payment-config-<hash>` ConfigMap, so a configuration change rolls the Pod. The
+NetworkPolicy admits only same-namespace gateway Pods labelled
+`insurance-hub.io/payment-business-client: "true"`. gRPC is loopback-only and kubelet health uses
+port 8081. There is no public Payment ingress or workload token.
 
 Before readiness, the service checks PostgreSQL as `go_payment_writer`, lists at most one key
 in `payments-import`, and verifies Kafka topic metadata. When the registration worker is
 enabled, it also checks the serving group's committed progress before consuming. Deploy one
-serving replica and use a rollout that does not overlap worker owners. Changes to worker flags
+serving replica. The Deployment uses `Recreate`, so the statement importer and the registration
+worker, the only member of its consumer group, never overlap. Changes to worker flags
 require a new Pod. Deployment verification checks that the running process reported both
 workers enabled at startup when the desired configuration enables them.
 
@@ -77,8 +81,11 @@ docker image inspect "$DEPLOY_IMAGE_REF" --format \
 ```
 
 The image ID is content-addressed. The OCI revision must equal the full source commit and the
-version must equal `git-${DEPLOY_IMAGE_SOURCE_REVISION:0:12}`. With local-dev access authorized,
-select the configured context and run the guarded operations.
+version must equal `git-${DEPLOY_IMAGE_SOURCE_REVISION:0:12}`. The local-dev overlay commits the
+placeholder runtime version `git-000000000000` and image tag `1.0.0-local.000000000000` with pull
+policy `Never`. The guarded operations inject the selected image, its `git-<12>` runtime version
+and the Deployment version labels. With local-dev access authorized, select the configured context
+and run the guarded operations.
 
 ```bash
 export DEPLOY_ENV=local-dev DEPLOY_CONTEXT=kind-local-dev-insurance-hub DEPLOY_SVC_NS=local-dev-all
@@ -97,8 +104,8 @@ semantic and source tags, and resolves the registry digest before calling
 `go-svc-release-prepare`. Release preparation records the semantic tag, pins the published digest
 beside it (catalog `pinDigest`), sets the source-derived runtime version and adds `./payment` to
 the parent QA Kustomization in the same release commit. The QA Pod template therefore references
-`payment-api:<version>@sha256:<digest>`. Flux can apply that commit immediately, and `qa-svc`
-waits for the workload to become ready.
+`payment-api:<version>@sha256:<digest>` with pull policy `IfNotPresent`. Flux can apply that
+commit immediately, and `qa-svc` waits for the workload to become ready.
 
 **Before publishing a Payment release, confirm every QA input below.** A missing Secret
 prevents the Pod from starting. A missing login, MinIO identity or trust root fails its startup
