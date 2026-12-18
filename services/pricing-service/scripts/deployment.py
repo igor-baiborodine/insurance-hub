@@ -29,9 +29,11 @@ from scripts.python.process_runner import CommandError, run_command
 
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 SELECTOR = {"app.kubernetes.io/name": "pricing-api", "app.kubernetes.io/component": "api"}
-LEGACY_POLICY_SELECTOR = {
-    "app.kubernetes.io/name": "policy-api-legacy",
-    "app.kubernetes.io/component": "api",
+COMMON_LABELS = {
+    **SELECTOR,
+    "app.kubernetes.io/instance": "insurance-hub-pricing-api",
+    "app.kubernetes.io/part-of": "insurance-hub",
+    "app.kubernetes.io/managed-by": "kustomize",
 }
 GO_POLICY_SELECTOR = {
     "app.kubernetes.io/name": "policy-api",
@@ -40,6 +42,31 @@ GO_POLICY_SELECTOR = {
 VERSION_LABEL = "app.kubernetes.io/version"
 PLACEHOLDER = "git-000000000000"
 PORTS = {"http": 8080, "grpc": 9090, "management": 8081}
+# Rendered resources by role, with their kind and unprefixed name. The ConfigMap name is hashed.
+RESOURCES = {
+    "ConfigMap": ("ConfigMap", "pricing-config"),
+    "Deployment": ("Deployment", "pricing-api"),
+    "Service": ("Service", "pricing-api"),
+    "ManagementService": ("Service", "pricing-api-management"),
+    "NetworkPolicy": ("NetworkPolicy", "pricing-api"),
+}
+# Pricing serves request/response reads with no background worker, so rollouts surge.
+ROLLOUT = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
+# The common settings equal their code defaults.
+COMMON_CONFIG = {
+    "LOG_LEVEL": "info",
+    "HTTP_READ_HEADER_TIMEOUT": "5s",
+    "HTTP_READ_TIMEOUT": "10s",
+    "HTTP_WRITE_TIMEOUT": "10s",
+    "HTTP_IDLE_TIMEOUT": "30s",
+    "HTTP_MAX_HEADER_BYTES": "16384",
+    "HTTP_MAX_BODY_BYTES": "4096",
+    "REQUEST_TIMEOUT": "8s",
+    "PROBE_TIMEOUT": "2s",
+    "SHUTDOWN_TIMEOUT": "10s",
+    "GRPC_MAX_RECV_BYTES": "1048576",
+    "GRPC_MAX_SEND_BYTES": "8388608",
+}
 TRI_HTTP_REQUEST = (
     b'{"productCode":"TRI","policyFrom":"2017-04-16","policyTo":"2018-04-15",'
     b'"selectedCovers":["C1","C2"],"answers":['
@@ -110,7 +137,11 @@ def source_version(revision: str) -> str:
     return version
 
 
-def expected_policy(environment: str) -> dict:
+def policy_caller(environment: str) -> dict[str, str]:
+    return {**GO_POLICY_SELECTOR, "environment": environment}
+
+
+def expected_policy(environment: str, namespace: str) -> dict:
     destinations = (
         (DNS_EGRESS, DATABASE_EGRESS[environment], ALLOY_EGRESS)
         if environment == "qa"
@@ -135,11 +166,14 @@ def expected_policy(environment: str) -> dict:
         "policyTypes": ["Ingress", "Egress"],
         "ingress": [
             {
-                "from": [{"podSelector": {"matchLabels": LEGACY_POLICY_SELECTOR}}],
-                "ports": [{"port": PORTS["http"], "protocol": "TCP"}],
-            },
-            {
-                "from": [{"podSelector": {"matchLabels": GO_POLICY_SELECTOR}}],
+                "from": [
+                    {
+                        "namespaceSelector": {
+                            "matchLabels": {"kubernetes.io/metadata.name": namespace}
+                        },
+                        "podSelector": {"matchLabels": policy_caller(environment)},
+                    }
+                ],
                 "ports": [{"port": PORTS["grpc"], "protocol": "TCP"}],
             },
         ],
@@ -188,36 +222,42 @@ def render_administration(environment: str) -> str:
 def validate_render(environment: str, text: str) -> dict[str, dict]:
     target = target_record(ROOT, service_record(ROOT, "pricing"), environment)
     documents = list(yaml.safe_load_all(text))
-    kinds = {
-        "ConfigMap": "pricing-config",
-        "Deployment": "pricing-api",
-        "NetworkPolicy": "pricing-api",
-        "Service": "pricing-api",
-    }
     require(
-        len(documents) == len(kinds)
-        and all(isinstance(item, dict) for item in documents)
-        and {item.get("kind") for item in documents} == kinds.keys(),
-        "Pricing render must contain exactly its Deployment, ConfigMap, NetworkPolicy and Service",
+        len(documents) == len(RESOURCES) and all(isinstance(item, dict) for item in documents),
+        "Pricing render must contain exactly its Deployment, ConfigMap, NetworkPolicy and Services",
     )
-    items = {item["kind"]: item for item in documents}
-    for kind, suffix in kinds.items():
-        metadata = items[kind]["metadata"]
+    items = {}
+    for role, (kind, suffix) in RESOURCES.items():
+        name = re.escape(f"{environment}-{suffix}") + (
+            r"-[a-z0-9]{10}" if kind == "ConfigMap" else ""
+        )
+        matches = [
+            item
+            for item in documents
+            if item.get("kind") == kind
+            and re.fullmatch(name, str(item.get("metadata", {}).get("name", "")))
+        ]
+        require(len(matches) == 1, "Pricing resource name or inventory differs")
         require(
-            metadata["name"] == f"{environment}-{suffix}"
-            and metadata["namespace"] == target["namespace"],
+            matches[0]["metadata"].get("namespace") == target["namespace"],
             "Pricing resource name or namespace differs",
         )
+        items[role] = matches[0]
 
     deployment = items["Deployment"]
     spec = deployment["spec"]
     template = spec["template"]
     pod = template["spec"]
+    labels = {**COMMON_LABELS, "environment": environment}
     require(
         spec["selector"] == {"matchLabels": SELECTOR}
-        and all(template["metadata"]["labels"].get(k) == v for k, v in SELECTOR.items())
+        and all(
+            {key: value for key, value in metadata["labels"].items() if key != VERSION_LABEL}
+            == labels
+            for metadata in (deployment["metadata"], template["metadata"])
+        )
         and spec["replicas"] == 1
-        and spec["strategy"] == {"type": "Recreate"},
+        and spec["strategy"] == ROLLOUT,
         "Pricing selector, labels or rollout policy differs",
     )
     require(
@@ -262,7 +302,8 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
             "readinessProbe",
         }
         and container["name"] == "pricing-api"
-        and container["imagePullPolicy"] == "IfNotPresent"
+        and container["imagePullPolicy"]
+        == ("Never" if environment == "local-dev" else "IfNotPresent")
         and container["securityContext"]
         == {
             "allowPrivilegeEscalation": False,
@@ -289,7 +330,8 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
                 "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}},
             },
         ]
-        and container["envFrom"] == [{"configMapRef": {"name": f"{environment}-pricing-config"}}]
+        and container["envFrom"]
+        == [{"configMapRef": {"name": items["ConfigMap"]["metadata"]["name"]}}]
         and container["volumeMounts"]
         == [{"name": "postgres-ca", "mountPath": "/etc/pricing-service/postgres", "readOnly": True}]
         and pod["volumes"]
@@ -319,7 +361,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
             == {
                 "httpGet": {"path": path, "port": "management", "scheme": "HTTP"},
                 "periodSeconds": period,
-                "timeoutSeconds": 2,
+                "timeoutSeconds": 3,
                 "failureThreshold": failures,
             },
             "Pricing management probe differs",
@@ -337,10 +379,9 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         "DB_ACQUIRE_TIMEOUT": "2s",
         "DB_QUERY_TIMEOUT": "5s",
         "STARTUP_TIMEOUT": "10s",
-        "REQUEST_TIMEOUT": "8s",
-        "PROBE_TIMEOUT": "2s",
         "SERVICE_VERSION": version,
         "OTEL_ENABLED": "true" if environment == "qa" else "false",
+        **COMMON_CONFIG,
     }
     if environment == "qa":
         expected_data["OTEL_EXPORTER_OTLP_ENDPOINT"] = (
@@ -377,36 +418,38 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
             "QA image and release version differ",
         )
     else:
+        # The direct deploy path injects the source-derived version and image.
+        require(version == PLACEHOLDER, "local-dev must commit the placeholder version")
         require(
             image == f"insurance-hub-pricing-api:1.0.0-local.{version[4:]}",
             "local image and release version differ",
         )
     require(
-        policy_spec(items["NetworkPolicy"]["spec"]) == expected_policy(environment),
-        "Pricing NetworkPolicy must allow only Java Policy HTTP, Go Policy gRPC and accepted egress",
+        policy_spec(items["NetworkPolicy"]["spec"])
+        == expected_policy(environment, target["namespace"]),
+        "Pricing NetworkPolicy must allow only scoped Go Policy gRPC and accepted egress",
     )
-    require(
-        items["Service"]["spec"]
-        == {
-            "type": "ClusterIP",
-            "selector": SELECTOR,
-            "ports": [
-                {
-                    "name": "http",
-                    "port": PORTS["http"],
-                    "targetPort": "http",
-                    "protocol": "TCP",
-                },
-                {
-                    "name": "grpc",
-                    "port": PORTS["grpc"],
-                    "targetPort": "grpc",
-                    "protocol": "TCP",
-                },
-            ],
-        },
-        "Pricing Service must expose only HTTP and gRPC to the selected Go Pods",
-    )
+    for role, component, ports in (
+        ("Service", "api", (("http", 80), ("grpc", PORTS["grpc"]))),
+        ("ManagementService", "management", (("management", PORTS["management"]),)),
+    ):
+        require(
+            items[role]["metadata"].get("labels")
+            == {**labels, "app.kubernetes.io/component": component},
+            "Pricing Service labels differ",
+        )
+        require(
+            items[role]["spec"]
+            == {
+                "type": "ClusterIP",
+                "selector": SELECTOR,
+                "ports": [
+                    {"name": name, "port": port, "targetPort": name, "protocol": "TCP"}
+                    for name, port in ports
+                ],
+            },
+            "Pricing Services must expose only HTTP and gRPC, and management, to the Go Pods",
+        )
     return items
 
 
@@ -636,8 +679,9 @@ class Target:
 
     def live(self, items: dict[str, dict], *, require_deployment: bool) -> dict:
         deployment = self.json("get", "deployment", self.deployment, "--ignore-not-found")
-        for kind in ("Deployment", "ConfigMap", "NetworkPolicy", "Service"):
-            desired = items[kind]
+        for role in ("Deployment", "ConfigMap", "NetworkPolicy", "Service", "ManagementService"):
+            desired = items[role]
+            kind = desired["kind"]
             actual = (
                 deployment
                 if kind == "Deployment"
@@ -864,7 +908,7 @@ def initialization_complete(target: Target) -> None:
 def check_requested_route(target: Target) -> None:
     for service in target.json("get", "services").get("items", []):
         selector = service["spec"].get("selector") or {}
-        if service["metadata"]["name"] == target.deployment:
+        if service["metadata"]["name"] in {target.deployment, f"{target.deployment}-management"}:
             continue
         require(
             not (selector and selector.items() <= target.template_labels.items()),
@@ -1111,7 +1155,6 @@ def verify(target: Target, items: dict[str, dict]) -> None:
     )
     if probe == "1":
         verify_denial(target, pod)
-        verify_policy_access(target, pod)
         verify_go_policy_access(target, pod)
     after = resource_snapshot(target)
     record_snapshot("after verification", after)
@@ -1220,48 +1263,13 @@ def verify_denial(target: Target, pod: dict) -> None:
     print("\n".join(observed))
 
 
-def verify_policy_access(target: Target, pod: dict) -> None:
-    ip = str(IPv4Address(pod["status"]["podIP"]))
-    observed = run_probe(
-        target,
-        "pricing-policy-access",
-        "Policy",
-        LEGACY_POLICY_SELECTOR,
-        [
-            "service=$1; address=$2; request=$3; expected=$4; shift 4; "
-            "response=$(curl --silent --show-error --fail --connect-timeout 2 "
-            "--max-time 5 -H 'Content-Type: application/json' --data \"$request\" "
-            '"http://$service:8080/pricing/calculate"); '
-            '[ "$response" = "$expected" ]; echo "Pricing Policy HTTP access passed"; '
-            'for port do denied "$address:$port" || exit 1; '
-            'echo "Pricing Policy port $port denied"; done',
-            target.deployment,
-            ip,
-            TRI_HTTP_REQUEST.decode(),
-            TRI_HTTP_RESPONSE.decode(),
-            str(PORTS["grpc"]),
-            str(PORTS["management"]),
-        ],
-    )
-    require(
-        observed
-        == [
-            "Pricing Policy HTTP access passed",
-            f"Pricing Policy port {PORTS['grpc']} denied",
-            f"Pricing Policy port {PORTS['management']} denied",
-        ],
-        "Pricing Policy access result differs",
-    )
-    print("\n".join(observed))
-
-
 def verify_go_policy_access(target: Target, pod: dict) -> None:
     ip = str(IPv4Address(pod["status"]["podIP"]))
     observed = run_probe(
         target,
         "pricing-go-policy-access",
         "Go Policy",
-        GO_POLICY_SELECTOR,
+        policy_caller(target.environment),
         [
             "service=$1; address=$2; "
             "output=$(curl --verbose --connect-timeout 2 --max-time 3 "
@@ -1269,7 +1277,7 @@ def verify_go_policy_access(target: Target, pod: dict) -> None:
             'connected "$output" || { '
             'echo "Pricing Go Policy gRPC probe failed: $output" >&2; exit 1; }; '
             'echo "Pricing Go Policy gRPC access passed"; '
-            'for endpoint in "$service:8080" "$address:8081"; do '
+            'for endpoint in "$service:80" "$address:8081"; do '
             'denied "$endpoint" || exit 1; echo "Pricing Go Policy $endpoint denied"; done',
             target.deployment,
             ip,
@@ -1279,7 +1287,7 @@ def verify_go_policy_access(target: Target, pod: dict) -> None:
         observed
         == [
             "Pricing Go Policy gRPC access passed",
-            f"Pricing Go Policy {target.deployment}:{PORTS['http']} denied",
+            f"Pricing Go Policy {target.deployment}:80 denied",
             f"Pricing Go Policy {ip}:{PORTS['management']} denied",
         ],
         "Pricing Go Policy access result differs",

@@ -2,6 +2,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: pricing-api
+  labels:
+    app.kubernetes.io/name: pricing-api
+    app.kubernetes.io/instance: insurance-hub-pricing-api
+    app.kubernetes.io/component: api
 spec:
   type: ClusterIP
   selector:
@@ -9,7 +13,7 @@ spec:
     app.kubernetes.io/component: api
   ports:
     - name: http
-      port: 8080
+      port: 80
       targetPort: http
       protocol: TCP
     - name: grpc

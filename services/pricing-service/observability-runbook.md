@@ -452,7 +452,7 @@ samples. Then decide which case applies:
   private quote succeeds, but Go runtime samples are absent for two minutes
   (`PricingTelemetryMissing`). Check, in order:
   1. the effective `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT` and `SERVICE_VERSION` in
-     `qa-pricing-config`;
+     the generated `qa-pricing-config-<hash>` ConfigMap;
   2. the workload's `app.kubernetes.io/version` label and the current Pod UID, because Alloy drops
      signals whose identity does not match;
   3. the NetworkPolicy egress to the selected Alloy Pods;
