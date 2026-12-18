@@ -11,7 +11,10 @@ spec:
   minReadySeconds: 5
   progressDeadlineSeconds: 180
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: policy-api
@@ -75,7 +78,7 @@ spec:
               port: management
               scheme: HTTP
             periodSeconds: 2
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 30
           livenessProbe:
             httpGet:
@@ -83,7 +86,7 @@ spec:
               port: management
               scheme: HTTP
             periodSeconds: 10
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 3
           readinessProbe:
             httpGet:
@@ -91,5 +94,5 @@ spec:
               port: management
               scheme: HTTP
             periodSeconds: 5
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 2

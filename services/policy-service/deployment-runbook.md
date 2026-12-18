@@ -23,8 +23,13 @@
 Use catalog key `policy`. The Go workload is `<environment>-policy-api`, selected by
 `app.kubernetes.io/name=policy-api`; other Policy workloads keep their own selectors. The workload
 uses Pod-reachable business HTTP, loopback-only gRPC and Pod port 8081 for kubelet health. Its
-ClusterIP Service exposes only business HTTP to the exact gateway identity selected by the
-environment NetworkPolicy. Operators use loopback-bound Kubernetes API port-forwards for private
+business ClusterIP Service exposes only HTTP 80 to the exact gateway identity selected by the
+environment NetworkPolicy; `<environment>-policy-api-management` exposes management 8081 for
+verification and observability and admits no Pod ingress. The Deployment is configured from the
+generated `<environment>-policy-config-<hash>` ConfigMap, so a configuration change rolls the Pod.
+It rolls out with `RollingUpdate` (surge 1, unavailable 0): the outbox publisher locks intents
+with `FOR UPDATE SKIP LOCKED` and keeps a policy's later intent ineligible while an earlier one is
+pending, so overlapping Pods keep per-policy order. Operators use loopback-bound Kubernetes API port-forwards for private
 qualification. The workload has no public ingress or workload token. In each environment it uses
 Policy PostgreSQL as `go_policy_writer` (see [PostgreSQL storage](#postgresql-storage)) and calls
 Product and Pricing over private gRPC (see [Provider access](#provider-access)).
@@ -71,8 +76,11 @@ docker image inspect "$DEPLOY_IMAGE_REF" --format \
 ```
 
 The image ID is content-addressed. The OCI revision must equal the full source commit and
-the version must equal `git-${DEPLOY_IMAGE_SOURCE_REVISION:0:12}`. With local-dev access
-authorized, select the configured context and run the guarded operations.
+the version must equal `git-${DEPLOY_IMAGE_SOURCE_REVISION:0:12}`. The local-dev overlay commits
+the placeholder runtime version `git-000000000000` and image tag `1.0.0-local.000000000000` with
+pull policy `Never`. The guarded operations inject the selected image, its `git-<12>` runtime
+version and the Deployment version labels. With local-dev access authorized, select the configured
+context and run the guarded operations.
 
 ```bash
 export DEPLOY_ENV=local-dev DEPLOY_CONTEXT=kind-local-dev-insurance-hub DEPLOY_SVC_NS=local-dev-all
@@ -91,7 +99,8 @@ semantic and source tags, and resolves the registry digest before calling
 `go-svc-release-prepare`. Release preparation records the semantic tag, pins the published
 digest beside it (catalog `pinDigest`), sets the source-derived runtime version and adds
 `./policy` to the parent QA Kustomization in the same release commit. The QA Pod template
-therefore references `policy-api:<version>@sha256:<digest>`, and the render check rejects an
+therefore references `policy-api:<version>@sha256:<digest>` with pull policy `IfNotPresent`, and
+the render check rejects an
 active QA release without a digest. Keep image source and Flux configuration commits separate.
 
 From the checkout of the applied release configuration, set the full image source and applied
@@ -244,7 +253,7 @@ kubectl config use-context kind-local-dev-insurance-hub
    `local-dev-postgres-policy-user-creds`, `local-dev-postgres-policy-admin-target`,
    `local-dev-postgres-policy-migrator-creds` and
    `local-dev-postgres-policy-writer-creds`, plus Deployment
-   `local-dev-policy-api`, ConfigMap `local-dev-policy-config` and NetworkPolicy
+   `local-dev-policy-api`, ConfigMaps named `local-dev-policy-config-<hash>` and NetworkPolicy
    `local-dev-policy-api`. Wait for deletion and confirm the empty Policy start. Do not turn this
    one-time reset into a Make target or delete any unrelated resource.
 2. Create the bootstrap owner credential from a mode-0600 file, then the cluster:

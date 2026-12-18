@@ -2,6 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:
   - includeSelectors: false
+    includeTemplates: true
     pairs:
       app.kubernetes.io/name: policy-api
       app.kubernetes.io/part-of: insurance-hub
@@ -9,14 +10,29 @@ labels:
 resources:
   - deployment.yaml
   - service.yaml
+  - management-service.yaml
   - network-policy.yaml
-generatorOptions:
-  disableNameSuffixHash: true
 configMapGenerator:
   - name: policy-config
     literals:
       - SERVICE_NAME=policy-service
+      # HTTP and management bind all Pod interfaces; the code defaults bind loopback only.
       - HTTP_ADDR=0.0.0.0:8080
-      - GRPC_ADDR=127.0.0.1:9090
       - HEALTH_ADDR=0.0.0.0:8081
+      # No in-cluster gRPC client is registered, so gRPC stays on loopback.
+      - GRPC_ADDR=127.0.0.1:9090
+      - DEPLOYMENT_ENVIRONMENT=unconfigured
+      - SERVICE_VERSION=git-000000000000
+      - LOG_LEVEL=info
       - OTEL_ENABLED=false
+      - HTTP_READ_HEADER_TIMEOUT=5s
+      - HTTP_READ_TIMEOUT=10s
+      - HTTP_WRITE_TIMEOUT=10s
+      - HTTP_IDLE_TIMEOUT=30s
+      - HTTP_MAX_HEADER_BYTES=16384
+      - HTTP_MAX_BODY_BYTES=4096
+      - REQUEST_TIMEOUT=8s
+      - PROBE_TIMEOUT=2s
+      - SHUTDOWN_TIMEOUT=10s
+      - GRPC_MAX_RECV_BYTES=1048576
+      - GRPC_MAX_SEND_BYTES=8388608
