@@ -48,7 +48,7 @@
       "flux_namespace": "flux-system",
       "flux_source": "insurance-hub",
       "loki_service": "qa-loki",
-      "management_service": null,
+      "management_service": "qa-pricing-api-management",
       "prometheus_service": "qa-prometheus-kube-prometh-prometheus",
       "service_namespace": "qa-svc",
       "tempo_service": "qa-tempo"

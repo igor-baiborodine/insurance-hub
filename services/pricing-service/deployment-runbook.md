@@ -16,12 +16,15 @@
 
 Use catalog key `pricing`. The Go workload is `<environment>-pricing-api`. Go Pricing privately
 serves PostgreSQL-backed quotes. Its cluster-internal `<environment>-pricing-api` Service exposes
-HTTP port 8080 to the authorized HTTP quote-caller role and gRPC port 9090 to the authorized direct
-RPC quote-caller role in the same namespace. Each caller role is limited to its own transport. The
-Pricing NetworkPolicy base and selected environment overlay are the source of truth for deployed
-caller selectors. Do not copy selector values into operational commands.
-Health remains available only on Pod port 8081 for kubelet probes. No Ingress, HTTPRoute or
-GRPCRoute may reference the Service. Operators use a loopback-bound Kubernetes API port-forward
+HTTP port 80 and gRPC port 9090. The NetworkPolicy admits only the Go Policy Pods of the same
+namespace and environment, on gRPC port 9090. The Pricing NetworkPolicy base and selected
+environment overlay are the source of truth for deployed caller selectors. Do not copy selector
+values into operational commands. `<environment>-pricing-api-management` exposes management port
+8081 for verification and observability; no Pod ingress reaches it, and kubelet probes use Pod port
+8081. The Deployment is configured from the generated `<environment>-pricing-config-<hash>`
+ConfigMap and rolls out with `RollingUpdate` (surge 1, unavailable 0), because Pricing serves
+request/response reads with no background worker. No Ingress, HTTPRoute or GRPCRoute may reference
+either Service. Operators use a loopback-bound Kubernetes API port-forward
 for direct verification. The workload has no service-account token. The API receives only the
 Pricing reader Secret and its CA; migration and seed credentials are mounted only into the
 retained administration Job. For monitoring assets, signal investigation and their restoration,
@@ -63,8 +66,11 @@ docker image inspect "$DEPLOY_IMAGE_REF" --format \
 ```
 
 The image ID is content-addressed. The OCI revision must equal the full source commit and
-the version must equal `git-${DEPLOY_IMAGE_SOURCE_REVISION:0:12}`. With local-dev access
-authorized, select the configured context and run the guarded operations.
+the version must equal `git-${DEPLOY_IMAGE_SOURCE_REVISION:0:12}`. The local-dev overlay commits
+the placeholder runtime version `git-000000000000` and image tag `1.0.0-local.000000000000` with
+pull policy `Never`. The guarded operations inject the selected image, its `git-<12>` runtime
+version and the Deployment version labels. With local-dev access authorized, select the configured
+context and run the guarded operations.
 
 ```bash
 export DEPLOY_ENV=local-dev DEPLOY_CONTEXT=kind-local-dev-insurance-hub

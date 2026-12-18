@@ -5,18 +5,14 @@ metadata:
 spec:
   ingress:
     - from:
-        - podSelector:
+        - namespaceSelector:
             matchLabels:
-              app.kubernetes.io/name: policy-api-legacy
-              app.kubernetes.io/component: api
-      ports:
-        - port: 8080
-          protocol: TCP
-    - from:
-        - podSelector:
+              kubernetes.io/metadata.name: local-dev-all
+          podSelector:
             matchLabels:
               app.kubernetes.io/name: policy-api
               app.kubernetes.io/component: api
+              environment: local-dev
       ports:
         - port: 9090
           protocol: TCP

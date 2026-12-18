@@ -79,7 +79,7 @@ def test_render_rejects_access_or_selector_defects(defect: str) -> None:
         pricing.validate_render("qa", yaml.safe_dump_all(items.values()))
 
 
-def test_render_exposes_java_http_and_go_policy_grpc() -> None:
+def test_render_exposes_http_and_scoped_go_policy_grpc() -> None:
     # when
     items = pricing.validate_render("qa", pricing.render("qa"))
 
@@ -90,20 +90,119 @@ def test_render_exposes_java_http_and_go_policy_grpc() -> None:
         "type": "ClusterIP",
         "selector": pricing.SELECTOR,
         "ports": [
-            {"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"},
+            {"name": "http", "port": 80, "targetPort": "http", "protocol": "TCP"},
             {"name": "grpc", "port": 9090, "targetPort": "grpc", "protocol": "TCP"},
         ],
     }
+    assert items["ManagementService"]["spec"]["ports"] == [
+        {"name": "management", "port": 8081, "targetPort": "management", "protocol": "TCP"}
+    ]
     assert items["NetworkPolicy"]["spec"]["ingress"] == [
         {
-            "from": [{"podSelector": {"matchLabels": pricing.LEGACY_POLICY_SELECTOR}}],
-            "ports": [{"port": 8080, "protocol": "TCP"}],
-        },
-        {
-            "from": [{"podSelector": {"matchLabels": pricing.GO_POLICY_SELECTOR}}],
+            "from": [
+                {
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "qa-svc"}},
+                    "podSelector": {
+                        "matchLabels": {**pricing.GO_POLICY_SELECTOR, "environment": "qa"}
+                    },
+                }
+            ],
             "ports": [{"port": 9090, "protocol": "TCP"}],
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "environment,pull_policy", [("local-dev", "Never"), ("qa", "IfNotPresent")]
+)
+def test_render_follows_the_common_conventions(environment: str, pull_policy: str) -> None:
+    # given / when
+    items = pricing.validate_render(environment, pricing.render(environment))
+
+    # then
+    config_name = items["ConfigMap"]["metadata"]["name"]
+    assert config_name.startswith(f"{environment}-pricing-config-")
+    assert len(config_name) == len(f"{environment}-pricing-config-") + 10
+    template = items["Deployment"]["spec"]["template"]
+    container = template["spec"]["containers"][0]
+    assert container["envFrom"] == [{"configMapRef": {"name": config_name}}]
+    assert container["imagePullPolicy"] == pull_policy
+    assert {
+        container[probe]["timeoutSeconds"]
+        for probe in ("startupProbe", "livenessProbe", "readinessProbe")
+    } == {3}
+    assert template["metadata"]["labels"]["app.kubernetes.io/part-of"] == "insurance-hub"
+    assert template["metadata"]["labels"]["environment"] == environment
+    assert items["Deployment"]["spec"]["strategy"] == {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0},
+    }
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "resolved local version",
+        "missing template label",
+        "management port",
+        "fixed ConfigMap name",
+        "probe margin",
+        "pull policy",
+        "Recreate rollout",
+        "retired Java caller",
+        "unscoped Policy caller",
+        "HTTP Service port 8080",
+    ],
+)
+def test_local_render_rejects_common_convention_defects(defect: str) -> None:
+    # given
+    items = pricing.validate_render("local-dev", pricing.render("local-dev"))
+    deployment = items["Deployment"]
+    template = deployment["spec"]["template"]
+    container = template["spec"]["containers"][0]
+    ingress = items["NetworkPolicy"]["spec"]["ingress"]
+    if defect == "resolved local version":
+        items["ConfigMap"]["data"]["SERVICE_VERSION"] = "git-1a2b3c4d5e6f"
+        for metadata in (deployment["metadata"], template["metadata"]):
+            metadata["labels"][pricing.VERSION_LABEL] = "git-1a2b3c4d5e6f"
+        container["image"] = "insurance-hub-pricing-api:1.0.0-local.1a2b3c4d5e6f"
+    elif defect == "missing template label":
+        del template["metadata"]["labels"]["app.kubernetes.io/part-of"]
+    elif defect == "management port":
+        items["ManagementService"]["spec"]["ports"][0]["port"] = 9090
+    elif defect == "fixed ConfigMap name":
+        items["ConfigMap"]["metadata"]["name"] = "local-dev-pricing-config"
+        container["envFrom"][0]["configMapRef"]["name"] = "local-dev-pricing-config"
+    elif defect == "probe margin":
+        container["readinessProbe"]["timeoutSeconds"] = 2
+    elif defect == "pull policy":
+        container["imagePullPolicy"] = "IfNotPresent"
+    elif defect == "Recreate rollout":
+        deployment["spec"]["strategy"] = {"type": "Recreate"}
+    elif defect == "retired Java caller":
+        ingress.append(
+            {
+                "from": [
+                    {
+                        "podSelector": {
+                            "matchLabels": {
+                                "app.kubernetes.io/name": "policy-api-legacy",
+                                "app.kubernetes.io/component": "api",
+                            }
+                        }
+                    }
+                ],
+                "ports": [{"port": 8080, "protocol": "TCP"}],
+            }
+        )
+    elif defect == "unscoped Policy caller":
+        del ingress[0]["from"][0]["namespaceSelector"]
+    else:
+        items["Service"]["spec"]["ports"][0]["port"] = 8080
+
+    # when / then
+    with pytest.raises(DeploymentError):
+        pricing.validate_render("local-dev", yaml.safe_dump_all(items.values()))
 
 
 def test_live_service_rejects_external_exposure() -> None:
@@ -538,55 +637,10 @@ def test_denial_cleanup_preserves_primary_error(
     assert "cleanup failed: Pricing denial probe ownership differs" in capsys.readouterr().err
 
 
-def test_policy_probe_allows_only_service_http() -> None:
-    # given
-    target = pricing.Target.__new__(pricing.Target)
-    target.namespace = "qa-svc"
-    target.deployment = "qa-pricing-api"
-    created: dict = {}
-    deleted: list[str] = []
-
-    def inspect(*_args: str, **_kwargs: object) -> dict:
-        if not created:
-            return {}
-        return created
-
-    def kubectl(*args: str, input_text: str | None = None, **_kwargs: object) -> str:
-        if args[0] == "create":
-            created.update(json.loads(input_text or "{}"))
-            created["status"] = {"phase": "Succeeded"}
-        elif args[0] == "logs":
-            return "\n".join(
-                (
-                    "Pricing Policy HTTP access passed",
-                    "Pricing Policy port 9090 denied",
-                    "Pricing Policy port 8081 denied",
-                )
-            )
-        elif args[0] == "delete":
-            deleted.append(args[2])
-        return ""
-
-    target.json = inspect
-    target.kubectl = kubectl
-
-    # when
-    pricing.verify_policy_access(target, {"status": {"podIP": "192.0.2.10"}})
-
-    # then
-    labels = created["metadata"]["labels"]
-    assert pricing.LEGACY_POLICY_SELECTOR.items() <= labels.items()
-    assert created["spec"]["containers"][0]["args"][0].startswith(
-        f"sleep {pricing.NETWORK_POLICY_CONVERGENCE_SECONDS}; "
-    )
-    assert "Established connection" in created["spec"]["containers"][0]["args"][0]
-    assert created["spec"]["containers"][0]["args"][-2:] == ["9090", "8081"]
-    assert deleted == ["pricing-policy-access"]
-
-
 def test_go_policy_probe_allows_only_service_grpc() -> None:
     # given
     target = pricing.Target.__new__(pricing.Target)
+    target.environment = "qa"
     target.namespace = "qa-svc"
     target.deployment = "qa-pricing-api"
     created: dict = {}
@@ -605,7 +659,7 @@ def test_go_policy_probe_allows_only_service_grpc() -> None:
             return "\n".join(
                 (
                     "Pricing Go Policy gRPC access passed",
-                    "Pricing Go Policy qa-pricing-api:8080 denied",
+                    "Pricing Go Policy qa-pricing-api:80 denied",
                     "Pricing Go Policy 192.0.2.10:8081 denied",
                 )
             )
@@ -621,7 +675,8 @@ def test_go_policy_probe_allows_only_service_grpc() -> None:
 
     # then
     labels = created["metadata"]["labels"]
-    assert pricing.GO_POLICY_SELECTOR.items() <= labels.items()
+    assert {**pricing.GO_POLICY_SELECTOR, "environment": "qa"}.items() <= labels.items()
+    assert '"$service:80"' in created["spec"]["containers"][0]["args"][0]
     assert "Established connection" in created["spec"]["containers"][0]["args"][0]
     assert created["spec"]["containers"][0]["args"][-2:] == [
         "qa-pricing-api",
@@ -881,6 +936,10 @@ def test_pricing_in_owned_disposable_kind_namespace(monkeypatch: pytest.MonkeyPa
     }
     for item in items.values():
         item["metadata"]["namespace"] = target.namespace
+    policy_peer = items["NetworkPolicy"]["spec"]["ingress"][0]["from"][0]
+    policy_peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] = (
+        target.namespace
+    )
 
     with tempfile.TemporaryDirectory(prefix="pricing-smoke-kubeconfig-") as directory:
         kubeconfig = Path(directory) / "config"

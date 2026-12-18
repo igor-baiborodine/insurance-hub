@@ -323,8 +323,7 @@ def forwards(
                     "port-forward",
                     "--address",
                     "127.0.0.1",
-                    # An explicit kind/name reference forwards workload-local ports.
-                    service if "/" in service else f"service/{service}",
+                    f"service/{service}",
                     f"{local_port}:{remote_port}",
                 ],
                 stdout=subprocess.DEVNULL,
@@ -719,12 +718,10 @@ def pricing_reads(
 
 
 def pricing_services(target: KubernetesTarget) -> list[tuple[str, str, str, int]]:
-    # Pricing has no Kubernetes Service: business HTTP is Pod-loopback only, so forward the
-    # selected Deployment's ports instead of a Service.
-    workload = f"deployment/{target.config.deployment}"
+    require(target.config.management_service is not None, "Pricing management service is required")
     return [
-        ("pricing", target.service_namespace, workload, 8080),
-        ("health", target.service_namespace, workload, 8081),
+        ("pricing", target.service_namespace, target.config.business_service, 80),
+        ("health", target.service_namespace, target.config.management_service, 8081),
     ]
 
 

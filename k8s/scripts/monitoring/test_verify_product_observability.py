@@ -884,7 +884,7 @@ class TestProductObservabilityVerification:
             "runtime": 1,
         }
 
-    def test_pricing_probe_forwards_workload_ports_and_checks_the_tri_quote(self) -> None:
+    def test_pricing_probe_forwards_its_services_and_checks_the_tri_quote(self) -> None:
         # given
         assets = verifier.load_assets(ASSETS_ROOT, "qa", "pricing")
         target = verifier.KubernetesTarget(assets, "a" * 40)
@@ -898,8 +898,8 @@ class TestProductObservabilityVerification:
 
         # then
         assert services == [
-            ("pricing", "qa-svc", "deployment/qa-pricing-api", 8080),
-            ("health", "qa-svc", "deployment/qa-pricing-api", 8081),
+            ("pricing", "qa-svc", "qa-pricing-api", 80),
+            ("health", "qa-svc", "qa-pricing-api-management", 8081),
         ]
         assert quotes == 1
         quote_call = request.call_args_list[-1]
@@ -919,7 +919,7 @@ class TestProductObservabilityVerification:
         ):
             verifier.select_probe(assets).workload({"health": 1001, "pricing": 1002}, "c" * 32, {})
 
-    def test_forwards_use_an_explicit_workload_reference_unchanged(self) -> None:
+    def test_forwards_reference_services(self) -> None:
         # given
         assets = verifier.load_assets(ASSETS_ROOT, "qa", "pricing")
         target = verifier.KubernetesTarget(assets, "a" * 40)
@@ -937,7 +937,7 @@ class TestProductObservabilityVerification:
 
         # then
         forwarded = [call.args[0][-2] for call in popen.call_args_list]
-        assert forwarded == ["deployment/qa-pricing-api", "deployment/qa-pricing-api"]
+        assert forwarded == ["service/qa-pricing-api", "service/qa-pricing-api-management"]
 
     def test_pricing_enabled_signals_require_both_transports_and_the_tariff_read(self) -> None:
         # given
