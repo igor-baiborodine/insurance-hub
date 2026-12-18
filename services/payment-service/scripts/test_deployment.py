@@ -341,6 +341,75 @@ def test_local_render_mounts_only_the_writer_database_path(defect: str) -> None:
         payment.validate_render("local-dev", yaml.safe_dump_all(items.values()))
 
 
+@pytest.mark.parametrize(
+    "environment,pull_policy", [("local-dev", "Never"), ("qa", "IfNotPresent")]
+)
+def test_render_follows_the_common_conventions(environment: str, pull_policy: str) -> None:
+    # given / when
+    items = payment.validate_render(environment, payment.render(environment))
+
+    # then
+    config_name = items["ConfigMap"]["metadata"]["name"]
+    assert config_name.startswith(f"{environment}-payment-config-")
+    assert len(config_name) == len(f"{environment}-payment-config-") + 10
+    template = items["Deployment"]["spec"]["template"]
+    container = template["spec"]["containers"][0]
+    assert container["envFrom"] == [{"configMapRef": {"name": config_name}}]
+    assert container["imagePullPolicy"] == pull_policy
+    assert {
+        container[probe]["timeoutSeconds"]
+        for probe in ("startupProbe", "livenessProbe", "readinessProbe")
+    } == {3}
+    assert items["ConfigMap"]["data"]["PROBE_TIMEOUT"] == "2s"
+    assert template["metadata"]["labels"]["app.kubernetes.io/part-of"] == "insurance-hub"
+    assert template["metadata"]["labels"]["environment"] == environment
+    assert items["Deployment"]["spec"]["strategy"] == {"type": "Recreate"}
+    management = items["ManagementService"]
+    assert management["metadata"]["name"] == f"{environment}-payment-api-management"
+    assert management["spec"]["ports"] == [
+        {"name": "management", "port": 8081, "targetPort": "management", "protocol": "TCP"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "resolved local version",
+        "missing template label",
+        "management port",
+        "fixed ConfigMap name",
+        "probe margin",
+        "pull policy",
+    ],
+)
+def test_local_render_rejects_common_convention_defects(defect: str) -> None:
+    # given
+    items = payment.validate_render("local-dev", payment.render("local-dev"))
+    deployment = items["Deployment"]
+    template = deployment["spec"]["template"]
+    container = template["spec"]["containers"][0]
+    if defect == "resolved local version":
+        items["ConfigMap"]["data"]["SERVICE_VERSION"] = "git-1a2b3c4d5e6f"
+        for metadata in (deployment["metadata"], template["metadata"]):
+            metadata["labels"][payment.VERSION_LABEL] = "git-1a2b3c4d5e6f"
+        container["image"] = "insurance-hub-payment-api:1.0.0-local.1a2b3c4d5e6f"
+    elif defect == "missing template label":
+        del template["metadata"]["labels"]["app.kubernetes.io/part-of"]
+    elif defect == "management port":
+        items["ManagementService"]["spec"]["ports"][0]["port"] = 9090
+    elif defect == "fixed ConfigMap name":
+        items["ConfigMap"]["metadata"]["name"] = "local-dev-payment-config"
+        container["envFrom"][0]["configMapRef"]["name"] = "local-dev-payment-config"
+    elif defect == "probe margin":
+        container["readinessProbe"]["timeoutSeconds"] = 2
+    else:
+        container["imagePullPolicy"] = "IfNotPresent"
+
+    # when / then
+    with pytest.raises(DeploymentError):
+        payment.validate_render("local-dev", yaml.safe_dump_all(items.values()))
+
+
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 @pytest.mark.parametrize(
     "defect", ["wrong topic", "wrong CA Secret", "namespace-wide Kafka egress"]
@@ -580,11 +649,13 @@ def test_qa_requires_exact_flux_inventory(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("DEPLOY_SOURCE_REVISION", revision)
     target = payment.Target()
     items = payment.validate_render("qa", payment.render("qa"))
+    config_name = items["ConfigMap"]["metadata"]["name"]
     entries = [
         {"id": "qa-svc_qa-payment-api_apps_Deployment", "v": "v1"},
         {"id": "qa-svc_qa-payment-api__Service", "v": "v1"},
+        {"id": "qa-svc_qa-payment-api-management__Service", "v": "v1"},
         {"id": "qa-svc_qa-payment-api_networking.k8s.io_NetworkPolicy", "v": "v1"},
-        {"id": "qa-svc_qa-payment-config__ConfigMap", "v": "v1"},
+        {"id": f"qa-svc_{config_name}__ConfigMap", "v": "v1"},
     ]
 
     def owner(*args: str) -> dict:
@@ -670,10 +741,11 @@ def test_release_prepares_published_version_and_activation(
     assert {key: after[key] for key in before} == before
     assert {key[3] for key in added} == {
         "qa-payment-api",
-        "qa-payment-config",
+        "qa-payment-api-management",
+        items["ConfigMap"]["metadata"]["name"],
     }
-    assert len(added) == 4
-    assert {item["kind"]: item for item in added.values()} == items
+    assert len(added) == 5
+    assert sorted(added.values(), key=json.dumps) == sorted(items.values(), key=json.dumps)
 
 
 def test_denial_cleanup_preserves_primary_error(
@@ -766,28 +838,35 @@ def test_payment_http_rejects_incomplete_gateway_business_reads(
         payment.verify_business_access(target)
 
 
-def test_requested_route_supports_shared_runner_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("management", [True, False])
+def test_requested_route_supports_shared_runner_hook(
+    monkeypatch: pytest.MonkeyPatch, management: bool
+) -> None:
     # given
     monkeypatch.setenv("DEPLOY_ENV", "local-dev")
     monkeypatch.setenv("DEPLOY_CONTEXT", "kind-local-dev-insurance-hub")
     monkeypatch.setenv("DEPLOY_SVC_NS", "local-dev-all")
     target = payment.Target()
+    names = [target.deployment, *([f"{target.deployment}-management"] if management else [])]
     monkeypatch.setattr(
         target,
         "json",
         lambda *_args, **_kwargs: {
             "items": [
-                {
-                    "metadata": {"name": target.deployment},
-                    "spec": {"selector": dict(payment.SELECTOR)},
-                }
+                {"metadata": {"name": name}, "spec": {"selector": dict(payment.SELECTOR)}}
+                for name in names
             ]
         },
     )
     target.template_labels = dict(payment.SELECTOR)
 
     # when / then
-    payment.check_requested_route(target)
+    payment.check_requested_route(target, required=False)
+    if management:
+        payment.check_requested_route(target)
+    else:
+        with pytest.raises(DeploymentError, match="management Services"):
+            payment.check_requested_route(target)
 
 
 def test_denial_probe_waits_for_network_policy_convergence(
@@ -842,9 +921,12 @@ def test_go_service_selects_only_the_ready_go_pod(
             {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "java-0"}}
         )
 
+    services: list[str] = []
+
     def read(*args: str, **_kwargs: object) -> dict:
         if args[:2] == ("get", "endpointslices"):
-            assert args[2:] == ("-l", "kubernetes.io/service-name=qa-payment-api")
+            assert args[2] == "-l"
+            services.append(args[3])
             return {"items": [{"endpoints": endpoints}]}
         assert args == ("get", "pod", "go-0")
         return {"metadata": {"labels": payment.SELECTOR}}
@@ -858,6 +940,10 @@ def test_go_service_selects_only_the_ready_go_pod(
             payment.verify_go_service(target, go_pod)
     else:
         payment.verify_go_service(target, go_pod)
+        assert services == [
+            "kubernetes.io/service-name=qa-payment-api",
+            "kubernetes.io/service-name=qa-payment-api-management",
+        ]
 
 
 @pytest.mark.parametrize(

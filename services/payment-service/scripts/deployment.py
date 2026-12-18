@@ -31,8 +31,22 @@ from scripts.python.process_runner import CommandError, run_command
 
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 SELECTOR = {"app.kubernetes.io/name": "payment-api", "app.kubernetes.io/component": "api"}
+COMMON_LABELS = {
+    **SELECTOR,
+    "app.kubernetes.io/instance": "insurance-hub-payment-api",
+    "app.kubernetes.io/part-of": "insurance-hub",
+    "app.kubernetes.io/managed-by": "kustomize",
+}
 VERSION_LABEL = "app.kubernetes.io/version"
 PLACEHOLDER = "git-000000000000"
+# Rendered resources by role, with their kind and unprefixed name. The ConfigMap name is hashed.
+RESOURCES = {
+    "ConfigMap": ("ConfigMap", "payment-config"),
+    "Deployment": ("Deployment", "payment-api"),
+    "Service": ("Service", "payment-api"),
+    "ManagementService": ("Service", "payment-api-management"),
+    "NetworkPolicy": ("NetworkPolicy", "payment-api"),
+}
 PORTS = {"http": 8080, "grpc": 9090, "management": 8081}
 DNS_EGRESS = ("kube-system", {"k8s-app": "kube-dns"}, [(53, "UDP"), (53, "TCP")])
 ALLOY_EGRESS = (
@@ -46,6 +60,21 @@ DATABASE_PORT = 5432
 MINIO_PORT = 9000
 KAFKA_PORT = 9093
 BUSINESS_CLIENT_LABEL = "insurance-hub.io/payment-business-client"
+# The common settings equal their code defaults.
+COMMON_CONFIG = {
+    "LOG_LEVEL": "info",
+    "HTTP_READ_HEADER_TIMEOUT": "5s",
+    "HTTP_READ_TIMEOUT": "10s",
+    "HTTP_WRITE_TIMEOUT": "10s",
+    "HTTP_IDLE_TIMEOUT": "30s",
+    "HTTP_MAX_HEADER_BYTES": "16384",
+    "HTTP_MAX_BODY_BYTES": "4096",
+    "REQUEST_TIMEOUT": "8s",
+    "PROBE_TIMEOUT": "2s",
+    "SHUTDOWN_TIMEOUT": "10s",
+    "GRPC_MAX_RECV_BYTES": "1048576",
+    "GRPC_MAX_SEND_BYTES": "8388608",
+}
 DATABASE_CONFIG = {"DB_MAX_CONNS": "4", "DB_CONNECT_TIMEOUT": "3s", "DB_QUERY_TIMEOUT": "1s"}
 MINIO_CONFIG = {"MINIO_BUCKET": "payments-import", "MINIO_FETCH_TIMEOUT": "3s"}
 WORKER_FLAGS = ("EVENT_WORKERS_ENABLED", "STATEMENT_IMPORTS_ENABLED")
@@ -211,26 +240,27 @@ def render_overlay(overlay: str) -> str:
 def validate_render(environment: str, text: str) -> dict[str, dict]:
     target = target_record(ROOT, service_record(ROOT, "payment"), environment)
     documents = list(yaml.safe_load_all(text))
-    kinds = {
-        "ConfigMap": "payment-config",
-        "Deployment": "payment-api",
-        "Service": "payment-api",
-        "NetworkPolicy": "payment-api",
-    }
     require(
-        len(documents) == len(kinds)
-        and all(isinstance(item, dict) for item in documents)
-        and {item.get("kind") for item in documents} == kinds.keys(),
-        "Payment render must contain exactly its Deployment, Service, ConfigMap and NetworkPolicy",
+        len(documents) == len(RESOURCES) and all(isinstance(item, dict) for item in documents),
+        "Payment render must contain exactly its Deployment, Services, ConfigMap and NetworkPolicy",
     )
-    items = {item["kind"]: item for item in documents}
-    for kind, suffix in kinds.items():
-        metadata = items[kind]["metadata"]
+    items = {}
+    for role, (kind, suffix) in RESOURCES.items():
+        name = re.escape(f"{environment}-{suffix}") + (
+            r"-[a-z0-9]{10}" if kind == "ConfigMap" else ""
+        )
+        matches = [
+            item
+            for item in documents
+            if item.get("kind") == kind
+            and re.fullmatch(name, str(item.get("metadata", {}).get("name", "")))
+        ]
+        require(len(matches) == 1, "Payment resource name or inventory differs")
         require(
-            metadata["name"] == f"{environment}-{suffix}"
-            and metadata["namespace"] == target["namespace"],
+            matches[0]["metadata"].get("namespace") == target["namespace"],
             "Payment resource name or namespace differs",
         )
+        items[role] = matches[0]
 
     writer_secret = f"{environment}-postgres-payment-writer-creds"
     minio_secret = f"{environment}-minio-payment-reader-creds"
@@ -239,9 +269,14 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
     spec = deployment["spec"]
     template = spec["template"]
     pod = template["spec"]
+    labels = {**COMMON_LABELS, "environment": environment}
     require(
         spec["selector"] == {"matchLabels": SELECTOR}
-        and all(template["metadata"]["labels"].get(k) == v for k, v in SELECTOR.items())
+        and all(
+            {key: value for key, value in metadata["labels"].items() if key != VERSION_LABEL}
+            == labels
+            for metadata in (deployment["metadata"], template["metadata"])
+        )
         and spec["replicas"] == 1
         and spec["strategy"] == {"type": "Recreate"},
         "Payment selector, labels or rollout policy differs",
@@ -288,7 +323,8 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
             "volumeMounts",
         }
         and container["name"] == "payment-api"
-        and container["imagePullPolicy"] == "IfNotPresent"
+        and container["imagePullPolicy"]
+        == ("Never" if environment == "local-dev" else "IfNotPresent")
         and container["securityContext"]
         == {
             "allowPrivilegeEscalation": False,
@@ -321,7 +357,8 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
                 "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}},
             },
         ]
-        and container["envFrom"] == [{"configMapRef": {"name": f"{environment}-payment-config"}}]
+        and container["envFrom"]
+        == [{"configMapRef": {"name": items["ConfigMap"]["metadata"]["name"]}}]
         and container["resources"]
         == {
             "requests": {"cpu": "50m", "memory": "32Mi"},
@@ -375,7 +412,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
             == {
                 "httpGet": {"path": path, "port": "management", "scheme": "HTTP"},
                 "periodSeconds": period,
-                "timeoutSeconds": 2,
+                "timeoutSeconds": 3,
                 "failureThreshold": failures,
             },
             "Payment management probe differs",
@@ -391,6 +428,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         "SERVICE_VERSION": version,
         "OTEL_ENABLED": "true" if environment == "qa" else "false",
     }
+    expected_data.update(COMMON_CONFIG)
     expected_data.update(DATABASE_CONFIG)
     expected_data.update(MINIO_CONFIG)
     expected_data[WORKER_FLAGS[1]] = "true" if workers_enabled(data) else "false"
@@ -437,20 +475,38 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
             "QA image must be the placeholder or a digest-pinned release",
         )
     else:
+        # The direct deploy path injects the source-derived version and image.
+        require(version == PLACEHOLDER, "local-dev must commit the placeholder version")
         require(
             image == f"insurance-hub-payment-api:1.0.0-local.{version[4:]}",
             "local image and release version differ",
         )
-    service = items["Service"]
-    require(
-        service["spec"]
-        == {
-            "type": "ClusterIP",
-            "selector": SELECTOR,
-            "ports": [{"name": "http", "port": 80, "targetPort": "http", "protocol": "TCP"}],
-        },
-        "Payment Service must expose only business HTTP to the Go Payment selector",
-    )
+    for role, component, port, number in (
+        ("Service", "api", "http", 80),
+        ("ManagementService", "management", "management", PORTS["management"]),
+    ):
+        service = items[role]
+        require(
+            service["metadata"].get("labels")
+            == {**labels, "app.kubernetes.io/component": component},
+            "Payment Service labels differ",
+        )
+        require(
+            service["spec"]
+            == {
+                "type": "ClusterIP",
+                "selector": SELECTOR,
+                "ports": [
+                    {
+                        "name": port,
+                        "port": number,
+                        "targetPort": port,
+                        "protocol": "TCP",
+                    }
+                ],
+            },
+            "Payment Services must expose only business HTTP and management to the Go Payment selector",
+        )
     require(
         policy_spec(items["NetworkPolicy"]["spec"])
         == expected_policy(environment, target["dataNamespace"], target["namespace"]),
@@ -578,8 +634,9 @@ class Target:
 
     def live(self, items: dict[str, dict], *, require_deployment: bool) -> dict:
         deployment = self.json("get", "deployment", self.deployment, "--ignore-not-found")
-        for kind in ("Deployment", "Service", "ConfigMap", "NetworkPolicy"):
-            desired = items[kind]
+        for role in ("Deployment", "Service", "ManagementService", "ConfigMap", "NetworkPolicy"):
+            desired = items[role]
+            kind = desired["kind"]
             actual = (
                 deployment
                 if kind == "Deployment"
@@ -698,10 +755,10 @@ class Target:
             (entry["id"], entry["v"]) for entry in status.get("inventory", {}).get("entries", [])
         }
         expected = set()
-        for kind, item in items.items():
+        for item in items.values():
             group, _, version = item["apiVersion"].rpartition("/")
             metadata = item["metadata"]
-            identity = f"{metadata['namespace']}_{metadata['name']}_{group}_{kind}"
+            identity = f"{metadata['namespace']}_{metadata['name']}_{group}_{item['kind']}"
             expected.add((identity, version))
         require(expected <= observed, "shared Flux inventory does not own all Payment resources")
 
@@ -753,10 +810,11 @@ def check_requested_route(target: Target, *, required: bool = True) -> None:
         selector = service.get("spec", {}).get("selector") or {}
         if selector and selector.items() <= target.template_labels.items():
             selected.append(service)
+    names = {service["metadata"]["name"] for service in selected}
+    expected = {target.deployment, f"{target.deployment}-management"}
     require(
-        len(selected) in ({1} if required else {0, 1})
-        and all(service["metadata"]["name"] == target.deployment for service in selected),
-        "Go Payment must have exactly its intended private HTTP Service",
+        len(names) == len(selected) and (names == expected if required else names <= expected),
+        "Go Payment must have exactly its intended private HTTP and management Services",
     )
 
 
@@ -996,6 +1054,10 @@ def verify_gateway_route(target: Target) -> None:
 def verify_go_service(target: Target, pod: dict) -> None:
     names = ready_endpoint_pods(target, target.deployment)
     require(names == [pod["metadata"]["name"]], "Go Payment Service ready endpoints differ")
+    require(
+        ready_endpoint_pods(target, f"{target.deployment}-management") == names,
+        "Go Payment management Service ready endpoints differ",
+    )
     labels = target.json("get", "pod", names[0]).get("metadata", {}).get("labels", {})
     require(SELECTOR.items() <= labels.items(), "Go Payment Service endpoint is not Go Payment")
 
