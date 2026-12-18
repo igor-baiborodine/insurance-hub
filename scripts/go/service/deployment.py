@@ -318,7 +318,13 @@ def release_image(target: Any) -> str:
         and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", images[0].get("digest", ""))),
         "release bundle image differs from the selected service",
     )
-    return images[0]["newName"] + "@" + images[0]["digest"]
+    # Flux keeps a seeded semantic tag beside the digest; a bundle without one pins the digest only.
+    tag = images[0].get("newTag")
+    require(
+        tag is None or bool(re.fullmatch(r"1\.[0-9]+\.[0-9]+", str(tag))),
+        "release bundle image tag is not a published version",
+    )
+    return images[0]["newName"] + (f":{tag}" if tag is not None else "") + "@" + images[0]["digest"]
 
 
 def release_substitutions(target: Any) -> dict[str, str]:
