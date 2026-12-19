@@ -72,6 +72,8 @@ PYTHON_SHARED_TOOLING_FILES := \
 	scripts/go/service/test_deployment.py \
 	scripts/go/service/resolve.py \
 	scripts/go/service/test_dispatch.py \
+	scripts/go/service/identity_check.py \
+	scripts/go/service/test_identity_check.py \
 	scripts/go/service/test_release.py
 PYTHON_SCAFFOLD_TOOLING_FILES := \
 	templates/go-service/scripts/check_copy.py \
@@ -287,6 +289,7 @@ python-shared-tooling-test-fast: python-toolchain-check ## Run fast shared repos
 		scripts/go/test_shared_*.py \
 		scripts/go/test_topology.py scripts/go/module/test_module_tooling.py \
 		scripts/go/service/test_dispatch.py scripts/go/service/test_release.py \
+		scripts/go/service/test_identity_check.py \
 		scripts/go/service/test_deployment.py scripts/go/service/test_image.py \
 		scripts/go/service/test_dockerfile.py \
 		scripts/go/service/test_shared_phase.py scripts/go/service/test_tooling_config.py \
