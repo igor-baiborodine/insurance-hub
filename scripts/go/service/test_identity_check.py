@@ -1,0 +1,174 @@
+"""Behavior tests for the committed identity placeholder check."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import identity_check
+
+ROOT = Path(__file__).resolve().parents[3]
+CATALOG = json.loads((ROOT / "scripts/go/service/catalog.json").read_text(encoding="utf-8"))
+RESOLVED = "1a2b3c4d5e6f"
+
+BASE = """\
+configMapGenerator:
+  - name: sample-config
+    literals:
+      - SERVICE_NAME=sample-service
+      - DEPLOYMENT_ENVIRONMENT=unconfigured
+      - SERVICE_VERSION=git-000000000000
+"""
+LOCAL = """\
+images:
+  - name: insurance-hub-sample-api
+    newName: insurance-hub-sample-api
+    newTag: 1.0.0-local.000000000000
+configMapGenerator:
+  - name: sample-config
+    behavior: merge
+    literals:
+      - DEPLOYMENT_ENVIRONMENT=local-dev
+      - SERVICE_VERSION=git-000000000000
+"""
+
+
+def write_service(root: Path, base: str = BASE, local: str = LOCAL, overlays: bool = True) -> None:
+    (root / "services/sample-service").mkdir(parents=True)
+    for relative, text in (("k8s/base/sample", base), ("k8s/local-dev/sample", local)):
+        (root / relative).mkdir(parents=True)
+        (root / relative / "kustomization.yaml").write_text(text, encoding="utf-8")
+    record = {
+        "modulePath": "services/sample-service",
+        "localImage": "insurance-hub-sample-api",
+        "registryImage": "example.org/sample-api",
+        "kustomizeBase": "k8s/base/sample",
+    }
+    if overlays:
+        record["overlays"] = {"local-dev": "k8s/local-dev/sample", "qa": "k8s/qa/sample"}
+    catalog = root / "scripts/go/service/catalog.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(
+        json.dumps({"schemaVersion": 1, "services": {"sample": record}}), encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("service", sorted(CATALOG["services"]))
+def test_every_cataloged_service_commits_only_placeholders(service: str) -> None:
+    # when / then
+    identity_check.check_service(ROOT, service)
+
+
+def test_aligned_service_passes(tmp_path: Path) -> None:
+    # given
+    write_service(tmp_path)
+
+    # when / then
+    identity_check.check_service(tmp_path, "sample")
+
+
+@pytest.mark.parametrize(
+    ("base", "local", "reason"),
+    [
+        (
+            BASE.replace("git-000000000000", f"git-{RESOLVED}"),
+            LOCAL,
+            "base: must commit SERVICE_VERSION=git-000000000000",
+        ),
+        (
+            BASE.replace("=unconfigured", "=development"),
+            LOCAL,
+            "base: must commit DEPLOYMENT_ENVIRONMENT=unconfigured",
+        ),
+        (
+            BASE.replace("      - SERVICE_VERSION=git-000000000000\n", ""),
+            LOCAL,
+            "base: must commit SERVICE_VERSION=git-000000000000",
+        ),
+        (
+            BASE,
+            LOCAL.replace("SERVICE_VERSION=git-000000000000", f"SERVICE_VERSION=git-{RESOLVED}"),
+            "local-dev overlay: must commit SERVICE_VERSION=git-000000000000",
+        ),
+        (
+            BASE,
+            LOCAL.replace("1.0.0-local.000000000000", f"1.0.0-local.{RESOLVED}"),
+            "local-dev overlay: must commit image tag 1.0.0-local.000000000000",
+        ),
+        (
+            BASE,
+            LOCAL + "      - SERVICE_VERSION=git-000000000000\n",
+            "local-dev overlay: must commit SERVICE_VERSION=git-000000000000 exactly once",
+        ),
+        (
+            BASE,
+            LOCAL.replace("=local-dev", "=qa"),
+            "local-dev overlay: must commit DEPLOYMENT_ENVIRONMENT=local-dev",
+        ),
+    ],
+    ids=(
+        "base-resolved-version",
+        "base-development-environment",
+        "base-missing-version",
+        "local-resolved-version",
+        "local-resolved-tag",
+        "local-duplicate-version",
+        "local-wrong-environment",
+    ),
+)
+def test_committed_resolved_or_missing_identity_is_rejected(
+    tmp_path: Path, base: str, local: str, reason: str
+) -> None:
+    # given
+    write_service(tmp_path, base, local)
+
+    # when / then
+    with pytest.raises(identity_check.IdentityError) as raised:
+        identity_check.check_service(tmp_path, "sample")
+
+    # then
+    assert reason in str(raised.value)
+    assert RESOLVED not in str(raised.value)
+
+
+def test_service_without_local_dev_overlay_is_rejected(tmp_path: Path) -> None:
+    # given
+    write_service(tmp_path, overlays=False)
+
+    # when / then
+    with pytest.raises(identity_check.IdentityError, match="local-dev overlay is not registered"):
+        identity_check.check_service(tmp_path, "sample")
+
+
+def test_cli_reports_role_and_reason_without_the_committed_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # given
+    write_service(tmp_path, local=LOCAL.replace("000000000000\n", f"{RESOLVED}\n", 1))
+    monkeypatch.setattr(identity_check, "ROOT", tmp_path)
+    monkeypatch.setenv("SVC_NAME", "sample")
+
+    # when
+    status = identity_check.main([])
+
+    # then
+    diagnostic = capsys.readouterr().err
+    assert status == 1
+    assert "local-dev overlay: must commit image tag" in diagnostic
+    assert RESOLVED not in diagnostic
+
+
+def test_cli_requires_a_service(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # given
+    monkeypatch.delenv("SVC_NAME", raising=False)
+
+    # when
+    status = identity_check.main([])
+
+    # then
+    assert status == 2
+    assert "SVC_NAME is required" in capsys.readouterr().err
