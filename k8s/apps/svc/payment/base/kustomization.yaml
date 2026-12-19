@@ -42,4 +42,5 @@ configMapGenerator:
       - STARTUP_TIMEOUT=10s
       - MINIO_BUCKET=payments-import
       - MINIO_FETCH_TIMEOUT=3s
+      - EVENT_WORKERS_ENABLED=false
       - STATEMENT_IMPORTS_ENABLED=false

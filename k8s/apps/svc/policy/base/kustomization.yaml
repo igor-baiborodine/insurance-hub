@@ -39,3 +39,4 @@ configMapGenerator:
       - DB_MAX_CONNS=4
       - DB_CONNECT_TIMEOUT=3s
       - DB_QUERY_TIMEOUT=1s
+      - EVENT_PUBLISHER_ENABLED=false
