@@ -10,7 +10,6 @@ spec:
     spec:
       containers:
         - name: product-api
-          imagePullPolicy: Always
           env:
             - name: PRODUCT_DATABASE_URL
               valueFrom:

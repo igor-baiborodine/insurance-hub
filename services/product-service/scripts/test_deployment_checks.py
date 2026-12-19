@@ -148,6 +148,43 @@ def unversioned_local_tag(values: Documents) -> None:
     )
 
 
+def resolved_local_tag(values: Documents) -> None:
+    deployment = find(values["local-go"], "Deployment", "local-dev-product-api")
+    deployment["spec"]["template"]["spec"]["containers"][0]["image"] = (
+        "insurance-hub-product-api:1.0.0-local.1a2b3c4d5e6f"
+    )
+
+
+def resolved_local_version(values: Documents) -> None:
+    config = find_prefix(values["local-go"], "ConfigMap", "local-dev-product-config-")
+    config["data"]["SERVICE_VERSION"] = "git-1a2b3c4d5e6f"
+
+
+def widened_selector(values: Documents) -> None:
+    deployment = find(values["qa-go"], "Deployment", "qa-product-api")
+    deployment["spec"]["selector"]["matchLabels"]["app.kubernetes.io/part-of"] = "insurance-hub"
+
+
+def template_without_common_labels(values: Documents) -> None:
+    deployment = find(values["local-go"], "Deployment", "local-dev-product-api")
+    del deployment["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/part-of"]
+
+
+def service_without_instance(values: Documents) -> None:
+    service = find(values["qa-go"], "Service", "qa-product-api-management")
+    del service["metadata"]["labels"]["app.kubernetes.io/instance"]
+
+
+def gateway_grpc_ingress(values: Documents) -> None:
+    policy = find(values["qa-go"], "NetworkPolicy", "qa-product-api")
+    policy["spec"]["ingress"][0]["ports"].append({"port": 9090, "protocol": "TCP"})
+
+
+def qa_always_pull(values: Documents) -> None:
+    deployment = find(values["qa-go"], "Deployment", "qa-product-api")
+    deployment["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"] = "Always"
+
+
 def disabled_qa_telemetry(values: Documents) -> None:
     config = find_prefix(values["qa-go"], "ConfigMap", "qa-product-config-")
     config["data"]["OTEL_ENABLED"] = "false"
@@ -254,9 +291,16 @@ CASES: list[tuple[str, Mutation, str]] = [
     (
         "mismatched QA version label",
         mismatched_qa_version_label,
-        "Pod version label",
+        "version label",
     ),
     ("unversioned local image tag", unversioned_local_tag, "local-dev image reference is invalid"),
+    ("resolved local image tag", resolved_local_tag, "local-dev image reference is invalid"),
+    ("resolved local version", resolved_local_version, "local-dev Product ConfigMap"),
+    ("selector with common labels", widened_selector, "qa Deployment selector is incorrect"),
+    ("template without common labels", template_without_common_labels, "version label"),
+    ("Service without instance label", service_without_instance, "Service labels"),
+    ("gateway gRPC ingress", gateway_grpc_ingress, "approved peers and ports"),
+    ("QA always pulls", qa_always_pull, "qa imagePullPolicy"),
     ("disabled QA telemetry", disabled_qa_telemetry, "qa Product ConfigMap"),
     ("missing QA Pod identity", missing_qa_instance, "PRODUCT_DATABASE_URL"),
     ("namespace-only Product ingress", broaden_network_ingress, "approved peers and ports"),

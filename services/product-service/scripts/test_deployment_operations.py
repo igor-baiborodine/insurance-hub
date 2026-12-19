@@ -55,13 +55,13 @@ class DeploymentGuardTests(unittest.TestCase):
             )
         )
 
-    def test_rendered_local_inventory_and_image_pin(self) -> None:
+    def test_rendered_local_inventory_injects_source_identity(self) -> None:
         values = {
             "DEPLOY_ENV": "local-dev",
             "DEPLOY_CONTEXT": "kind-local-dev-insurance-hub",
             "DEPLOY_SVC_NS": "local-dev-all",
             "DEPLOY_DATA_NS": "local-dev-all",
-            "DEPLOY_IMAGE_REF": "insurance-hub-product-api:1.12.2-local.4c1470549413",
+            "DEPLOY_IMAGE_REF": "insurance-hub-product-api:1.0.0-local.4c1470549413",
         }
         with patch.dict(os.environ, values):
             target = deployment.Target()
@@ -70,15 +70,29 @@ class DeploymentGuardTests(unittest.TestCase):
                 self.assertIn("kind: Deployment", yaml)
                 self.assertEqual(image, values["DEPLOY_IMAGE_REF"])
                 self.assertEqual(len(items), 5)
-                os.environ["DEPLOY_IMAGE_REF"] = (
-                    "insurance-hub-product-api:1.12.2-local.000000000000"
-                )
-                with self.assertRaisesRegex(deployment.DeploymentError, "DEPLOY_IMAGE_REF"):
-                    target.rendered()
+                deployment_item = deployment.resource(items, "Deployment", "local-dev-product-api")
+                config = next(item for item in items if item["kind"] == "ConfigMap")
+                self.assertEqual(config["data"]["SERVICE_VERSION"], "git-4c1470549413")
+                self.assertEqual(config["data"]["DEPLOYMENT_ENVIRONMENT"], "local-dev")
+                for metadata in (
+                    deployment_item["metadata"],
+                    deployment_item["spec"]["template"]["metadata"],
+                ):
+                    self.assertEqual(
+                        metadata["labels"]["app.kubernetes.io/version"], "git-4c1470549413"
+                    )
+                self.assertNotIn("git-000000000000", yaml)
+                for rejected in (
+                    "insurance-hub-product-api:1.0.0-local.000000000000",
+                    "insurance-hub-product-api:git-4c1470549413",
+                ):
+                    os.environ["DEPLOY_IMAGE_REF"] = rejected
+                    with self.assertRaisesRegex(deployment.DeploymentError, "exact local Product"):
+                        target.rendered()
                 self.assertTrue(all(call.args[0] == "kustomize" for call in kubectl.call_args_list))
 
     def test_rendered_qa_inventory_applies_release_substitution(self) -> None:
-        image = "ghcr.io/igor-baiborodine/insurance-hub/product-api@sha256:" + "b" * 64
+        image = "ghcr.io/igor-baiborodine/insurance-hub/product-api:1.13.2@sha256:" + "b" * 64
         values = {
             "DEPLOY_ENV": "qa",
             "DEPLOY_CONTEXT": "qa-insurance-hub",
@@ -102,7 +116,14 @@ class DeploymentGuardTests(unittest.TestCase):
             target = deployment.Target()
             with patch.object(target, "kubectl", return_value=rendered):
                 yaml, items, selected = target.rendered()
-        config = deployment.resource(items, "ConfigMap", "qa-product-config-d7hf5g6hdb")
+                digest_only = image.replace(":1.13.2@", "@")
+                os.environ["DEPLOY_IMAGE_REF"] = digest_only
+                with (
+                    patch.object(deployment.engine, "release_image", return_value=digest_only),
+                    self.assertRaisesRegex(deployment.DeploymentError, "semantic tag with its"),
+                ):
+                    target.rendered()
+        config = next(item for item in items if item["kind"] == "ConfigMap")
         self.assertEqual(selected, image)
         self.assertEqual(config["data"]["SERVICE_VERSION"], "git-aaaaaaaaaaaa")
         self.assertNotIn("${PRODUCT_SERVICE_VERSION}", yaml)
@@ -620,7 +641,19 @@ class DeploymentGuardTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(deployment.DeploymentError, "external exposure"):
             target.live(items, require_deployment=False)
-        state[("service", target.business, "--ignore-not-found")]["spec"] = services[0]["spec"]
+        state[("service", target.business, "--ignore-not-found")]["spec"] = {
+            **services[0]["spec"],
+            "selector": {**labels, "app.kubernetes.io/part-of": "insurance-hub"},
+        }
+        target.live(items, require_deployment=False)
+        business = state[("service", target.business, "--ignore-not-found")]
+        business["metadata"] = {"labels": {"app.kubernetes.io/instance": "other"}}
+        with self.assertRaisesRegex(deployment.DeploymentError, "different workload identity"):
+            target.live(items, require_deployment=False)
+        business["metadata"] = {
+            "labels": {"app.kubernetes.io/instance": "insurance-hub-product-api"}
+        }
+        business["spec"] = services[0]["spec"]
         state[("services",)] = {
             "items": [
                 {

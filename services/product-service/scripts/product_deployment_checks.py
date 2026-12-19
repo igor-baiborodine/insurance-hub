@@ -26,6 +26,8 @@ from scripts.go.service.tooling_process import run_cli  # noqa: E402
 
 IDENTITY = "product-api"
 LOCAL_IMAGE = re.compile(r"insurance-hub-product-api:1\.[0-9]+\.[0-9]+-local\.([0-9a-f]{12})")
+PLACEHOLDER_VERSION = "git-000000000000"
+VERSION_LABEL = "app.kubernetes.io/version"
 
 
 DeploymentError = engine.DeploymentError
@@ -243,6 +245,22 @@ class Target:
         if self.mode == "flux" and "@sha256:" in os.environ.get("DEPLOY_IMAGE_REF", ""):
             container["image"] = engine.release_image(self)
             rendered = yaml.safe_dump_all(items, sort_keys=False)
+        elif self.mode == "direct":
+            # The direct deploy path injects the source-derived version and image.
+            requested = os.environ.get("DEPLOY_IMAGE_REF", "")
+            match = LOCAL_IMAGE.fullmatch(requested)
+            require(
+                bool(match) and match.group(1) != PLACEHOLDER_VERSION[4:],
+                "select the exact local Product image for the source revision",
+            )
+            version = f"git-{match.group(1)}"
+            container["image"] = requested
+            for metadata in (deployment["metadata"], deployment["spec"]["template"]["metadata"]):
+                metadata.setdefault("labels", {})[VERSION_LABEL] = version
+            next(item for item in items if item.get("kind") == "ConfigMap")["data"][
+                "SERVICE_VERSION"
+            ] = version
+            rendered = yaml.safe_dump_all(items, sort_keys=False)
         image = container["image"]
         require(
             os.environ.get("DEPLOY_IMAGE_REF") == image,
@@ -253,11 +271,11 @@ class Target:
                 bool(
                     re.fullmatch(
                         re.escape(self.record["registryImage"])
-                        + r"(?::1\.[0-9]+\.[0-9]+|@sha256:[0-9a-f]{64})",
+                        + r":1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}",
                         image,
                     )
                 ),
-                "Flux image must use the release-owned semantic tag or immutable digest",
+                "Flux image must use the release-owned semantic tag with its immutable digest",
             )
         else:
             require(
@@ -385,10 +403,16 @@ class Target:
                 ],
                 f"Service/{name} has a different workload identity",
             )
+            # Before apply, only ownership and exposure are checked; apply sets the selector and ports.
             require(
                 spec.get("type") == "ClusterIP"
-                and spec.get("selector") == expected["selector"]
-                and spec.get("ports") == expected["ports"]
+                and (
+                    not require_deployment
+                    or (
+                        spec.get("selector") == expected["selector"]
+                        and spec.get("ports") == expected["ports"]
+                    )
+                )
                 and not any(
                     field in spec for field in ("externalIPs", "loadBalancerIP", "externalName")
                 )

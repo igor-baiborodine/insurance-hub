@@ -382,8 +382,8 @@ a published library tag or change another consumer's pin.
 The two business listeners are intentionally anonymous internal entries.
 They do not validate JWTs, enforce Product roles, or expose gRPC reflection or HTTP profiling.
 They must not be published directly. The legacy gateway authenticates the user-facing request and
-calls Product over the private HTTP service. NetworkPolicy admits HTTP 8080 and RPC 9090 only from
-that labeled gateway, admits RPC 9090 only from the same-environment `policy-api` Pods, denies
+calls Product over the private HTTP service. NetworkPolicy admits HTTP 8080 only from that labeled
+gateway, admits RPC 9090 only from the same-environment `policy-api` Pods, denies
 management 8081 to ordinary Pods, and limits egress to DNS,
 PostgreSQL, and QA Alloy when telemetry is enabled.
 

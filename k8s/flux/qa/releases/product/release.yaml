@@ -852,6 +852,7 @@ spec:
   images:
   - name: insurance-hub-product-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/product-api
+    newTag: 1.13.2
     digest: sha256:6e75c15a02310ded32fea4ad8c362f8009158217b18d1a5081019045a808ca5f
   dependsOn:
   - name: qa-product-init-51a13f044749ca84-a1

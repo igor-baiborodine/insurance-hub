@@ -103,8 +103,9 @@ From the checkout of the applied release configuration, set `DEPLOY_IMAGE_SOURCE
 and `DEPLOY_SOURCE_REVISION` to the full release source commit recorded in the bundle's
 `insurance-hub.io/source-revision` annotation. Record the Flux-applied configuration commit
 separately; it is not an input. Set `RELEASE_VERSION` to the published semantic version and
-`DEPLOY_IMAGE_DIGEST` to the digest recorded by the release workflow. Status and verification
-require the ready Pod's `imageID` to be that digest, optionally repository-qualified.
+`DEPLOY_IMAGE_DIGEST` to the digest recorded by the release workflow. The bundle pins the image as
+`<registry>:<version>@<digest>`. Status and verification require the ready Pod's `imageID` to be
+that digest, optionally repository-qualified.
 
 ```bash
 : "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source commit}"
@@ -115,7 +116,7 @@ export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION DEPLOY_IMAGE_DIGEST
 export DEPLOY_ENV=qa DEPLOY_CONTEXT=qa-insurance-hub
 export DEPLOY_SVC_NS=qa-svc DEPLOY_DATA_NS=qa-data
 image=ghcr.io/igor-baiborodine/insurance-hub/pricing-api
-export DEPLOY_IMAGE_REF="$image@$DEPLOY_IMAGE_DIGEST"
+export DEPLOY_IMAGE_REF="$image:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
 observed_digest="$(docker buildx imagetools inspect "$image:$RELEASE_VERSION" \
   --format '{{json .Manifest.Digest}}' | tr -d '"')"
 test "$observed_digest" = "$DEPLOY_IMAGE_DIGEST"
@@ -181,7 +182,8 @@ make go-svc-release-test
 ```
 
 The new GitRepository `spec.ref.commit` and every new `insurance-hub.io/source-revision` must equal
-`source_commit`. The init and API images must keep `image_digest`. Asset hashes must match the
+`source_commit`. The init and API images must keep `image_digest`, with `release_version` as their
+tag. Asset hashes must match the
 files at `source_commit`. `PRICING_SERVICE_VERSION` must become `git-<first 12 hex of source_commit>`.
 `qa-pricing-api` must depend on the new initialization owner. Earlier sources and initialization
 owners must remain byte-equivalent. Commit only the emitted bundle path through a reviewed pull
