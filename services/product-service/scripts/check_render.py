@@ -151,11 +151,23 @@ def selected(selector: dict[str, str], labels: dict[str, str]) -> bool:
     return all(labels.get(key) == value for key, value in selector.items())
 
 
+SELECTOR = {"app.kubernetes.io/name": "product-api", "app.kubernetes.io/component": "api"}
+COMMON_LABELS = {
+    **SELECTOR,
+    "app.kubernetes.io/instance": "insurance-hub-product-api",
+    "app.kubernetes.io/part-of": "insurance-hub",
+    "app.kubernetes.io/managed-by": "kustomize",
+}
+VERSION_LABEL = "app.kubernetes.io/version"
+PLACEHOLDER_VERSION = "git-000000000000"
+# The common settings equal their code defaults.
 EXPECTED_CONFIG = {
     "SERVICE_NAME": "product-service",
     "HTTP_ADDR": "0.0.0.0:8080",
     "GRPC_ADDR": "0.0.0.0:9090",
     "HEALTH_ADDR": "0.0.0.0:8081",
+    "DEPLOYMENT_ENVIRONMENT": "unconfigured",
+    "SERVICE_VERSION": PLACEHOLDER_VERSION,
     "DB_MAX_CONNS": "8",
     "DB_CONNECT_TIMEOUT": "3s",
     "DB_ACQUIRE_TIMEOUT": "2s",
@@ -167,6 +179,8 @@ EXPECTED_CONFIG = {
     "HTTP_READ_TIMEOUT": "10s",
     "HTTP_WRITE_TIMEOUT": "10s",
     "HTTP_IDLE_TIMEOUT": "30s",
+    "HTTP_MAX_HEADER_BYTES": "16384",
+    "HTTP_MAX_BODY_BYTES": "4096",
     "GRPC_MAX_RECV_BYTES": "1048576",
     "GRPC_MAX_SEND_BYTES": "8388608",
     "SHUTDOWN_TIMEOUT": "10s",
@@ -174,6 +188,12 @@ EXPECTED_CONFIG = {
     "OTEL_ENABLED": "false",
 }
 
+# The direct deploy path injects the source-derived version and image.
+LOCAL_CONFIG = {
+    **EXPECTED_CONFIG,
+    "DEPLOYMENT_ENVIRONMENT": "local-dev",
+    "SERVICE_VERSION": PLACEHOLDER_VERSION,
+}
 QA_SERVICE_VERSION = "${PRODUCT_SERVICE_VERSION}"
 QA_CONFIG = {
     **EXPECTED_CONFIG,
@@ -250,10 +270,8 @@ def validate_network_policy(
                     },
                 }
             ],
-            "ports": [
-                {"port": 8080, "protocol": "TCP"},
-                {"port": 9090, "protocol": "TCP"},
-            ],
+            # The gateway calls Product over HTTP only.
+            "ports": [{"port": 8080, "protocol": "TCP"}],
         },
         {
             # Go Policy checks product existence over private gRPC only.
@@ -359,8 +377,9 @@ def validate_go_environment(
             "prefix": "local-dev-",
             "namespace": "local-dev-all",
             "secret": "local-dev-postgres-product-reader-creds",
-            "image": re.compile(r"insurance-hub-product-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}"),
+            "image": re.compile(r"insurance-hub-product-api:1\.0\.0-local\.0{12}"),
             "pull": "Never",
+            "version": PLACEHOLDER_VERSION,
         },
         "qa": {
             "prefix": "qa-",
@@ -370,7 +389,8 @@ def validate_go_environment(
                 r"ghcr\.io/igor-baiborodine/insurance-hub/product-api:"
                 r"(?:\$\{PRODUCT_SERVICE_VERSION\}|git-(?!0{12})[0-9a-f]{12})"
             ),
-            "pull": "Always",
+            "pull": "IfNotPresent",
+            "version": QA_SERVICE_VERSION,
         },
     }[environment]
     prefix = settings["prefix"]
@@ -406,7 +426,7 @@ def validate_go_environment(
         "ConfigMap",
         re.compile(rf"{re.escape(prefix)}product-config-[a-z0-9]{{10}}"),
     )
-    expected_config = QA_CONFIG if environment == "qa" else EXPECTED_CONFIG
+    expected_config = QA_CONFIG if environment == "qa" else LOCAL_CONFIG
     require(
         config.get("data") == expected_config,
         f"{environment} Product ConfigMap is incomplete or unexpected",
@@ -418,32 +438,17 @@ def validate_go_environment(
     pod_metadata = pod.get("metadata", {})
     pod_spec = pod.get("spec", {})
     pod_labels = pod_metadata.get("labels", {})
-    required_selector_labels = {
-        "app.kubernetes.io/name": "product-api",
-        "app.kubernetes.io/component": "api",
-    }
-    require(
-        all(selector.get(key) == value for key, value in required_selector_labels.items()),
-        f"{environment} Deployment selector is incorrect",
-    )
+    require(selector == SELECTOR, f"{environment} Deployment selector is incorrect")
     require(
         selected(selector, pod_labels),
         f"{environment} Deployment selector does not select its pod template",
     )
+    labels = {**COMMON_LABELS, "environment": environment}
+    versioned = {**labels, VERSION_LABEL: settings["version"]}
     require(
-        pod_labels.get("environment") == environment,
-        f"{environment} Pod environment label is incorrect",
+        deployment.get("metadata", {}).get("labels") == versioned and pod_labels == versioned,
+        f"{environment} Deployment and Pod labels or version label are incorrect",
     )
-    if environment == "qa":
-        require(
-            deployment.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/version")
-            == QA_SERVICE_VERSION,
-            "qa Deployment version label must match the immutable Product source revision",
-        )
-        require(
-            pod_labels.get("app.kubernetes.io/version") == QA_SERVICE_VERSION,
-            "qa Pod version label must match the immutable Product source revision",
-        )
     require(deployment_spec.get("replicas") == 1, f"{environment} replicas must be 1")
     require(deployment_spec.get("minReadySeconds") == 5, f"{environment} minReadySeconds must be 5")
     require(
@@ -456,6 +461,12 @@ def validate_go_environment(
         f"{environment} rollout strategy is incorrect",
     )
 
+    for service, component in ((business, "api"), (management, "management")):
+        require(
+            service.get("metadata", {}).get("labels")
+            == {**labels, "app.kubernetes.io/component": component},
+            f"{environment} Product Service labels are incorrect",
+        )
     validate_service(
         business,
         [

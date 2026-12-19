@@ -262,7 +262,8 @@ def test_release_image_keeps_tag_beside_digest_and_rejects_wrong_source(tmp_path
     api = next(item for item in bundle if item["metadata"]["name"] == "qa-product-api")
     del api["spec"]["images"][0]["newTag"]
     bundle_path.write_text(yaml.safe_dump_all(bundle))
-    assert deployment.release_image(target) == record["registryImage"] + "@sha256:" + "b" * 64
+    with pytest.raises(deployment.DeploymentError, match="not a published version"):
+        deployment.release_image(target)
     api["spec"]["images"][0]["newTag"] = "latest"
     bundle_path.write_text(yaml.safe_dump_all(bundle))
     with pytest.raises(deployment.DeploymentError, match="not a published version"):

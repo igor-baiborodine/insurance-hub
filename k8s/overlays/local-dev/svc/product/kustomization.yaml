@@ -12,7 +12,13 @@ resources:
 images:
   - name: insurance-hub-product-api
     newName: insurance-hub-product-api
-    newTag: 1.12.2-local.4c1470549413
+    newTag: 1.0.0-local.000000000000
+configMapGenerator:
+  - name: product-config
+    behavior: merge
+    literals:
+      - DEPLOYMENT_ENVIRONMENT=local-dev
+      - SERVICE_VERSION=git-000000000000
 patches:
   - path: deployment-patch.yaml
     target:
@@ -22,3 +28,17 @@ patches:
     target:
       kind: NetworkPolicy
       name: product-api
+replacements:
+  - source:
+      kind: ConfigMap
+      name: product-config
+      fieldPath: data.SERVICE_VERSION
+    targets:
+      - select:
+          kind: Deployment
+          name: product-api
+        fieldPaths:
+          - metadata.labels.app\.kubernetes\.io/version
+          - spec.template.metadata.labels.app\.kubernetes\.io/version
+        options:
+          create: true

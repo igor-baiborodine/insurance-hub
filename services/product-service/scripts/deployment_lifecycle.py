@@ -143,6 +143,11 @@ def rendered(cluster: Cluster, image: str) -> tuple[list[dict[str, Any]], dict[s
         item["metadata"]["namespace"] = cluster.namespace
         item["metadata"].setdefault("labels", {})[LABEL] = cluster.namespace
     pod["containers"][0]["image"] = image
+    # The committed overlay carries the placeholder version; select the image's source version.
+    version = f"git-{image.rsplit('.', 1)[1]}"
+    next(item for item in items if item["kind"] == "ConfigMap")["data"]["SERVICE_VERSION"] = version
+    for metadata in (deployment["metadata"], spec["template"]["metadata"]):
+        metadata["labels"]["app.kubernetes.io/version"] = version
     return items, deployment
 
 
@@ -444,7 +449,7 @@ def main(_argv: list[str] | None = None) -> int:
     )
     image = os.environ.get("IMAGE_REF", "")
     revision = command(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"]).strip()
-    require(image == f"insurance-hub-product-api:git-{revision}", "image must match HEAD")
+    require(image == f"insurance-hub-product-api:1.0.0-local.{revision}", "image must match HEAD")
     command(["docker", "image", "inspect", image])
     require(
         command(["kind", "get", "clusters"]).splitlines().count(KIND_CLUSTER) == 1,

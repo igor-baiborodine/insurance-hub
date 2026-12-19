@@ -108,7 +108,7 @@ source revision, image, catalog, roles, and unexpected writers after every switc
 | CNPG cluster | `local-dev-postgres-product` | `qa-postgres-product` |
 | Database host | `local-dev-postgres-product-rw.local-dev-all.svc.cluster.local` | `qa-postgres-product-rw.qa-data.svc.cluster.local` |
 | Reader Secret | `local-dev-postgres-product-reader-creds` | `qa-postgres-product-reader-creds` |
-| API image | Reviewed local version/revision tag | Published semantic tag and recorded digest |
+| API image | Source-matched `1.0.0-local.<12-hex-source>` tag | Published semantic tag with its recorded digest |
 
 Export one complete selection. For local-dev:
 
@@ -117,7 +117,7 @@ export DEPLOY_ENV=local-dev
 export DEPLOY_CONTEXT=kind-local-dev-insurance-hub
 export DEPLOY_SVC_NS=local-dev-all
 export DEPLOY_DATA_NS=local-dev-all
-export DEPLOY_IMAGE_REF='insurance-hub-product-api:<version>-local.<12-hex-source>'
+export DEPLOY_IMAGE_REF='insurance-hub-product-api:1.0.0-local.<12-hex-source>'
 
 export PRODUCT_RESOURCE_ENV="$DEPLOY_ENV"
 export PRODUCT_RESOURCE_CONTEXT="$DEPLOY_CONTEXT"
@@ -189,10 +189,17 @@ operations during startup.
 
 ## Build and initialize local-dev
 
-Set `DEPLOY_IMAGE_REF` to the exact tag selected by the local-dev overlay. Build and inspect the
-image from the source revision named by that tag. If it differs from the deployment checkout,
-build in a separate checkout at that revision and return to the deployment checkout before
-preflight and loading:
+Set `DEPLOY_IMAGE_REF` to `insurance-hub-product-api:1.0.0-local.<12-hex-source>` for the approved
+image source. Build and inspect the image from that source revision. If it differs from the
+deployment checkout, build in a separate checkout at that revision and return to the deployment
+checkout before preflight and loading.
+
+The local-dev overlay commits the placeholder runtime version `git-000000000000` and image tag
+`1.0.0-local.000000000000` with pull policy `Never`. The guarded operations inject the selected
+image, its `git-<12-hex-source>` runtime version and the Deployment version labels. The Deployment
+selector is `app.kubernetes.io/name` and `app.kubernetes.io/component` only. Selectors are
+immutable, so a live Deployment with a different selector stops preflight; replacing it needs a
+reviewed, separately authorized deletion.
 
 ```sh
 make go-svc-image-check SVC_NAME=product IMAGE_TAG="${DEPLOY_IMAGE_REF##*:}"
@@ -290,7 +297,7 @@ contains a Go build change that needs a normal published release. Do not substit
 source tag, or a locally built image.
 
 Generate the new tuple through the existing generic interface. `RELEASE_VERSION` identifies the
-already published image version; the initialization-enabled target continues to pin the digest:
+already published image version, which the bundle keeps as the image tag beside the pinned digest:
 
 ```sh
 make go-svc-release-prepare \
@@ -314,7 +321,8 @@ make go-svc-release-test
 Require all of the following before proposing the tuple:
 
 - the new source annotation and GitRepository `spec.ref.commit` equal `source_commit`;
-- the init and API image digests equal the previously published `image_digest`;
+- the init and API image digests equal the previously published `image_digest`, with
+  `release_version` as their tag;
 - the migration and catalog annotation hashes equal the files at `source_commit`;
 - target revision, credential revision, normalized timeout, and configured attempt have only the
   changes intended by the reviewed manifest work;
@@ -376,14 +384,17 @@ digest, role proof, schema/history, accepted catalog identity, gateway reads, Ne
 stable resource UIDs. Then run the guarded QA status and verification commands with the complete QA
 selection. Direct QA deployment, image load, and stop remain forbidden.
 
-Set `DEPLOY_SOURCE_REVISION` to the full Product release source commit reported by Flux and
-`DEPLOY_IMAGE_DIGEST` to the same digest as `qa-product-api`'s `images[0].digest`. Every running, non-terminating `product-api` Pod must
-report that digest as its `imageID`, either bare or repository-qualified (`<repository>@<digest>`):
+Set `DEPLOY_SOURCE_REVISION` to the full Product release source commit reported by Flux,
+`RELEASE_VERSION` to `qa-product-api`'s `images[0].newTag` and `DEPLOY_IMAGE_DIGEST` to its
+`images[0].digest`. The image is pinned as `<registry>:<version>@<digest>`. Every running,
+non-terminating `product-api` Pod must report that digest as its `imageID`, either bare or
+repository-qualified (`<repository>@<digest>`):
 
 ```sh
 export DEPLOY_SOURCE_REVISION='<full-product-release-source-commit>'
+export RELEASE_VERSION='<published-1.x-version>'
 export DEPLOY_IMAGE_DIGEST='sha256:<64-hex-release-digest>'
-export DEPLOY_IMAGE_REF="ghcr.io/igor-baiborodine/insurance-hub/product-api@$DEPLOY_IMAGE_DIGEST"
+export DEPLOY_IMAGE_REF="ghcr.io/igor-baiborodine/insurance-hub/product-api:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
 make go-svc-deploy-status SVC_NAME=product
 make go-svc-deploy-verify SVC_NAME=product
 ```
