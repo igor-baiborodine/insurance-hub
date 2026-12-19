@@ -76,6 +76,7 @@ COMMON_CONFIG = {
     "GRPC_MAX_SEND_BYTES": "8388608",
 }
 DATABASE_CONFIG = {"DB_MAX_CONNS": "4", "DB_CONNECT_TIMEOUT": "3s", "DB_QUERY_TIMEOUT": "1s"}
+STARTUP_CONFIG = {"STARTUP_TIMEOUT": "10s"}
 MINIO_CONFIG = {"MINIO_BUCKET": "payments-import", "MINIO_FETCH_TIMEOUT": "3s"}
 WORKER_FLAGS = ("EVENT_WORKERS_ENABLED", "STATEMENT_IMPORTS_ENABLED")
 WRITER_CA_DIRECTORY = "/etc/payment-service/postgres"
@@ -430,6 +431,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
     }
     expected_data.update(COMMON_CONFIG)
     expected_data.update(DATABASE_CONFIG)
+    expected_data.update(STARTUP_CONFIG)
     expected_data.update(MINIO_CONFIG)
     expected_data[WORKER_FLAGS[1]] = "true" if workers_enabled(data) else "false"
     if WORKER_FLAGS[0] in data:
