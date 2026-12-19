@@ -199,7 +199,6 @@ QA_CONFIG = {
     **EXPECTED_CONFIG,
     "OTEL_ENABLED": "true",
     "OTEL_EXPORTER_OTLP_ENDPOINT": "http://qa-alloy.qa-monitoring.svc.cluster.local:4317",
-    "OTEL_EXPORTER_OTLP_TIMEOUT": "2s",
     "DEPLOYMENT_ENVIRONMENT": "qa",
     "SERVICE_VERSION": QA_SERVICE_VERSION,
 }

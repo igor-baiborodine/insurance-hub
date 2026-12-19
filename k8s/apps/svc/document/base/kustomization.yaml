@@ -25,7 +25,6 @@ configMapGenerator:
       - SERVICE_VERSION=git-000000000000
       - LOG_LEVEL=info
       - OTEL_ENABLED=false
-      - OTEL_EXPORTER_OTLP_TIMEOUT=2s
       - HTTP_READ_HEADER_TIMEOUT=5s
       - HTTP_READ_TIMEOUT=10s
       - HTTP_WRITE_TIMEOUT=10s
