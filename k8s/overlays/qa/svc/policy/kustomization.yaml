@@ -22,9 +22,6 @@ configMapGenerator:
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - DEPLOYMENT_ENVIRONMENT=qa
       - SERVICE_VERSION=git-9ed677a580f8
-      - DB_MAX_CONNS=4
-      - DB_CONNECT_TIMEOUT=3s
-      - DB_QUERY_TIMEOUT=1s
       - PRODUCT_GRPC_TARGET=qa-product-api.qa-svc.svc.cluster.local:9090
       - PRICING_GRPC_TARGET=qa-pricing-api.qa-svc.svc.cluster.local:9090
       - EVENT_PUBLISHER_ENABLED=true

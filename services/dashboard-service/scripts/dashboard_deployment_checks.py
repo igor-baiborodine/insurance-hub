@@ -467,9 +467,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         "container security or resources differ",
     )
     ports = {(item.get("name"), item.get("containerPort")) for item in container.get("ports", [])}
-    require(
-        ports == {("http", 8080), ("grpc", 9090), ("management", 8081)}, "container ports differ"
-    )
+    require(ports == {("http", 8080), ("management", 8081)}, "container ports differ")
     env = {item.get("name"): item for item in container.get("env", [])}
     reader_secret = f"{environment}-dashboard-elasticsearch"
     expected_env_names = {

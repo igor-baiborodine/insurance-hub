@@ -7,7 +7,6 @@ spec:
     spec:
       containers:
         - name: policy-search-api
-          imagePullPolicy: IfNotPresent
           env:
             - name: ELASTICSEARCH_USERNAME
               valueFrom:

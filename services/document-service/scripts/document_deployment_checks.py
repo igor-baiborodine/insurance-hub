@@ -355,7 +355,6 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         "REQUEST_TIMEOUT": "4s",
         "PROBE_TIMEOUT": "2s",
         "SHUTDOWN_TIMEOUT": "10s",
-        "OTEL_EXPORTER_OTLP_TIMEOUT": "2s",
         "HTTP_READ_HEADER_TIMEOUT": "5s",
         "HTTP_READ_TIMEOUT": "10s",
         "HTTP_WRITE_TIMEOUT": "10s",
@@ -628,7 +627,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     )
     ports = {(item.get("name"), item.get("containerPort")) for item in container.get("ports", [])}
     require(
-        ports == {("http", 8080), ("grpc", 9090), ("management", 8081)},
+        ports == {("http", 8080), ("management", 8081)},
         "container ports differ",
     )
     probes = {

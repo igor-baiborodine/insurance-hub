@@ -23,10 +23,6 @@ configMapGenerator:
       - DEPLOYMENT_ENVIRONMENT=qa
       - SERVICE_VERSION=git-7cabeccf499a
 patches:
-  - path: deployment-patch.yaml
-    target:
-      kind: Deployment
-      name: chat-api
   - path: network-policy-patch.yaml
     target:
       kind: NetworkPolicy
