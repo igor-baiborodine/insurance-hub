@@ -22,7 +22,6 @@ configMapGenerator:
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - ELASTICSEARCH_URL=https://qa-elasticsearch-es-http.qa-data.svc:9200
       - ELASTICSEARCH_CA_FILE=/etc/policy-search/elasticsearch/ca.crt
-      - ELASTICSEARCH_INDEX=policy-views
       - EVENT_WORKERS_ENABLED=true
       - PROBE_TIMEOUT=30s
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
