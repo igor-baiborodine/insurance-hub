@@ -627,7 +627,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     )
     ports = {(item.get("name"), item.get("containerPort")) for item in container.get("ports", [])}
     require(
-        ports == {("http", 8080), ("grpc", 9090), ("management", 8081)},
+        ports == {("http", 8080), ("management", 8081)},
         "container ports differ",
     )
     probes = {

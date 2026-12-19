@@ -49,6 +49,8 @@ RESOURCES = {
 # The outbox publisher keeps per-policy order across overlapping Pods, so rollouts surge.
 ROLLOUT = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
 PORTS = {"http": 8080, "grpc": 9090, "management": 8081}
+# gRPC binds Pod loopback, so the container declares only the HTTP and management ports.
+CONTAINER_PORTS = {name: port for name, port in PORTS.items() if name != "grpc"}
 DNS_EGRESS = ("kube-system", {"k8s-app": "kube-dns"}, [(53, "UDP"), (53, "TCP")])
 ALLOY_EGRESS = (
     "qa-monitoring",
@@ -317,7 +319,8 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         }
         and container["ports"]
         == [
-            {"name": name, "containerPort": port, "protocol": "TCP"} for name, port in PORTS.items()
+            {"name": name, "containerPort": port, "protocol": "TCP"}
+            for name, port in CONTAINER_PORTS.items()
         ]
         and container["env"]
         == [
