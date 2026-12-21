@@ -70,6 +70,11 @@
       - [issue-439-N03 Explicit natural-expiry termination semantics](#issue-439-n03-explicit-natural-expiry-termination-semantics)
     - [Issue 440 Adopt the Policy PostgreSQL schema and data](#issue-440-adopt-the-policy-postgresql-schema-and-data)
       - [issue-440-N01 Align PostgreSQL CA and managed-Secret boundaries](#issue-440-n01-align-postgresql-ca-and-managed-secret-boundaries)
+  - [Sub-epic 4.10 Go service standardization](#sub-epic-410-go-service-standardization)
+    - [Issue 550 Start Kafka consumers from the earliest offset](#issue-550-start-kafka-consumers-from-the-earliest-offset)
+      - [issue-550-N01 Long consumer offset retention](#issue-550-n01-long-consumer-offset-retention)
+      - [issue-550-N02 Policy Search offset reset warning](#issue-550-n02-policy-search-offset-reset-warning)
+      - [issue-550-N03 Shared Kafka consumer options](#issue-550-n03-shared-kafka-consumer-options)
   - [Ad hoc repository improvements](#ad-hoc-repository-improvements)
     - [Commit-message policy enforcement](#commit-message-policy-enforcement)
       - [adhoc-commit-msg-N01 Commit-message hook](#adhoc-commit-msg-n01-commit-message-hook)
@@ -1358,6 +1363,84 @@ Secret, preserve wrong-target refusal before mutation and cover fresh and split 
 namespace layouts where supported. The owning format, lint and fast-test gates pass for every
 changed service, and a bounded disposable or local fresh-cluster check confirms at least one
 representative end-to-end administration flow without changing QA or unrelated resources.
+
+## Sub-epic 4.10 Go service standardization
+
+Parent: [issue 509](https://github.com/igor-baiborodine/insurance-hub/issues/509).
+The standardization aligns common runtime, Kubernetes and service-specific conventions across the
+eight Go services. The optional Kafka consumer refinements below do not change the mandatory
+earliest-offset start, topic provisioning or replay safeguards.
+
+### Issue 550 Start Kafka consumers from the earliest offset
+
+Origin: the issue-550 requirements assessment on 2026-12-20. Dashboard, Payment and Document move
+to an earliest-offset start with a safe reset warning, and a dedicated Make target provisions the
+two policy event topics. These entries retain the improvements that issue 550 does not need for a
+working new cluster.
+
+Source ticket: [issue 550](https://github.com/igor-baiborodine/insurance-hub/issues/550).
+
+| Ledger ID | Improvement | Status | Follow-up ticket or disposition |
+| --- | --- | --- | --- |
+| [issue-550-N01](#issue-550-n01-long-consumer-offset-retention) | Long consumer offset retention | Deferred | Unassigned; conflicts with issue 550's Kafka retention exclusion |
+| [issue-550-N02](#issue-550-n02-policy-search-offset-reset-warning) | Policy Search offset reset warning | Deferred | Candidate for [issue 519](https://github.com/igor-baiborodine/insurance-hub/issues/519) |
+| [issue-550-N03](#issue-550-n03-shared-kafka-consumer-options) | Shared Kafka consumer options | Deferred | Candidate for [issue 519](https://github.com/igor-baiborodine/insurance-hub/issues/519) |
+
+#### issue-550-N01 Long consumer offset retention
+
+**Requirement:** Set the broker's `offsets.retention.minutes` to `2147483647` in the local-dev and
+QA Kafka overlays. An empty consumer group then keeps its committed positions instead of losing
+them 7 days after its last member leaves. Kafka has no unlimited value for this setting, and
+Kafka 4.x has no per-group retention.
+
+**Why deferred:** It covers only offset expiry. It does not help a new cluster, a group that never
+committed, which Kafka removes when its last member leaves, local-dev's ephemeral storage, a
+deleted or renamed group, or a position below the log start after log retention. The
+earliest-offset start already handles all of those cases. A replay is also harmless, because
+Dashboard and Payment are idempotent and Document skips a duplicate metadata row. The setting
+is broker-wide, needs a rolling broker restart in QA, keeps retired groups indefinitely, and
+conflicts with issue 550's exclusion of Kafka retention settings.
+
+**Reconsider when:** Consumers are routinely stopped for more than 7 days, or a replay after
+offset expiry becomes costly.
+
+**Acceptance evidence:** The rendered Kafka resources and broker configuration show the value in
+both environments. A group that stays empty for longer than the default 7 days keeps its committed
+positions and resumes from them. The QA broker rollout completes with no lost topic data or
+committed progress.
+
+#### issue-550-N02 Policy Search offset reset warning
+
+**Requirement:** Apply issue 550's safe `kgo.Logger` adapter to both Policy Search consumers. An
+out-of-range reset then logs the same fixed warning as Dashboard, Payment and Document, without a
+topic, group, partition, offset, payload or raw error.
+
+**Why deferred:** Policy Search already starts and resets from the earliest offset, so the
+new-cluster outcome does not depend on it. Adding the warning needs another Policy Search release
+beyond issue 550's minimum scope.
+
+**Reconsider when:** Issue 519 maps the service-specific worker capabilities, or an unexplained
+Policy Search replay needs diagnosis.
+
+**Acceptance evidence:** A disposable Kafka case with an out-of-range committed position shows that
+each Policy Search worker resumes from the earliest retained offset and logs the fixed warning once
+with no identifying values. Readiness and the existing projection behavior are unchanged.
+
+#### issue-550-N03 Shared Kafka consumer options
+
+**Requirement:** Provide the common earliest-offset start and reset options and the safe reset
+logger from ServiceKit, and adopt them in Policy Search, Dashboard, Payment and Document. Each
+service keeps its own group, topics, handlers, commit model and readiness rules.
+
+**Why deferred:** Issue 550 needs only three service-local changes. A ServiceKit release and its
+adoption by four services is a separate consolidation with its own release sequence.
+
+**Reconsider when:** Issue 519 or issue 521 consolidates overlapping worker capabilities, or a
+further consumer is added.
+
+**Acceptance evidence:** A ServiceKit release provides the options with focused tests. The four
+services use them with unchanged behavior: their disposable Kafka cases for missing,
+out-of-range and existing positions pass, and their logs keep the same fixed messages.
 
 ## Ad hoc repository improvements
 
