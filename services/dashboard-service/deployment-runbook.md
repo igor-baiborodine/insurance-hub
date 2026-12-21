@@ -153,9 +153,9 @@ make -C services/dashboard-service registration-verify
 
 The owners require two matching Kafka metadata/progress snapshots and the exact ordinary index and
 identities. When the consumer group exists, every topic partition must have an in-range committed
-offset. The owner does not initialize a missing `dashboard-service` consumer group; worker
-activation requires committed progress prepared outside this administration scope. The disposable
-smoke initializes only its isolated group. Provisioning must preserve the initial document count.
+offset. The owner does not create the `dashboard-service` consumer group, and worker activation
+does not need one: a worker without a committed position starts from the earliest retained offset.
+Provisioning must preserve the initial document count.
 Registration administration has no destructive command.
 
 ## Deploy to local development
@@ -321,9 +321,8 @@ Dashboard resource name, source revision, image reference/digest, Secret shape, 
 index/identity, Kafka topic/group or current Flux owner differs from the recorded candidate. Stop
 after mutation for a placeholder/mismatched runtime identity, an unexpected ready Pod, failed
 business probe or port-forwarded management health, ownership overlap, reader privilege expansion,
-a writer or worker that does not match the ordinary registration coordinates, unstable or
-out-of-range committed progress,
-an unexplained readiness failure or incomplete owned cleanup. Preserve the first failure and
+a writer or worker that does not match the ordinary registration coordinates, an active member
+in the registration group, an unexplained readiness failure or incomplete owned cleanup. Preserve the first failure and
 current source/image/resource identities before retrying.
 
 Use `go-svc-deploy-status SVC_NAME=dashboard` for the selected target before classifying stale

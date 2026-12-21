@@ -72,7 +72,7 @@ flowchart LR
 
 Solid arrows show runtime calls. `cmd/server` loads settings and delegates resource construction to
 `internal/service`. The composition owner acquires listeners, the gateway channel and telemetry,
-then conditionally acquires the separate writer and one Kafka worker. Shutdown stops and commits
+then conditionally acquires the separate writer and one Kafka worker. Shutdown stops and closes
 the worker before the documented HTTP-first RPC drain.
 
 ## Package map
@@ -86,7 +86,7 @@ the worker before the documented HTTP-first RPC drain.
 | `internal/application` | Own three query use cases plus the received registration projection and narrow ports |
 | `internal/domain` | Own date/filter presence, aggregation units, periods, counts, projection values and exact decimal tokens |
 | `internal/elasticsearch` | Execute bounded analytics reads and refreshed whole-document replacement through separate clients on the ordinary index |
-| `internal/kafka` | Inspect ordinary progress before group acquisition and consume the registration topic with bounded commit and stop behavior |
+| `internal/kafka` | Verify the topic and an inactive group before group acquisition and consume the registration topic from the earliest offset, committing each record only after it is handled |
 | `internal/service` | Compose listeners/providers/query dependencies and the conditional worker, readiness, rollback, and the drain order, budgets and cleanup over the shared Servicekit lifecycle mechanics |
 | `internal/logger` | Emit safe completion records with Dashboard runtime identity |
 | `internal/telemetry` | Own bounded HTTP/RPC, Elasticsearch, registration, commit-failure and worker-state signals over Servicekit providers |
@@ -108,7 +108,7 @@ value.
 | HTTP limits | Header/body `16384`/`4096` bytes; read-header/read/write/idle `5s`/`10s`/`10s`/`30s` |
 | gRPC limits | Receive/send `1048576`/`8388608` bytes |
 | Elasticsearch | `ELASTICSEARCH_URL=http://127.0.0.1:9200`, fixed `ELASTICSEARCH_INDEX=policy_stats`, optional paired `ELASTICSEARCH_USERNAME`/`ELASTICSEARCH_PASSWORD`, HTTPS-only `ELASTICSEARCH_CA_FILE`, `ELASTICSEARCH_TIMEOUT=5s` maximum |
-| Registration worker | `EVENT_WORKERS_ENABLED=false|true`; when enabled, the fixed coordinates are `policy_stats`, `policy-registered` and `dashboard-service`, with ordinary reader/writer Secrets. Startup requires stable commits, complete in-range progress and no active member before group acquisition; new log-end arrivals may increase the backlog. |
+| Registration worker | `EVENT_WORKERS_ENABLED=false|true`; when enabled, the fixed coordinates are `policy_stats`, `policy-registered` and `dashboard-service`, with ordinary reader/writer Secrets. Startup requires the topic and no active group member before group acquisition. Without a committed position, or with one outside the log, the worker starts from the earliest retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset. The worker commits each record after projecting it, or after skipping it as malformed. A projection or commit failure stops the worker without a further commit, so the service exits and a restart redelivers the record. Shutdown commits nothing. Replayed registrations overwrite the same `policy_stats` document. |
 | Sales trends | Required `SALES_TRENDS_TIME_ZONE`; exact available IANA name loaded once at startup. Empty, `Local`, whitespace-altered and unknown values fail. Local-dev and QA use `GMT`. |
 | Telemetry | `OTEL_ENABLED=false`, optional `OTEL_EXPORTER_OTLP_ENDPOINT`; exporter timeout defaults to `2s` and accepts positive Go duration syntax. Deployed configuration omits `OTEL_EXPORTER_OTLP_TIMEOUT`, and deployment guards reject an override. |
 | Logging | `LOG_LEVEL=info`; safe structured fields only |

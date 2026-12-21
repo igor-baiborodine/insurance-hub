@@ -3,16 +3,19 @@ package kafka
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"go.opentelemetry.io/otel/propagation"
@@ -21,38 +24,31 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/application"
 )
 
-func TestWorker_SkipsMalformedAndStopsFailedFetchedBatch(t *testing.T) {
+func TestWorker_HoldsFailedProjectionWithoutCommit(t *testing.T) {
 	// given
 	consumer := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
-		{Value: []byte(`{"policy":`)},
-		{
-			Value: []byte(
-				`{"policy":{"number":"SYN-001","from":[2026,1,1],"to":[2026,12,31],"policyHolder":"Synthetic Holder A","productCode":"HSI","totalPremium":123.456700,"agentLogin":null}}`,
-			),
-		},
-		{Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
+		{Offset: 0, Value: []byte(`{"policy":`)},
+		{Offset: 1, Value: []byte(
+			`{"policy":{"number":"SYN-001","from":[2026,1,1],"to":[2026,12,31],"policyHolder":"Synthetic Holder A","productCode":"HSI","totalPremium":123.456700,"agentLogin":null}}`,
+		)},
+		{Offset: 2, Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
 	}}}}
 	projection := &fakeProjection{err: errors.New("writer unavailable")}
 	var logs bytes.Buffer
-	worker := newWorker(
-		consumer,
-		projection,
-		slog.New(slog.NewTextHandler(&logs, nil)),
-	)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
+	worker := newWorker(consumer, projection, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	// when
-	go func() { done <- worker.Run(ctx) }()
-	waitForCalls(t, projection, 1)
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	err := worker.Run(context.Background())
 
 	// then
+	if !errors.Is(err, ErrRegistrationHeld) {
+		t.Fatalf("Run() error = %v, want %v", err, ErrRegistrationHeld)
+	}
 	if got := projection.events(); len(got) != 1 || got[0].Number != "SYN-001" {
 		t.Fatalf("projected events = %+v", got)
+	}
+	if got := consumer.committedOffsets(); !slices.Equal(got, []int64{0}) {
+		t.Fatalf("committed offsets = %v, want only the skipped malformed record", got)
 	}
 	if consumer.allowCount() == 0 {
 		t.Fatal("worker did not release a blocked rebalance")
@@ -63,19 +59,20 @@ func TestWorker_SkipsMalformedAndStopsFailedFetchedBatch(t *testing.T) {
 	}
 }
 
-func TestWorker_MissingPolicyStopsFetchedBatch(t *testing.T) {
+func TestWorker_SkipsAndCommitsPermanentlyMalformedEvents(t *testing.T) {
 	for name, payload := range map[string]string{
-		"missing policy": `{}`,
-		"null policy":    `{"policy":null}`,
-		"missing number": `{"policy":{"productCode":"HSI"}}`,
-		"null number":    `{"policy":{"number":null}}`,
-		"empty number":   `{"policy":{"number":""}}`,
+		"invalid envelope": `{"policy":`,
+		"missing policy":   `{}`,
+		"null policy":      `{"policy":null}`,
+		"missing number":   `{"policy":{"productCode":"HSI"}}`,
+		"null number":      `{"policy":{"number":null}}`,
+		"empty number":     `{"policy":{"number":""}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			// given
 			consumer := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
-				{Value: []byte(payload)},
-				{Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
+				{Offset: 0, Value: []byte(payload)},
+				{Offset: 1, Value: []byte(`{"policy":{"number":"SYN-002"}}`)},
 			}}}}
 			projection := &fakeProjection{}
 			worker := newWorker(consumer, projection, slog.Default())
@@ -91,14 +88,48 @@ func TestWorker_MissingPolicyStopsFetchedBatch(t *testing.T) {
 			}
 
 			// then
-			if got := projection.events(); len(got) != 0 {
+			if got := projection.events(); len(got) != 1 || got[0].Number != "SYN-002" {
 				t.Fatalf("projected events = %+v", got)
+			}
+			if got := consumer.committedOffsets(); !slices.Equal(got, []int64{0, 1}) {
+				t.Fatalf("committed offsets = %v, want [0 1]", got)
 			}
 		})
 	}
 }
 
-func TestWorker_ShutdownCommitsThenCloses(t *testing.T) {
+func TestWorker_CommitFailureStopsWithUncertainCommit(t *testing.T) {
+	// given
+	consumer := &fakeClient{
+		polls: []pollResult{{records: []*kgo.Record{
+			{Offset: 0, Value: []byte(`{"policy":{"number":"SYN-003"}}`)},
+			{Offset: 1, Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
+		}}},
+		commitErr: errors.New("synthetic commit failure"),
+	}
+	projection := &fakeProjection{}
+	worker := newWorker(consumer, projection, slog.Default())
+	commitFailures := make(chan string, 1)
+	worker.commitFailure = func(_ context.Context, eventType string) {
+		commitFailures <- eventType
+	}
+
+	// when
+	err := worker.Run(context.Background())
+
+	// then
+	if !errors.Is(err, ErrRegistrationCommitUncertain) {
+		t.Fatalf("Run() error = %v, want %v", err, ErrRegistrationCommitUncertain)
+	}
+	if got := projection.events(); len(got) != 1 || got[0].Number != "SYN-003" {
+		t.Fatalf("projected events = %+v", got)
+	}
+	if eventType := <-commitFailures; eventType != "registered" {
+		t.Fatalf("commit failure event type = %q", eventType)
+	}
+}
+
+func TestWorker_ShutdownClosesWithoutCommit(t *testing.T) {
 	// given
 	consumer := &fakeClient{}
 	worker := newWorker(consumer, &fakeProjection{}, slog.Default())
@@ -113,26 +144,21 @@ func TestWorker_ShutdownCommitsThenCloses(t *testing.T) {
 	}
 	consumer.mu.Lock()
 	defer consumer.mu.Unlock()
-	if !consumer.committed || !consumer.closed || consumer.allowed == 0 {
+	if len(consumer.commits) != 0 || !consumer.closed || consumer.allowed == 0 {
 		t.Fatalf(
-			"shutdown state = committed:%t allowed:%d closed:%t",
-			consumer.committed,
+			"shutdown state = commits:%d allowed:%d closed:%t",
+			len(consumer.commits),
 			consumer.allowed,
 			consumer.closed,
 		)
 	}
 }
 
-func TestWorker_ShutdownBoundsCommitAndCloseFailures(t *testing.T) {
+func TestWorker_ShutdownBoundsClose(t *testing.T) {
 	// given
 	release := make(chan struct{})
-	commitFailure := errors.New("synthetic commit failure")
-	consumer := &fakeClient{commitErr: commitFailure, closeRelease: release}
+	consumer := &fakeClient{closeRelease: release}
 	worker := newWorker(consumer, &fakeProjection{}, slog.Default())
-	commitFailures := make(chan string, 1)
-	worker.commitFailure = func(_ context.Context, eventType string) {
-		commitFailures <- eventType
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
@@ -141,16 +167,12 @@ func TestWorker_ShutdownBoundsCommitAndCloseFailures(t *testing.T) {
 	close(release)
 
 	// then
-	if !errors.Is(err, commitFailure) || !errors.Is(err, context.DeadlineExceeded) ||
-		consumer.allowCount() == 0 {
+	if !errors.Is(err, context.DeadlineExceeded) || consumer.allowCount() == 0 {
 		t.Fatalf(
 			"bounded shutdown error = %v, rebalance releases = %d",
 			err,
 			consumer.allowCount(),
 		)
-	}
-	if eventType := <-commitFailures; eventType != "registered" {
-		t.Fatalf("commit failure event type = %q", eventType)
 	}
 }
 
@@ -284,55 +306,50 @@ func TestWorker_CheckRequiresStableAssignment(t *testing.T) {
 	}
 }
 
-func TestVerifyCommittedProgress_RequiresStableCompleteInRangeSnapshot(t *testing.T) {
+func TestVerifyStartable_RequiresTopicAndInactiveGroupOnly(t *testing.T) {
 	// given
 	tests := []struct {
-		name      string
-		client    progressRequestClient
-		wantError string
+		name         string
+		client       startRequestClient
+		wantError    string
+		wantRequests []string
 	}{
 		{
-			name:   "stable committed progress",
-			client: progressRequestClient{start: 0, committed: 4, end: 4},
+			name:         "inactive group without committed progress",
+			client:       startRequestClient{},
+			wantRequests: []string{"metadata", "describe-groups"},
 		},
 		{
-			name: "active member",
-			client: progressRequestClient{
-				start:     0,
-				committed: 4,
-				end:       4,
-				active:    true,
+			name:         "group not created yet",
+			client:       startRequestClient{missingGroup: true},
+			wantRequests: []string{"metadata", "describe-groups"},
+		},
+		{
+			name: "group describe failure",
+			client: startRequestClient{
+				groupError: kerr.GroupAuthorizationFailed.Code,
 			},
-			wantError: "group is not inactive",
+			wantError:    "group is not inactive",
+			wantRequests: []string{"metadata", "describe-groups"},
 		},
 		{
-			name:      "missing commit",
-			client:    progressRequestClient{start: 0, committed: -1, end: 4},
-			wantError: "missing group commit",
-		},
-		{
-			name:      "out of range commit",
-			client:    progressRequestClient{start: 0, committed: 5, end: 4},
-			wantError: "invalid committed progress",
-		},
-		{
-			name: "growing log end",
-			client: progressRequestClient{
-				start:       0,
-				committed:   4,
-				end:         4,
-				secondEndBy: 1,
+			name:   "coordinator becomes available",
+			client: startRequestClient{unavailable: 2},
+			wantRequests: []string{
+				"metadata", "describe-groups", "describe-groups", "describe-groups",
 			},
 		},
 		{
-			name: "decreasing log end",
-			client: progressRequestClient{
-				start:       0,
-				committed:   4,
-				end:         5,
-				secondEndBy: -1,
-			},
-			wantError: "Kafka progress changed",
+			name:         "active member",
+			client:       startRequestClient{active: true},
+			wantError:    "group is not inactive",
+			wantRequests: []string{"metadata", "describe-groups"},
+		},
+		{
+			name:         "missing topic",
+			client:       startRequestClient{missingTopic: true},
+			wantError:    "topic unavailable",
+			wantRequests: []string{"metadata"},
 		},
 	}
 	for _, test := range tests {
@@ -341,7 +358,7 @@ func TestVerifyCommittedProgress_RequiresStableCompleteInRangeSnapshot(t *testin
 			client := test.client
 
 			// when
-			err := verifyCommittedProgress(
+			err := verifyStartable(
 				context.Background(),
 				&client,
 				"policy-registered",
@@ -355,16 +372,85 @@ func TestVerifyCommittedProgress_RequiresStableCompleteInRangeSnapshot(t *testin
 			if test.wantError != "" &&
 				(err == nil || !strings.Contains(err.Error(), test.wantError)) {
 				t.Fatalf(
-					"verifyCommittedProgress() error = %v, want %q",
+					"verifyStartable() error = %v, want %q",
 					err,
 					test.wantError,
+				)
+			}
+			if !slices.Equal(client.requests, test.wantRequests) {
+				t.Fatalf(
+					"verifyStartable() requests = %v, want %v",
+					client.requests,
+					test.wantRequests,
 				)
 			}
 		})
 	}
 }
 
-func TestWorker_PreflightConstructsCommittedConsumerOnlyAfterGuard(t *testing.T) {
+func TestVerifyStartable_StopsRetryingAtDeadline(t *testing.T) {
+	// given
+	client := startRequestClient{unavailable: 1000}
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+
+	// when
+	err := verifyStartable(ctx, &client, "policy-registered", "dashboard-service")
+
+	// then
+	if err == nil || !strings.Contains(err.Error(), "group coordinator unavailable") {
+		t.Fatalf("verifyStartable() error = %v, want coordinator unavailable", err)
+	}
+}
+
+func TestResetLogger_ReportsOnlyOffsetResetsWithFixedWarning(t *testing.T) {
+	// given
+	var output bytes.Buffer
+	adapter := resetLogger{logger: slog.New(slog.NewJSONHandler(&output, nil))}
+	sentinel := "SENTINEL-550"
+
+	// when
+	adapter.Log(
+		kgo.LogLevelInfo,
+		"received OFFSET_OUT_OF_RANGE on the first fetch, resetting to the configured "+
+			"ConsumeResetOffset",
+		"topic", sentinel, "partition", int32(0), "prior_offset", int64(42),
+	)
+	adapter.Log(
+		kgo.LogLevelWarn,
+		"received OFFSET_OUT_OF_RANGE while consuming; either you were consuming too slowly",
+		"topic",
+		sentinel,
+		"err",
+		errors.New(sentinel),
+	)
+	adapter.Log(kgo.LogLevelError, "fetch failed", "topic", sentinel, "err", sentinel)
+	adapter.Log(kgo.LogLevelInfo, "assigning partitions", "group", sentinel)
+
+	// then
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("reset warnings = %d, want 2: %s", len(lines), output.String())
+	}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if len(record) != 3 || record["level"] != "WARN" ||
+			record["msg"] != "kafka offset reset to earliest" {
+			t.Fatalf("reset warning = %s, want only the fixed warning", line)
+		}
+	}
+	if strings.Contains(output.String(), sentinel) || strings.Contains(output.String(), "42") {
+		t.Fatalf("reset warning leaked franz-go values: %s", output.String())
+	}
+	if level := adapter.Level(); level != kgo.LogLevelInfo {
+		t.Fatalf("Level() = %v, want info", level)
+	}
+}
+
+func TestWorker_PreflightConstructsConsumerOnlyAfterGuard(t *testing.T) {
 	consumer := &fakeClient{}
 	calls := 0
 	worker := &Worker{preflight: func(context.Context) (consumerClient, error) {
@@ -418,24 +504,8 @@ func TestWorker_PreflightFailsClosedWithoutUsableConsumer(t *testing.T) {
 	}
 }
 
-func TestCommittedProgressReadersValidateBrokerResponseShape(t *testing.T) {
+func TestReadTopicPartitions_ValidatesBrokerResponseShape(t *testing.T) {
 	topic := "policy-registered"
-	t.Run("legacy committed offsets", func(t *testing.T) {
-		client := staticRequestClient{response: &kmsg.OffsetFetchResponse{
-			Topics: []kmsg.OffsetFetchResponseTopic{{
-				Topic: topic,
-				Partitions: []kmsg.OffsetFetchResponseTopicPartition{{
-					Partition: 0, Offset: 4,
-				}},
-			}},
-		}}
-		got, err := readCommittedOffsets(
-			context.Background(), client, topic, "dashboard-service", []int32{0},
-		)
-		if err != nil || got[0] != 4 {
-			t.Fatalf("readCommittedOffsets() = (%v, %v)", got, err)
-		}
-	})
 	t.Run("duplicate topic partition", func(t *testing.T) {
 		client := staticRequestClient{response: &kmsg.MetadataResponse{
 			Topics: []kmsg.MetadataResponseTopic{{
@@ -463,37 +533,6 @@ func TestCommittedProgressReadersValidateBrokerResponseShape(t *testing.T) {
 		if _, err := readTopicPartitions(context.Background(), client, topic); err == nil ||
 			!strings.Contains(err.Error(), "partition unavailable") {
 			t.Fatalf("readTopicPartitions() error = %v", err)
-		}
-	})
-	t.Run("duplicate partition bound", func(t *testing.T) {
-		client := staticRequestClient{response: &kmsg.ListOffsetsResponse{
-			Topics: []kmsg.ListOffsetsResponseTopic{{
-				Topic: topic,
-				Partitions: []kmsg.ListOffsetsResponseTopicPartition{
-					{Partition: 0, Offset: 0},
-					{Partition: 0, Offset: 4},
-				},
-			}},
-		}}
-		if _, err := readListOffsets(
-			context.Background(), client, topic, []int32{0}, -1,
-		); err == nil || !strings.Contains(err.Error(), "duplicate partition bound") {
-			t.Fatalf("readListOffsets() error = %v", err)
-		}
-	})
-	t.Run("failed partition bound", func(t *testing.T) {
-		client := staticRequestClient{response: &kmsg.ListOffsetsResponse{
-			Topics: []kmsg.ListOffsetsResponseTopic{{
-				Topic: topic,
-				Partitions: []kmsg.ListOffsetsResponseTopicPartition{{
-					Partition: 0, Offset: -1,
-				}},
-			}},
-		}}
-		if _, err := readListOffsets(
-			context.Background(), client, topic, []int32{0}, -1,
-		); err == nil || !strings.Contains(err.Error(), "partition bound failed") {
-			t.Fatalf("readListOffsets() error = %v", err)
 		}
 	})
 }
@@ -533,19 +572,19 @@ type fakeClient struct {
 	mu           sync.Mutex
 	polls        []pollResult
 	allowed      int
-	committed    bool
+	commits      []*kgo.Record
 	closed       bool
 	commitErr    error
 	closeRelease <-chan struct{}
 }
 
-type progressRequestClient struct {
-	start       int64
-	committed   int64
-	end         int64
-	active      bool
-	secondEndBy int64
-	endReads    int
+type startRequestClient struct {
+	active       bool
+	missingGroup bool
+	groupError   int16
+	unavailable  int
+	missingTopic bool
+	requests     []string
 }
 
 type staticRequestClient struct {
@@ -559,13 +598,19 @@ func (client staticRequestClient) Request(context.Context, kmsg.Request) (kmsg.R
 
 func (staticRequestClient) Close() {}
 
-func (client *progressRequestClient) Request(
+func (client *startRequestClient) Request(
 	_ context.Context,
 	request kmsg.Request,
 ) (kmsg.Response, error) {
 	topic := "policy-registered"
 	switch typed := request.(type) {
 	case *kmsg.MetadataRequest:
+		client.requests = append(client.requests, "metadata")
+		if client.missingTopic {
+			return &kmsg.MetadataResponse{Topics: []kmsg.MetadataResponseTopic{{
+				Topic: &topic, ErrorCode: 3,
+			}}}, nil
+		}
 		return &kmsg.MetadataResponse{Topics: []kmsg.MetadataResponseTopic{
 			{
 				Topic: &topic,
@@ -575,6 +620,18 @@ func (client *progressRequestClient) Request(
 			},
 		}}, nil
 	case *kmsg.DescribeGroupsRequest:
+		client.requests = append(client.requests, "describe-groups")
+		if client.unavailable > 0 {
+			client.unavailable--
+			return &kmsg.DescribeGroupsResponse{
+				Groups: []kmsg.DescribeGroupsResponseGroup{
+					{
+						Group:     typed.Groups[0],
+						ErrorCode: kerr.CoordinatorNotAvailable.Code,
+					},
+				},
+			}, nil
+		}
 		members := []kmsg.DescribeGroupsResponseGroupMember(nil)
 		if client.active {
 			members = append(
@@ -582,40 +639,24 @@ func (client *progressRequestClient) Request(
 				kmsg.DescribeGroupsResponseGroupMember{MemberID: "active"},
 			)
 		}
-		return &kmsg.DescribeGroupsResponse{Groups: []kmsg.DescribeGroupsResponseGroup{{
-			Group: typed.Groups[0], State: "Empty", Members: members,
-		}}}, nil
-	case *kmsg.OffsetFetchRequest:
-		return &kmsg.OffsetFetchResponse{Groups: []kmsg.OffsetFetchResponseGroup{{
-			Group: "dashboard-service",
-			Topics: []kmsg.OffsetFetchResponseGroupTopic{{
-				Topic: topic,
-				Partitions: []kmsg.OffsetFetchResponseGroupTopicPartition{{
-					Partition: 0, Offset: client.committed,
-				}},
-			}},
-		}}}, nil
-	case *kmsg.ListOffsetsRequest:
-		offset := client.start
-		if typed.Topics[0].Partitions[0].Timestamp == -1 {
-			offset = client.end
-			if client.endReads > 0 {
-				offset += client.secondEndBy
-			}
-			client.endReads++
+		errorCode := client.groupError
+		if client.missingGroup {
+			errorCode = kerr.GroupIDNotFound.Code
 		}
-		return &kmsg.ListOffsetsResponse{Topics: []kmsg.ListOffsetsResponseTopic{{
-			Topic: topic,
-			Partitions: []kmsg.ListOffsetsResponseTopicPartition{{
-				Partition: 0, Offset: offset,
-			}},
-		}}}, nil
+		return &kmsg.DescribeGroupsResponse{Groups: []kmsg.DescribeGroupsResponseGroup{
+			{
+				Group:     typed.Groups[0],
+				ErrorCode: errorCode,
+				State:     "Empty",
+				Members:   members,
+			},
+		}}, nil
 	default:
 		return nil, errors.New("unexpected request")
 	}
 }
 
-func (*progressRequestClient) Close() {}
+func (*startRequestClient) Close() {}
 
 func (client *fakeClient) Poll(ctx context.Context, _ int) pollResult {
 	client.mu.Lock()
@@ -637,11 +678,21 @@ func (client *fakeClient) AllowRebalance() {
 	client.mu.Unlock()
 }
 
-func (client *fakeClient) CommitUncommittedOffsets(context.Context) error {
+func (client *fakeClient) CommitRecords(_ context.Context, records ...*kgo.Record) error {
 	client.mu.Lock()
-	client.committed = true
+	client.commits = append(client.commits, records...)
 	client.mu.Unlock()
 	return client.commitErr
+}
+
+func (client *fakeClient) committedOffsets() []int64 {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	offsets := make([]int64, 0, len(client.commits))
+	for _, record := range client.commits {
+		offsets = append(offsets, record.Offset)
+	}
+	return offsets
 }
 
 func (client *fakeClient) CloseAllowingRebalance() {
@@ -700,16 +751,4 @@ func (projection *fakeProjection) events() []application.PolicyEvent {
 	projection.mu.Lock()
 	defer projection.mu.Unlock()
 	return append([]application.PolicyEvent(nil), projection.projected...)
-}
-
-func waitForCalls(t *testing.T, projection *fakeProjection, count int) {
-	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if len(projection.events()) >= count {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("projection calls = %d, want %d", len(projection.events()), count)
 }
