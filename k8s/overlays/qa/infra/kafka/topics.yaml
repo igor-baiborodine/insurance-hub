@@ -1,0 +1,32 @@
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: policy-registered
+  namespace: qa-data
+  labels:
+    strimzi.io/cluster: qa-kafka
+    insurance-hub.io/owner: infra
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 604800000
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: policy-terminated
+  namespace: qa-data
+  labels:
+    strimzi.io/cluster: qa-kafka
+    insurance-hub.io/owner: infra
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 604800000
+    min.insync.replicas: 2

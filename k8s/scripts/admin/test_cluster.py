@@ -486,6 +486,86 @@ def test_infra_aggregate_preserves_postgres_and_minio_phase_order(monkeypatch):
     )
 
 
+def test_infra_aggregate_deploys_kafka_topics_after_the_kafka_ready_wait(monkeypatch):
+    # given
+    kube = FakeKubernetes(target=TARGETS["qa"])
+    events = []
+    fake_kubectl = kube.kubectl
+
+    def kubectl(*arguments, **kwargs):
+        if "kafka.kafka.strimzi.io" in arguments:
+            events.append("kafka-ready-wait")
+        return fake_kubectl(*arguments, **kwargs)
+
+    kube.kubectl = kubectl
+    monkeypatch.setattr(
+        cluster, "_make", lambda _commands, target, **_kwargs: events.append(target)
+    )
+    monkeypatch.setattr(cluster, "create_secret", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cluster, "_wait_for_minio_tenant", lambda *_args: None)
+
+    # when
+    cluster.deploy_aggregate(kube, "infra", complete_infra_values())
+
+    # then
+    assert events.count("kafka-topics-deploy") == 1
+    assert events[-2:] == ["kafka-ready-wait", "kafka-topics-deploy"]
+
+
+def test_infra_aggregate_fails_when_kafka_topics_do_not_become_ready(monkeypatch):
+    # given
+    kube = FakeKubernetes(target=TARGETS["local-dev"])
+
+    def make(_commands, target, **_kwargs):
+        if target == "kafka-topics-deploy":
+            raise AdminError("make kafka-topics-deploy failed")
+
+    monkeypatch.setattr(cluster, "_make", make)
+    monkeypatch.setattr(cluster, "create_secret", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cluster, "_wait_for_minio_tenant", lambda *_args: None)
+
+    # when / then
+    with pytest.raises(AdminError, match="kafka-topics-deploy failed"):
+        cluster.deploy_aggregate(kube, "infra", complete_infra_values())
+
+
+def test_kafka_topics_deploy_reports_topics_that_do_not_become_ready(tmp_path):
+    # given
+    recorder = tmp_path / "kubectl"
+    calls = tmp_path / "kubectl-calls"
+    recorder.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        'case "$*" in\n'
+        '  "config current-context") echo kind-local-dev-insurance-hub ;;\n'
+        '  *" wait "*) exit 1 ;;\n'
+        "esac\n"
+    )
+    recorder.chmod(0o755)
+    environment = os.environ.copy()
+    environment["PATH"] = f"{tmp_path}:{environment['PATH']}"
+
+    # when
+    result = subprocess.run(
+        ["make", "kafka-topics-deploy", f"PYTHON={sys.executable}"],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    # then
+    assert result.returncode != 0
+    assert "KafkaTopics in 'local-dev-all' did not become Ready" in result.stderr
+    applied = [line for line in calls.read_text().splitlines() if " apply " in line]
+    assert len(applied) == 1
+    assert "--server-side --field-manager=kafka-topics-deploy" in applied[0]
+    assert applied[0].endswith("k8s/overlays/local-dev/infra/kafka/topics.yaml")
+    assert not any(" delete " in line for line in calls.read_text().splitlines())
+
+
 def test_minio_tenant_waits_for_operator_to_create_pod(monkeypatch):
     # given
     kube = FakeKubernetes(target=TARGETS["local-dev"])

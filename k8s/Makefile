@@ -720,6 +720,15 @@ kafka-purge: kafka-delete ## Delete Kafka cluster and permanently remove PVCs, N
 
 	@echo "🗑️ Kafka-related NodePools, StrimziPodSets, and PVCs deleted."
 
+.PHONY: kafka-topics-deploy
+kafka-topics-deploy: _env-check ## Deploy the policy event KafkaTopics and wait until they are Ready (requires a Ready Kafka cluster)
+	@echo "Deploying policy event KafkaTopics into '$(DATA_NS)' namespace..."
+	@kubectl --context "$(CUR_CTX)" apply --server-side --field-manager=kafka-topics-deploy -n "$(DATA_NS)" -f "$(K8S_MAKEFILE_DIR)$(OVERLAYS_FILE_PATH)/infra/kafka/topics.yaml"
+	@kubectl --context "$(CUR_CTX)" wait -n "$(DATA_NS)" --for=condition=Ready --timeout=120s \
+		kafkatopic/policy-registered kafkatopic/policy-terminated \
+		|| { echo "ERROR: policy event KafkaTopics in '$(DATA_NS)' did not become Ready; inspect them with: make kafka-topics-list" >&2; exit 1; }
+	@echo "✅ Policy event KafkaTopics are Ready."
+
 .PHONY: kafka-topics-list
 kafka-topics-list: _env-check ## List all Kafka topics
 	@echo "Listing Kafka topics in cluster $(ENV_NAME)-kafka..."
