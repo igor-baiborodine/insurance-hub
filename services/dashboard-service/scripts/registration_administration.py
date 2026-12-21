@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 sys.path.insert(0, str(ROOT))
 
@@ -26,10 +28,35 @@ WRITER = "go_dashboard_policy_stats_writer"
 TOPIC = "policy-registered"
 GROUP = "dashboard-service"
 ASSET = ROOT / "services/dashboard-service/internal/administration/registration.json"
+TOPIC_OWNER = "infra"
+TOPIC_TARGET = "make kafka-topics-deploy"
 
 
 class AdministrationError(RuntimeError):
     """The ordinary registration boundary differs from the accepted contract."""
+
+
+def infra_topic(environment: str) -> dict[str, Any]:
+    """Return the infra-owned topic resource for one environment's Kafka overlay."""
+    path = ROOT / "k8s/overlays" / environment / "infra/kafka/topics.yaml"
+    try:
+        documents = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
+    except (OSError, yaml.YAMLError) as error:
+        raise AdministrationError("infra topic manifest is unavailable") from error
+    matches = [
+        document
+        for document in documents
+        if isinstance(document, dict)
+        and document.get("kind") == "KafkaTopic"
+        and document.get("metadata", {}).get("name") == TOPIC
+    ]
+    require(len(matches) == 1, f"infra topic manifest does not declare {TOPIC} once")
+    topic = matches[0]
+    require(
+        topic["metadata"].get("labels", {}).get("insurance-hub.io/owner") == TOPIC_OWNER,
+        "infra topic manifest owner differs",
+    )
+    return topic
 
 
 def require(condition: object, message: str) -> None:
@@ -60,6 +87,7 @@ def load_definition(path: Path = ASSET) -> dict[str, Any]:
                 "privileges": ["index"],
             },
             "topic": TOPIC,
+            "topicOwner": TOPIC_OWNER,
             "consumerGroup": GROUP,
             "cleanup": False,
         },
@@ -266,76 +294,46 @@ class Target:
         require(stored == certificate, "registration Kafka trust differs")
         return state
 
-    def ensure_topic(self) -> str:
-        existing = self.json(
+    def verify_topic(self) -> None:
+        """Require the infra-owned topic resource, Ready and equal to its manifest."""
+        topic = self.json(
             "get",
             "kafkatopic",
             TOPIC,
             "--ignore-not-found",
             namespace=self.data_namespace,
         )
-        if existing:
-            self.verify_topic(existing)
-            return "owned"
-        if self.broker_topic_partitions(allow_absent=True):
-            return "preserved"
-        manifest = {
-            "apiVersion": "kafka.strimzi.io/v1beta2",
-            "kind": "KafkaTopic",
-            "metadata": {
-                "name": TOPIC,
-                "namespace": self.data_namespace,
-                "labels": {
-                    "strimzi.io/cluster": self.kafka_cluster,
-                    "insurance-hub.io/owner": OWNER,
-                },
-            },
-            "spec": {"partitions": 1, "replicas": self.kafka_replicas},
-        }
-        self.run(
-            "apply",
-            "--server-side",
-            "--field-manager=dashboard-registration-administration",
-            "-f",
-            "-",
-            namespace=self.data_namespace,
-            input_text=json.dumps(manifest),
+        require(
+            bool(topic),
+            f"KafkaTopic/{TOPIC} is absent; provision it with {TOPIC_TARGET} for "
+            f"{self.environment}",
         )
-        self.verify_topic()
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            if self.broker_topic_partitions(allow_absent=True):
-                break
-            time.sleep(1)
-        else:
-            raise AdministrationError(f"Kafka topic {TOPIC} was not created")
-        return "created"
-
-    def verify_topic(
-        self,
-        value: dict[str, Any] | None = None,
-        *,
-        allow_absent: bool = False,
-    ) -> bool:
-        topic = value
-        if topic is None:
-            arguments = ["get", "kafkatopic", TOPIC]
-            if allow_absent:
-                arguments.append("--ignore-not-found")
-            topic = self.json(*arguments, namespace=self.data_namespace)
-        if not topic and allow_absent:
-            return False
+        expected = infra_topic(self.environment)
+        expected_metadata = expected["metadata"]
+        require(
+            expected_metadata.get("namespace") == self.data_namespace
+            and expected_metadata["labels"].get("strimzi.io/cluster") == self.kafka_cluster
+            and expected["spec"].get("replicas") == self.kafka_replicas,
+            "infra topic manifest differs from the catalog",
+        )
         metadata = topic.get("metadata", {})
+        labels = metadata.get("labels", {})
+        conditions = topic.get("status", {}).get("conditions", [])
         require(
             topic.get("kind") == "KafkaTopic"
             and metadata.get("name") == TOPIC
             and metadata.get("namespace") == self.data_namespace
-            and metadata.get("labels", {}).get("strimzi.io/cluster") == self.kafka_cluster
-            and metadata.get("labels", {}).get("insurance-hub.io/owner") == OWNER
-            and topic.get("spec") == {"partitions": 1, "replicas": self.kafka_replicas},
-            f"KafkaTopic/{TOPIC} differs",
+            and all(labels.get(key) == value for key, value in expected_metadata["labels"].items())
+            and topic.get("spec") == expected["spec"],
+            f"KafkaTopic/{TOPIC} differs from the infra manifest",
         )
-        return True
+        require(
+            any(
+                condition.get("type") == "Ready" and condition.get("status") == "True"
+                for condition in conditions
+            ),
+            f"KafkaTopic/{TOPIC} is not Ready",
+        )
 
     def kafka_broker(self) -> str:
         pods = self.json(
@@ -359,30 +357,8 @@ class Target:
         require(bool(ready) and ready[0], "no ready Kafka broker Pod is available")
         return ready[0]
 
-    def broker_topic_partitions(
-        self,
-        broker: str | None = None,
-        *,
-        allow_absent: bool = False,
-    ) -> list[int]:
+    def broker_topic_partitions(self, broker: str | None = None) -> list[int]:
         selected_broker = broker or self.kafka_broker()
-        if allow_absent:
-            topics = set(
-                self.run(
-                    "exec",
-                    selected_broker,
-                    "-c",
-                    "kafka",
-                    "--",
-                    "/opt/kafka/bin/kafka-topics.sh",
-                    "--bootstrap-server",
-                    "localhost:9092",
-                    "--list",
-                    namespace=self.data_namespace,
-                ).splitlines()
-            )
-            if TOPIC not in topics:
-                return []
         topic = self.run(
             "exec",
             selected_broker,
@@ -737,9 +713,7 @@ def execute(operation: str) -> None:
     require(b"BEGIN CERTIFICATE" in kafka_ca, "Kafka public CA differs")
     if operation == "ensure":
         target.ensure_kafka_trust(kafka_ca)
-        target.ensure_topic()
-    else:
-        target.verify_topic(allow_absent=True)
+    target.verify_topic()
     certificate = (
         target.secret_value(target.data_namespace, target.public_ca_secret, "ca.crt")
         if target.public_ca_secret

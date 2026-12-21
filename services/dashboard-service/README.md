@@ -216,8 +216,10 @@ Ordinary registration administration is owned by the service-local `registration
 `registration-ensure` and `registration-verify` targets. It inspects the existing index and
 stable Kafka topic/group progress, reuses the issue-287 reader, and provisions the issue-293
 exact-index writer plus ordinary workload and Kafka-trust Secrets. Ensure creates the exact empty
-mapping, topic, roles and trust only when absent, preserves compatible populated state, and rejects
-foreign ownership or incompatible state. It never seeds documents.
+mapping, roles and trust only when absent, preserves compatible populated state, and rejects
+foreign ownership or incompatible state. It never seeds documents. Every operation requires the
+infra-owned `policy-registered` `KafkaTopic`, Ready and equal to the environment's Kafka overlay
+manifest, and never creates it: provision the topic with `make kafka-topics-deploy`.
 
 The guarded local-dev sequence uses catalog service `dashboard`, context
 `kind-local-dev-insurance-hub` and namespace coordinate `local-dev-all`:

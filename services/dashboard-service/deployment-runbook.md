@@ -141,7 +141,7 @@ leaving that owner active.
 
 ## Prepare ordinary registration resources
 
-Registration inspection and verification are read-only. Ensure creates only the accepted empty mapping, ordinary reader and writer identities, workload Secrets, Kafka CA Secret and topic when they are absent. It preserves compatible populated state, rejects foreign ownership or incompatible mappings and never seeds documents. Bind the exact catalog coordinates before running:
+Registration inspection and verification are read-only. Ensure creates only the accepted empty mapping, ordinary reader and writer identities, workload Secrets and Kafka CA Secret when they are absent. Every operation requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to `k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is absent; run `make kafka-topics-deploy` first. It preserves compatible populated state, rejects foreign ownership or incompatible mappings and never seeds documents. Bind the exact catalog coordinates before running:
 
 ```sh
 make -C services/dashboard-service registration-inspect
