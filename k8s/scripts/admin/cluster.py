@@ -1042,6 +1042,7 @@ def deploy_aggregate(kube: Kubernetes, kind: str, values: Mapping[str, str] | No
             timeout=630,
             activity="wait for Kafka cluster",
         )
+        _make(kube.commands, "kafka-topics-deploy")
         return
     if environment == "qa":
         _make(kube.commands, "es-elastic-user-secret-copy")

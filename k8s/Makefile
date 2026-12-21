@@ -668,6 +668,7 @@ es-exporter-delete: _env-check ## Delete Prometheus Elasticsearch exporter
 ################################################################################
 
 STRIMZI_OPERATOR_VERSION := 0.48.0
+KAFKA_TOPICS_FILE = $(K8S_MAKEFILE_DIR)$(OVERLAYS_FILE_PATH)/infra/kafka/topics.yaml
 
 .PHONY: kafka-strimzi-operator-install
 kafka-strimzi-operator-install: _env-check ## Install Strimzi Kafka operator
@@ -719,6 +720,15 @@ kafka-purge: kafka-delete ## Delete Kafka cluster and permanently remove PVCs, N
 	@kubectl --context "$(CUR_CTX)" delete pvc -n "$(DATA_NS)" -l strimzi.io/cluster=$(ENV_NAME)-kafka || true
 
 	@echo "🗑️ Kafka-related NodePools, StrimziPodSets, and PVCs deleted."
+
+.PHONY: kafka-topics-deploy
+kafka-topics-deploy: _env-check ## Deploy the policy event KafkaTopics and wait until they are Ready (requires a Ready Kafka cluster)
+	@echo "Deploying policy event KafkaTopics into '$(DATA_NS)' namespace..."
+	@kubectl --context "$(CUR_CTX)" apply --server-side --field-manager=kafka-topics-deploy -n "$(DATA_NS)" -f "$(KAFKA_TOPICS_FILE)"
+	@kubectl --context "$(CUR_CTX)" wait -n "$(DATA_NS)" --for=condition=Ready --timeout=120s \
+		-f "$(KAFKA_TOPICS_FILE)" \
+		|| { echo "ERROR: policy event KafkaTopics in '$(DATA_NS)' did not become Ready; inspect them with: make kafka-topics-list" >&2; exit 1; }
+	@echo "✅ Policy event KafkaTopics are Ready."
 
 .PHONY: kafka-topics-list
 kafka-topics-list: _env-check ## List all Kafka topics
