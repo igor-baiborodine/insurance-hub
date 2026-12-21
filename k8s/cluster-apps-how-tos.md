@@ -431,9 +431,6 @@ digest only after verifying the reported MinIO version and these runtime tools.
 - `make kafka-strimzi-operator-install`
 - `make kafka-deploy`
 - `make kafka-status`
-- `make kafka-topics-deploy` - after the Kafka cluster is Ready, applies the `policy-registered` and
-  `policy-terminated` KafkaTopics and waits until they are Ready; `make cluster-infra-deploy` runs it
-  automatically. It is safe to rerun, and `kafka-delete` and `kafka-purge` leave the topics in place.
 - **QA/Grafana**: `make grafana-ui`
 - **QA/Grafana**: In _Dashboards > New > Import_, add the "Strimzi Kafka" dashboard using the
   following [JSON](https://github.com/strimzi/strimzi-kafka-operator/blob/0.48.0/examples/metrics/grafana-dashboards/strimzi-kafka.json) file
