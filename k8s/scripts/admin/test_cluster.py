@@ -563,6 +563,9 @@ def test_kafka_topics_deploy_reports_topics_that_do_not_become_ready(tmp_path):
     assert len(applied) == 1
     assert "--server-side --field-manager=kafka-topics-deploy" in applied[0]
     assert applied[0].endswith("k8s/overlays/local-dev/infra/kafka/topics.yaml")
+    waited = [line for line in calls.read_text().splitlines() if " wait " in line]
+    assert len(waited) == 1
+    assert waited[0].endswith("-f " + applied[0].rsplit(" ", 1)[1])
     assert not any(" delete " in line for line in calls.read_text().splitlines())
 
 
