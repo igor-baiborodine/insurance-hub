@@ -13,6 +13,7 @@
     - [Missing or failing telemetry](#missing-or-failing-telemetry)
     - [Database readiness](#database-readiness)
     - [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit)
+    - [Malformed registration skip](#malformed-registration-skip)
     - [Statement review and archive recovery](#statement-review-and-archive-recovery)
     - [Statement dependency failures](#statement-dependency-failures)
     - [Object-store failures](#object-store-failures)
@@ -264,9 +265,8 @@ probe with all reached dependencies current and `/readyz` returning `200 ready`.
 counter starts at zero for `registered`; because a commit failure stops the worker, that baseline
 lets the alert see the first failure. Both preserve the serving group position. A `held` outcome
 means the account operation failed. A registration that cannot be decoded or validated has the
-`malformed` outcome instead: it is skipped and committed, logs one fixed
-`malformed policy event skipped` warning and raises neither alert. Never print the held record,
-skip it, reset the group or manually advance its offset.
+`malformed` outcome instead and raises `PaymentRegistrationMalformed`, not either of these alerts.
+Never print the held record, skip it, reset the group or manually advance its offset.
 
 For the disposable qualification group, compare start, committed-next and log-end offsets before
 and after the synthetic case. A held record must leave committed-next unchanged. Missing committed
@@ -283,6 +283,21 @@ protected database existence check owned by the Payment database operator. Retai
 partition, bounded offsets and boolean result. If the broker and database facts disagree or the
 database fact cannot be established without exposing an identifier, stop and escalate. This
 runbook does not authorize live offset changes.
+
+### Malformed registration skip
+
+`PaymentRegistrationMalformed` means a registration could not be decoded or validated: invalid
+JSON, a missing or null `policy`, a missing policy number, a key that differs from the number, or
+an invalid premium or date. Redelivery cannot change such a record, so the worker skipped it with
+the `malformed` outcome and one fixed `malformed policy event skipped` warning, committed it and
+kept running. Readiness is unaffected. The skipped policy has no account and no expected debit.
+
+The warning and the outcome carry no record contents. Do not print, re-produce or replay the
+record, and do not reset or move the group offset. Check the producer contract in Policy for a
+change to the registration event, then compare the policies registered in Policy for the alert
+window with Payment's accounts and debits to find the skipped policy. Creating its account is a
+separately authorized operation. The alert clears when no further record is skipped in five
+minutes.
 
 ### Statement review and archive recovery
 
@@ -375,6 +390,7 @@ statement controls must produce no worker alert.
 | `PaymentObjectStoreNotReady` | [Object-store failures](#object-store-failures). |
 | `PaymentStatementDependencyFailure` | [Statement dependency failures](#statement-dependency-failures). |
 | `PaymentRegistrationHeld`, `PaymentRegistrationCommitFailure` | [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit). |
+| `PaymentRegistrationMalformed` | [Malformed registration skip](#malformed-registration-skip). |
 | `PaymentRegistrationStalled`, `PaymentStatementStalled` | [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls). |
 | `PaymentStatementReview`, `PaymentStatementPendingArchive` | [Statement review and archive recovery](#statement-review-and-archive-recovery). |
 

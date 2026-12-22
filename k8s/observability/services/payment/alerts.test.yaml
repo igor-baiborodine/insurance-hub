@@ -191,11 +191,41 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 3
+      - expr: 'count(ALERTS{alertname="PaymentRegistrationMalformed",alertstate="firing"}) or vector(0)'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
       - expr: 'count(ALERTS{alertname=~"PaymentRegistrationHeld|PaymentRegistrationCommitFailure|PaymentRegistrationStalled",alertstate="firing"}) or vector(0)'
         eval_time: 9m
         exp_samples:
           - labels: '{}'
             value: 0
+
+  - name: Malformed registration skip alert fires and recovers without a hold
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="malformed"}'
+        values: '0+1x4 4+0x20'
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="success"}'
+        values: '0+1x24'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PaymentRegistrationMalformed
+        exp_alerts:
+          - exp_labels:
+              service: payment-service
+              severity: warning
+            exp_annotations:
+              summary: Payment skipped a malformed registration
+              description: A registration that could not be decoded or validated was skipped and committed during five minutes, so its policy has no account or debit.
+              runbook_action: services/payment-service/observability-runbook.md#malformed-registration-skip
+      - eval_time: 2m
+        alertname: PaymentRegistrationHeld
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: PaymentRegistrationMalformed
+        exp_alerts: []
 
   - name: Disabled registration worker does not fire on stale age
     interval: 30s

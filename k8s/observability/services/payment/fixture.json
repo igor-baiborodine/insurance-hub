@@ -89,6 +89,12 @@
       "value": 0
     },
     {
+      "name": "insurance_hub_payment_events_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_event_type": "registered", "insurance_hub_payment_outcome": "malformed"},
+      "value": 0
+    },
+    {
       "name": "insurance_hub_payment_event_commit_failures_total",
       "use_common_labels": true,
       "labels": {"insurance_hub_payment_event_type": "registered"},

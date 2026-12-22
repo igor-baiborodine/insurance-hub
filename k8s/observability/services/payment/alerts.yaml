@@ -136,6 +136,16 @@ groups:
         labels:
           service: payment-service
           severity: warning
+      - alert: PaymentRegistrationMalformed
+        annotations:
+          summary: Payment skipped a malformed registration
+          description: A registration that could not be decoded or validated was skipped and committed during five minutes, so its policy has no account or debit.
+          runbook_action: services/payment-service/observability-runbook.md#malformed-registration-skip
+        expr: |-
+          sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="malformed"}[5m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
       - alert: PaymentRegistrationCommitFailure
         annotations:
           summary: Payment registration offset commit failed
