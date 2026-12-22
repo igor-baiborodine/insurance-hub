@@ -371,7 +371,9 @@ func (worker *RegistrationWorker) Check(ctx context.Context) error {
 	}
 }
 
-// Run handles records in fetch order and acknowledges each durable result synchronously. A
+// Run handles records in fetch order and acknowledges each durable result synchronously. It
+// commits each record only after it is handled or skipped as permanently malformed. An operation
+// failure holds the worker without a commit, so the record is redelivered after a restart. A
 // detected log truncation logs one fixed warning and polling continues; any other fetch error
 // stops the worker.
 func (worker *RegistrationWorker) Run(ctx context.Context) error {
@@ -420,18 +422,19 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 				finish(recordCtx, "held", failure)
 				return failure
 			}
-			if err := worker.handler.Handle(
-				recordCtx,
-				record.Key,
-				record.Value,
-			); err != nil {
+			outcome := "success"
+			handleErr := worker.handler.Handle(recordCtx, record.Key, record.Value)
+			if errors.Is(handleErr, errPermanentRegistration) {
+				outcome = "malformed"
+				worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
+			} else if handleErr != nil {
 				worker.client.AllowRebalance()
 				if ctx.Err() != nil {
 					finish(recordCtx, "cancelled", ctx.Err())
 					return nil
 				}
 				worker.state.Store(workerFailed)
-				finish(recordCtx, "held", err)
+				finish(recordCtx, "held", handleErr)
 				return ErrRegistrationHeld
 			}
 			if err := worker.client.CommitRecords(recordCtx, record); err != nil {
@@ -447,7 +450,7 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 				finish(recordCtx, "commit_uncertain", err)
 				return ErrRegistrationCommitUncertain
 			}
-			finish(recordCtx, "success", nil)
+			finish(recordCtx, outcome, handleErr)
 		}
 		worker.client.AllowRebalance()
 	}

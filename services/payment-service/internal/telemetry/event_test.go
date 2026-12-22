@@ -75,6 +75,30 @@ func TestEventObserver_RecordsOnlyBoundedOutcomes(t *testing.T) {
 	}
 }
 
+func TestEventObserver_KeepsMalformedOutcome(t *testing.T) {
+	// given
+	var logs bytes.Buffer
+	observer, err := NewEventObserver(
+		slog.New(slog.NewTextHandler(&logs, nil)),
+		sdkmetric.NewMeterProvider(),
+		sdktrace.NewTracerProvider(),
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	ctx, finish := observer.Start(t.Context())
+	finish(ctx, "malformed", errors.New("private registration facts"))
+
+	// then
+	if output := logs.String(); !strings.Contains(output, "outcome=malformed") ||
+		strings.Contains(output, "private registration facts") {
+		t.Fatalf("malformed registration diagnostics = %q", output)
+	}
+}
+
 func TestNewEventObserver_RequiresDependencies(t *testing.T) {
 	if _, err := NewEventObserver(nil, nil, nil, true); err == nil {
 		t.Fatal("missing event observer dependencies accepted")

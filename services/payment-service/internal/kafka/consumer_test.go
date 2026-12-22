@@ -694,6 +694,92 @@ func TestRegistrationWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T
 	}
 }
 
+func TestRegistrationWorker_SkipsAndCommitsPermanentlyMalformedRegistrations(t *testing.T) {
+	validKey, validValue := policyRegistrationFixture(t)
+	sentinel := "SENTINEL-PAYLOAD"
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "invalid JSON", key: sentinel, value: `{"policy":{"number":"` + sentinel + `"`},
+		{name: "missing policy", key: sentinel, value: `{"other":"` + sentinel + `"}`},
+		{name: "null policy", key: sentinel, value: `{"policy":null,"other":"` + sentinel + `"}`},
+		{
+			name: "missing number", key: "",
+			value: `{"policy":{"from":[2026,1,1],"totalPremium":120.00,"note":"` +
+				sentinel + `"}}`,
+		},
+		{name: "key mismatch", key: sentinel, value: string(validValue)},
+		{
+			name: "invalid date", key: sentinel,
+			value: string(registrationValue(sentinel, "2026,2,30", "120.00")),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			malformed := &kgo.Record{
+				Topic: topic, Offset: 0, Key: []byte(test.key), Value: []byte(test.value),
+			}
+			valid := &kgo.Record{Topic: topic, Offset: 1, Key: validKey, Value: validValue}
+			consumer := &fakeConsumer{
+				polls: []pollResult{{records: []*kgo.Record{malformed, valid}}},
+			}
+			consumer.commitHook = func() {
+				if consumer.commitCount() == 2 {
+					cancel()
+				}
+			}
+			operation := &fakeRegistrationOperation{}
+			handler, err := NewRegistrationHandler(operation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			worker := &RegistrationWorker{
+				client: consumer, handler: handler, topic: topic,
+				logger: slog.New(slog.NewTextHandler(&output, nil)),
+			}
+			var outcomes []string
+			worker.observe = func(ctx context.Context) (
+				context.Context,
+				func(context.Context, string, error),
+			) {
+				return ctx, func(_ context.Context, got string, _ error) {
+					outcomes = append(outcomes, got)
+				}
+			}
+
+			// when
+			err = worker.Run(ctx)
+
+			// then
+			if err != nil {
+				t.Fatal(err)
+			}
+			if consumer.commitCount() != 2 || consumer.committedRecord(0) != malformed ||
+				consumer.committedRecord(1) != valid || len(operation.registrations) != 1 {
+				t.Fatalf(
+					"malformed skip = commits:%d registrations:%d, want both committed",
+					consumer.commitCount(),
+					len(operation.registrations),
+				)
+			}
+			if !slices.Equal(outcomes, []string{"malformed", "success"}) {
+				t.Fatalf("outcomes = %v, want malformed then success", outcomes)
+			}
+			logs := output.String()
+			if strings.Count(logs, "malformed policy event skipped") != 1 ||
+				strings.Contains(logs, sentinel) {
+				t.Fatalf("malformed logs = %q, want one fixed warning", logs)
+			}
+		})
+	}
+}
+
 func TestRegistrationWorker_CommitsHandledRecordBeforeContinuing(t *testing.T) {
 	// given
 	ctx, cancel := context.WithCancel(context.Background())

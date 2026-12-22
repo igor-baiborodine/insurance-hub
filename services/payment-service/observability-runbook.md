@@ -261,7 +261,9 @@ probe with all reached dependencies current and `/readyz` returning `200 ready`.
 
 `PaymentRegistrationHeld` distinguishes bounded outcomes `held` and `commit_uncertain`;
 `PaymentRegistrationCommitFailure` records the commit failure separately. Both preserve the
-serving group position. Never print the record, skip it, reset the group or manually advance its
+serving group position. A `held` outcome means the account operation failed. A registration that
+cannot be decoded or validated has the `malformed` outcome instead: it is skipped and committed,
+logs one fixed `malformed policy event skipped` warning and raises neither alert. Never print the record, skip it, reset the group or manually advance its
 offset.
 
 For the disposable qualification group, compare start, committed-next and log-end offsets before

@@ -129,7 +129,7 @@ groups:
       - alert: PaymentRegistrationHeld
         annotations:
           summary: Payment registration requires operator diagnosis
-          description: A registration was held or its offset commit became uncertain during five minutes.
+          description: A registration was held after an account operation failure, or its offset commit became uncertain, during five minutes.
           runbook_action: services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit
         expr: |-
           sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome=~"held|commit_uncertain"}[5m])) > 0

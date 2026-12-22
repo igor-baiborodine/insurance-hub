@@ -59,11 +59,24 @@ func TestRegistrationHandler_RejectsInvalidContractBeforeOperation(t *testing.T)
 			wantError: errMalformedRegistration,
 		},
 		{
-			name: "missing policy number",
+			name: "missing policy", key: fixtureKey, value: []byte(`{}`),
+			wantError: errMalformedRegistration,
+		},
+		{
+			name: "null policy", key: fixtureKey, value: []byte(`{"policy":null}`),
+			wantError: errMalformedRegistration,
+		},
+		{
+			name: "empty policy number",
 			key:  nil,
 			value: []byte(
 				`{"policy":{"number":"","from":[2026,1,1],"totalPremium":120.00}}`,
 			),
+			wantError: errMissingPolicyNumber,
+		},
+		{
+			name: "absent policy number", key: nil,
+			value:     []byte(`{"policy":{"from":[2026,1,1],"totalPremium":120.00}}`),
 			wantError: errMissingPolicyNumber,
 		},
 		{
@@ -96,8 +109,8 @@ func TestRegistrationHandler_RejectsInvalidContractBeforeOperation(t *testing.T)
 			err = handler.Handle(t.Context(), test.key, test.value)
 
 			// then
-			if !errors.Is(err, test.wantError) {
-				t.Fatalf("Handle() error = %v, want %v", err, test.wantError)
+			if !errors.Is(err, test.wantError) || !errors.Is(err, errPermanentRegistration) {
+				t.Fatalf("Handle() error = %v, want permanent %v", err, test.wantError)
 			}
 			if len(operation.registrations) != 0 {
 				t.Fatalf(
@@ -113,6 +126,24 @@ func TestRegistrationHandler_RejectsInvalidContractBeforeOperation(t *testing.T)
 	}
 }
 
+func TestRegistrationHandler_OperationFailureIsNotPermanent(t *testing.T) {
+	// given
+	key, value := policyRegistrationFixture(t)
+	failure := errors.New("synthetic storage failure")
+	handler, err := NewRegistrationHandler(&fakeRegistrationOperation{err: failure})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	err = handler.Handle(t.Context(), key, value)
+
+	// then
+	if !errors.Is(err, failure) || errors.Is(err, errPermanentRegistration) {
+		t.Fatalf("Handle() error = %v, want a non-permanent operation failure", err)
+	}
+}
+
 func TestNewRegistrationHandler_RequiresOperation(t *testing.T) {
 	// when
 	handler, err := NewRegistrationHandler(nil)
@@ -125,6 +156,7 @@ func TestNewRegistrationHandler_RequiresOperation(t *testing.T) {
 
 type fakeRegistrationOperation struct {
 	registrations []application.PolicyRegistration
+	err           error
 }
 
 func (operation *fakeRegistrationOperation) RegisterPolicy(
@@ -132,7 +164,7 @@ func (operation *fakeRegistrationOperation) RegisterPolicy(
 	registration application.PolicyRegistration,
 ) error {
 	operation.registrations = append(operation.registrations, registration)
-	return nil
+	return operation.err
 }
 
 func policyRegistrationFixture(t *testing.T) ([]byte, []byte) {

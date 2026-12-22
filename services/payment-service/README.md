@@ -33,7 +33,10 @@ and bounded signal-driven shutdown.
 
 A Policy registration creates one account and its expected debit in the same PostgreSQL
 transaction. The registration consumer commits its Kafka offset only after the transaction
-succeeds. Replaying the same registration does not create another account or debit.
+succeeds. A registration that cannot be decoded or validated, such as invalid JSON, a missing or
+null `policy`, a missing policy number, a key that differs from the number, or an invalid premium
+or date, is skipped with one fixed `malformed policy event skipped` warning and committed.
+Replaying the same registration does not create another account or debit.
 
 Agents list accounts through the authenticated gateway at `GET /api/payments/accounts`.
 Payment's private account detail returns the balance as of the current UTC business date.

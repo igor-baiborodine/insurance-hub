@@ -195,7 +195,7 @@ func eventTypeAttribute() attribute.KeyValue {
 
 func boundedEventOutcome(outcome string) string {
 	switch outcome {
-	case "success", "held", "commit_uncertain", "cancelled":
+	case "success", "malformed", "held", "commit_uncertain", "cancelled":
 		return outcome
 	default:
 		return "held"

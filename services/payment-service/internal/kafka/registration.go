@@ -15,6 +15,9 @@ import (
 )
 
 var (
+	// errPermanentRegistration marks a record that cannot be decoded or validated. Redelivery
+	// cannot change it, so the worker skips and commits it.
+	errPermanentRegistration = errors.New("permanent policy registration failure")
 	errMalformedRegistration = errors.New("malformed policy registration")
 	errMissingPolicyNumber   = errors.New("missing policy number")
 	errPolicyKeyMismatch     = errors.New("policy registration key mismatch")
@@ -42,11 +45,12 @@ func NewRegistrationHandler(operation registrationOperation) (*RegistrationHandl
 	return &RegistrationHandler{operation: operation}, nil
 }
 
-// Handle validates one keyed registration without exposing its contents in failures.
+// Handle validates one keyed registration without exposing its contents in failures. A decode or
+// validation error wraps errPermanentRegistration; an operation error does not.
 func (handler *RegistrationHandler) Handle(ctx context.Context, key, value []byte) error {
 	registration, err := decodeRegistration(key, value)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errPermanentRegistration, err)
 	}
 	if err := handler.operation.RegisterPolicy(ctx, registration); err != nil {
 		return fmt.Errorf("register policy payment account: %w", err)
