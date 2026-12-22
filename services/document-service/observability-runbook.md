@@ -49,8 +49,8 @@ available Deployment as proof of retrievability.
 
 Worker state is also explicit. Disabled means `enabled=0`; enabled idle means `enabled=1` with no
 in-flight age; in-flight means the age grows; failed means `failed=1`. Missing samples are not an
-idle state. A failed handler may already be weakly committed, while a commit failure may replay the
-record. These signals do not prove exactly-once processing, backlog clearance or completeness.
+idle state. A failed handler holds the worker without a commit, so the restart retries the same
+record, while a commit failure may replay it. These signals do not prove exactly-once processing, backlog clearance or completeness.
 The final local-dev and QA desired states require `enabled=1`. Source validation does not activate a
 shared worker, and the first shared generation observation requires a separately authorized event.
 
@@ -246,13 +246,13 @@ For generation, follow the fixed path and stop at the first failed stage:
 1. `render` / `jsreport`: confirm bounded outcome/duration and the correlated client span;
 2. `upload` / `object_store`: confirm stored completion and preserve the object identity only in
    protected operational state;
-3. `metadata` / `postgresql`: confirm insertion; on failure, preserve orphan-risk evidence before
-   retrying and do not delete or deduplicate data from this runbook;
+3. `metadata` / `postgresql`: confirm the existence check and the insertion; on failure, preserve
+   orphan-risk evidence before retrying and do not delete or deduplicate data from this runbook;
 4. `lookup`: separate PostgreSQL metadata from object-store fetch outcomes, then distinguish
    complete, partial/omitted and failed results.
 
 For Kafka or worker symptoms, compare Dashboard's configuration/TLS/topic/group, connectivity and
-assignment, weak commit, readiness/cancellation and bounded worker-state patterns first. Then
+assignment, commit after handling, readiness/cancellation and bounded worker-state patterns first. Then
 inspect Document's render, upload and metadata path. Do not join or reset Dashboard's group. Do not
 change Document worker state from this runbook; activation and generation remain separately
 authorized operations.
