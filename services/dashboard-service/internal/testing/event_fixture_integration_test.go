@@ -209,6 +209,7 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 	stored = waitForFixtureDocument(
 		t, ctx, httpClient, environment, documentID, nullAgent.ExpectedDocument,
 	)
+	waitForCommittedLogEnd(t, ctx, producer, environment)
 	cancelWorker()
 	if err := <-workerResult; err != nil {
 		t.Fatalf("run production registration worker: %v", err)
@@ -499,6 +500,7 @@ func verifyHandlerFailureHoldsCommit(
 			expectedDocumentNumber(t, held.ExpectedDocument), held.ExpectedDocument,
 		)
 	}
+	waitForCommittedLogEnd(t, ctx, producer, environment)
 	cancelRestart()
 	if err := <-restartResult; err != nil {
 		t.Fatal(err)
@@ -866,6 +868,30 @@ func deleteEventRecordsBefore(
 		deleted.Topics[0].Partitions[0].ErrorCode != 0 ||
 		deleted.Topics[0].Partitions[0].LowWatermark != offset {
 		t.Fatalf("delete fixture records before offset %d: %v", offset, err)
+	}
+}
+
+// waitForCommittedLogEnd waits for the commit that follows the last projection, so cancelling the
+// worker cannot abort it.
+func waitForCommittedLogEnd(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	environment eventEnvironment,
+) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		committed, end := eventGroupPosition(
+			t, ctx, client, environment.Topic, environment.ConsumerGroup,
+		)
+		if committed == end {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("committed offset = %d, did not reach log end %d", committed, end)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
