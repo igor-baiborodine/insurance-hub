@@ -109,8 +109,13 @@ func TestRegistrationHandler_RejectsInvalidContractBeforeOperation(t *testing.T)
 			err = handler.Handle(t.Context(), test.key, test.value)
 
 			// then
-			if !errors.Is(err, test.wantError) || !errors.Is(err, errPermanentRegistration) {
-				t.Fatalf("Handle() error = %v, want permanent %v", err, test.wantError)
+			if !errors.Is(err, test.wantError) ||
+				!errors.Is(err, errPermanentRegistration) {
+				t.Fatalf(
+					"Handle() error = %v, want permanent %v",
+					err,
+					test.wantError,
+				)
 			}
 			if len(operation.registrations) != 0 {
 				t.Fatalf(

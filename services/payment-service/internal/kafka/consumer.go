@@ -406,7 +406,9 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 			default:
 				worker.client.AllowRebalance()
 				worker.state.Store(workerFailed)
-				return errors.New("run Payment registration consumer: Kafka fetch failed")
+				return errors.New(
+					"run Payment registration consumer: Kafka fetch failed",
+				)
 			}
 		}
 		for _, record := range result.records {
@@ -426,7 +428,10 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 			handleErr := worker.handler.Handle(recordCtx, record.Key, record.Value)
 			if errors.Is(handleErr, errPermanentRegistration) {
 				outcome = "malformed"
-				worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
+				worker.logger.WarnContext(
+					recordCtx,
+					"malformed policy event skipped",
+				)
 			} else if handleErr != nil {
 				worker.client.AllowRebalance()
 				if ctx.Err() != nil {

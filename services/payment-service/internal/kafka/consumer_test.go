@@ -702,9 +702,17 @@ func TestRegistrationWorker_SkipsAndCommitsPermanentlyMalformedRegistrations(t *
 		key   string
 		value string
 	}{
-		{name: "invalid JSON", key: sentinel, value: `{"policy":{"number":"` + sentinel + `"`},
+		{
+			name:  "invalid JSON",
+			key:   sentinel,
+			value: `{"policy":{"number":"` + sentinel + `"`,
+		},
 		{name: "missing policy", key: sentinel, value: `{"other":"` + sentinel + `"}`},
-		{name: "null policy", key: sentinel, value: `{"policy":null,"other":"` + sentinel + `"}`},
+		{
+			name:  "null policy",
+			key:   sentinel,
+			value: `{"policy":null,"other":"` + sentinel + `"}`,
+		},
 		{
 			name: "missing number", key: "",
 			value: `{"policy":{"from":[2026,1,1],"totalPremium":120.00,"note":"` +
@@ -722,9 +730,17 @@ func TestRegistrationWorker_SkipsAndCommitsPermanentlyMalformedRegistrations(t *
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			malformed := &kgo.Record{
-				Topic: topic, Offset: 0, Key: []byte(test.key), Value: []byte(test.value),
+				Topic:  topic,
+				Offset: 0,
+				Key:    []byte(test.key),
+				Value:  []byte(test.value),
 			}
-			valid := &kgo.Record{Topic: topic, Offset: 1, Key: validKey, Value: validValue}
+			valid := &kgo.Record{
+				Topic:  topic,
+				Offset: 1,
+				Key:    validKey,
+				Value:  validValue,
+			}
 			consumer := &fakeConsumer{
 				polls: []pollResult{{records: []*kgo.Record{malformed, valid}}},
 			}
@@ -755,13 +771,14 @@ func TestRegistrationWorker_SkipsAndCommitsPermanentlyMalformedRegistrations(t *
 
 			// when
 			err = worker.Run(ctx)
-
 			// then
 			if err != nil {
 				t.Fatal(err)
 			}
-			if consumer.commitCount() != 2 || consumer.committedRecord(0) != malformed ||
-				consumer.committedRecord(1) != valid || len(operation.registrations) != 1 {
+			if consumer.commitCount() != 2 ||
+				consumer.committedRecord(0) != malformed ||
+				consumer.committedRecord(1) != valid ||
+				len(operation.registrations) != 1 {
 				t.Fatalf(
 					"malformed skip = commits:%d registrations:%d, want both committed",
 					consumer.commitCount(),
