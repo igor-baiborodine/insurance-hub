@@ -83,8 +83,8 @@
     },
     {
       "id": "C230-04-handler-failure",
-      "sequence": ["registration", "writer-failure", "next-poll"],
-      "expected": "advanced fetch position may commit the failed and remaining records"
+      "sequence": ["registration", "writer-failure", "restart"],
+      "expected": "failed record is held without a commit and redelivered with the remaining records after a restart"
     },
     {
       "id": "C230-05",

@@ -203,11 +203,11 @@ func TestEventFixture_RealKafkaAndElasticsearchResources(t *testing.T) {
 	}
 	consumer.Close()
 	verifyEventWorkers(t, ctx, producer, elasticsearchClient, environment, oracle)
-	verifyHandlerFailureCommitParity(t, ctx, producer, elasticsearchClient, environment, oracle)
 	verifyProjectionReplacement(t, ctx, elasticsearchClient, environment.Elasticsearch, oracle)
+	verifyHandlerFailureRedelivery(t, ctx, producer, elasticsearchClient, environment, oracle)
 }
 
-func verifyHandlerFailureCommitParity(
+func verifyHandlerFailureRedelivery(
 	t *testing.T,
 	ctx context.Context,
 	producer *kgo.Client,
@@ -235,23 +235,23 @@ func verifyHandlerFailureCommitParity(
 	if err != nil {
 		t.Fatal(err)
 	}
-	workerCtx, cancelWorker := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(workerCtx) }()
+	go func() { done <- worker.Run(ctx) }()
 	if err := worker.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	projection.waitForCalls(t, 1)
-	time.Sleep(300 * time.Millisecond)
+	if err := <-done; !errors.Is(err, policykafka.ErrPolicyEventHeld) {
+		t.Fatalf(
+			"Run() after handler failure = %v, want %v",
+			err,
+			policykafka.ErrPolicyEventHeld,
+		)
+	}
 	if calls := projection.calls(); calls != 1 {
 		t.Fatalf(
 			"handler failure processed %d records from the fetched batch, want 1",
 			calls,
 		)
-	}
-	cancelWorker()
-	if err := <-done; err != nil {
-		t.Fatal(err)
 	}
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := worker.Shutdown(shutdownCtx); err != nil {
@@ -260,7 +260,7 @@ func verifyHandlerFailureCommitParity(
 	}
 	cancelShutdown()
 	if _, exists := tryReadFixtureDocument(ctx, environment.Elasticsearch, second.Key); exists {
-		t.Fatal("unprocessed remainder was projected after the failed fetched batch")
+		t.Fatal("unprocessed remainder was projected after the held record")
 	}
 
 	writer, err := policyelasticsearch.NewWriter(elasticsearchClient)
@@ -286,7 +286,9 @@ func verifyHandlerFailureCommitParity(
 	if err := restarted.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	for _, event := range []oracleEvent{first, second} {
+		waitForFixtureDocument(t, ctx, environment.Elasticsearch, event)
+	}
 	cancelRestart()
 	if err := <-restartDone; err != nil {
 		t.Fatal(err)
@@ -295,9 +297,6 @@ func verifyHandlerFailureCommitParity(
 	defer cancelShutdown()
 	if err := restarted.Shutdown(shutdownCtx); err != nil {
 		t.Fatal(err)
-	}
-	if _, exists := tryReadFixtureDocument(ctx, environment.Elasticsearch, second.Key); exists {
-		t.Fatal("graceful final-position commit replayed the failed batch remainder")
 	}
 }
 
@@ -320,18 +319,6 @@ func (projection *failingEventProjection) calls() int {
 	projection.mu.Lock()
 	defer projection.mu.Unlock()
 	return projection.count
-}
-
-func (projection *failingEventProjection) waitForCalls(t *testing.T, count int) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if projection.calls() >= count {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("projection calls = %d, want %d", projection.calls(), count)
 }
 
 func eventWithNumber(t *testing.T, source oracleEvent, number string) oracleEvent {
