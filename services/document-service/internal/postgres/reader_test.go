@@ -27,7 +27,31 @@ func (pool fakeReaderPool) Acquire(context.Context) (readerConnection, error) {
 type fakeReaderConnection struct {
 	rows     pgx.Rows
 	queryErr error
+	row      pgx.Row
+	args     []any
 	released bool
+}
+
+func (connection *fakeReaderConnection) QueryRow(
+	_ context.Context,
+	_ string,
+	args ...any,
+) pgx.Row {
+	connection.args = args
+	return connection.row
+}
+
+type fakeRow struct {
+	recorded bool
+	err      error
+}
+
+func (row fakeRow) Scan(destinations ...any) error {
+	if row.err != nil {
+		return row.err
+	}
+	*destinations[0].(*bool) = row.recorded
+	return nil
 }
 
 func (connection *fakeReaderConnection) Query(
@@ -236,6 +260,74 @@ func TestReader_FindByPolicyNumber_MapsRowsAndFailures(t *testing.T) {
 			// then
 			if err == nil {
 				t.Fatal("reader failure accepted")
+			}
+		})
+	}
+}
+
+func TestReader_HasObjectKey_ReportsRecordedKeyAndFailures(t *testing.T) {
+	failure := errors.New("synthetic private failure")
+	tests := []struct {
+		name         string
+		pool         fakeReaderPool
+		wantRecorded bool
+		wantError    error
+	}{
+		{
+			name: "recorded key",
+			pool: fakeReaderPool{
+				connection: &fakeReaderConnection{row: fakeRow{recorded: true}},
+			},
+			wantRecorded: true,
+		},
+		{
+			name: "no recorded key",
+			pool: fakeReaderPool{connection: &fakeReaderConnection{row: fakeRow{}}},
+		},
+		{
+			name: "query failure",
+			pool: fakeReaderPool{
+				connection: &fakeReaderConnection{row: fakeRow{err: failure}},
+			},
+			wantError: application.ErrUnavailable,
+		},
+		{
+			name:      "acquire failure",
+			pool:      fakeReaderPool{err: failure},
+			wantError: application.ErrUnavailable,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			reader, err := newReader(test.pool, time.Second, time.Second, 8, 16)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// when
+			recorded, err := reader.HasObjectKey(
+				context.Background(),
+				"SYN-363",
+				"2026/02/SYN-363.pdf",
+			)
+
+			// then
+			if recorded != test.wantRecorded || !errors.Is(err, test.wantError) ||
+				(test.wantError == nil && err != nil) {
+				t.Fatalf("HasObjectKey() = (%t, %v), want (%t, %v)",
+					recorded, err, test.wantRecorded, test.wantError)
+			}
+			if connection, ok := test.pool.connection.(*fakeReaderConnection); ok {
+				if !connection.released {
+					t.Fatal("connection was not released")
+				}
+				if len(connection.args) != 2 || connection.args[0] != "SYN-363" ||
+					string(
+						connection.args[1].([]byte),
+					) != "2026/02/SYN-363.pdf" {
+					t.Fatalf("query arguments = %v", connection.args)
+				}
 			}
 		})
 	}

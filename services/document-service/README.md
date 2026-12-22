@@ -113,7 +113,7 @@ require `bootstrap-tools` to have been run explicitly.
 | `make lint`                 | golangci-lint over `./...`, including tests and vet-equivalent analysis; generated, vendor, third-party, fixture, and tool paths are excluded by configuration.                                                                                                            | Verified tools; readonly modules.                                                                                                                                                  |
 | `make test`                 | Every package under `./...`, including `cmd/server`, generated consumers, configuration, transport, health, logging, service lifecycle, and telemetry.                                                                                                                     | Go 1.27.5; readonly modules.                                                                                                                                                       |
 | `make test-race`            | The same complete package/test scope as `test`, with race instrumentation.                                                                                                                                                                                                 | Go 1.27.5, readonly modules, and a C compiler.                                                                                                                                     |
-| `make test-integration` | Exercises real HTTP-to-RPC lookup, the generation core and the Dashboard-aligned worker with owned disposable PostgreSQL, MinIO, JSReport and TLS Kafka containers, then removes them. One focused smoke carries an isolated-group event through render, upload and metadata into the real HTTP-to-RPC lookup; companion cases cover duplicates, malformed-followed-by-valid input and committed restart progress. It does not use configured live targets or retain dependency state. | Docker, OpenSSL and psql. Missing pinned PostgreSQL, MinIO, MinIO-client, JSReport, Kafka and Poppler PDF-text images are pulled by digest. PDF text extraction runs in a network-disabled, read-only disposable container. |
+| `make test-integration` | Exercises real HTTP-to-RPC lookup, the generation core and the Dashboard-aligned worker with owned disposable PostgreSQL, MinIO, JSReport and TLS Kafka containers, then removes them. One focused smoke carries an isolated-group event through render, upload and metadata into the real HTTP-to-RPC lookup; companion cases cover duplicates, malformed-followed-by-valid input, a restart that resumes from committed progress, and the earliest-offset start without a group and after out-of-range commits. It does not use configured live targets or retain dependency state. | Docker, OpenSSL and psql. Missing pinned PostgreSQL, MinIO, MinIO-client, JSReport, Kafka and Poppler PDF-text images are pulled by digest. PDF text extraction runs in a network-disabled, read-only disposable container. |
 | `make resource-test-integration` | Runs the complete disposable PostgreSQL/MinIO migration, protection, credential-replay and lookup suite plus the generation and Kafka worker smokes. | The `test-integration` prerequisites plus host `mc` for the administration scenarios. Missing pinned fixture images are pulled by digest. |
 | `make build`                | Every package under `./...` and an executable `server`, with build output in a removed temporary directory.                                                                                                                                                                | Go 1.27.5; readonly modules.                                                                                                                                                       |
 | `make vulncheck`            | Reachability-aware analysis of every package under `./...`.                                                                                                                                                                                                                | Verified govulncheck; access to `vuln.go.dev` unless cached.                                                                                                                       |
@@ -201,7 +201,7 @@ do not repeat its supplied value.
 | `MINIO_FETCH_TIMEOUT` | `3s` | Positive per-object fetch duration. |
 | `EVENT_WORKERS_ENABLED` | `false` | Enables registration consumption. Disabled mode requires every Kafka, renderer and writer-only setting below to be unset and constructs none of those resources. |
 | `KAFKA_BROKERS` | required when workers are enabled | Comma-separated TLS `host:port` bootstrap addresses. |
-| `KAFKA_GROUP` | `documents-service` when enabled | Reuses the Java Document application's ordinary group so committed progress survives the direct handover. Qualification overrides belong only to owned fixture inputs, not serving configuration. |
+| `KAFKA_GROUP` | `documents-service` when enabled | The ordinary serving group. It needs no prepared progress: without a committed position the worker starts from the earliest retained offset. Qualification overrides belong only to owned fixture inputs, not serving configuration. |
 | `KAFKA_REGISTERED_TOPIC` | `policy-registered` when enabled | Must select the registration topic exactly. |
 | `KAFKA_CA_FILE` | required when enabled | Bounded CA bundle for TLS 1.2+ with hostname verification; plaintext and reset fallback are unavailable. |
 | `JSREPORT_URL` | required when enabled | Private HTTP origin on port `5488`; credentials, another scheme/port, path, query or fragment are rejected. Runtime calls only fixed `/api/report`. |
@@ -347,7 +347,7 @@ contract.
 | Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy and local metric views. |
 | Gateway, request observation and limits | Dashboard `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC lookup, fixed operation, safe errors and bounded transport signals. |
 | Health and lifecycle | `servicekit/lifecycle`, Dashboard `internal/service/service.go` | PostgreSQL/MinIO-aware readiness, three listener ownership, HTTP-first drain and ordered cleanup. |
-| Kafka worker | Dashboard `internal/kafka`, configuration, service lifecycle and event telemetry | The same TLS, stable committed-progress preflight, inactive-group guard, range assignment, blocked-rebalance polling, weak auto-commit, W3C extraction and bounded shutdown mechanics. Document deliberately polls one record and invokes its render/upload/insert use case. |
+| Kafka worker | Dashboard `internal/kafka`, configuration, service lifecycle and event telemetry | The same TLS, topic and inactive-group preflight, earliest start with a fixed reset warning, range assignment, blocked-rebalance polling, commit after handling, W3C extraction and bounded shutdown mechanics. Document deliberately polls one record and invokes its render/upload/insert use case. |
 | PostgreSQL | Product `internal/postgres` and migration owners | Parameterized Document reader, explicit schema administration and Document-owned SQL files. Product's generated sqlc `:many` method buffers its complete result, so Document retains a pgx row stream to enforce its aggregate byte budget before allocation. `check-migration-schema` compares the real migrated schema with the exact Document inspector rather than a sqlc input. |
 | Business architecture | Dashboard application ports and injected adapters | Document lookup owns duplicate, inline/key, omission and response-budget behavior. Document generation owns the explicit render, upload and metadata sequence through narrow ports; Dashboard and legacy Document remain references only. |
 
@@ -361,9 +361,9 @@ adopts compatible fixes through its own reviewed changes and behavior tests.
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
 | `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
-| `internal/domain`, `internal/application` | Wire-independent Document values, lookup behavior and the generation use case. Generation validates normalized policy data and owns render → upload → metadata order without compensation, deduplication or repair. |
+| `internal/domain`, `internal/application` | Wire-independent Document values, lookup behavior and the generation use case. Generation validates normalized policy data and owns render → upload → metadata order, skipping the metadata row a replay has already recorded, without compensation or repair. |
 | `internal/jsreport` | Fixed `POLICY` request mapping, exact decimal/date/null preservation, two-second connection/eight-second request bounds and useful bounded-PDF validation. |
-| `internal/kafka` | Dashboard-aligned TLS consumer, stable-progress preflight, one-record polling, exact event mapping, assignment/readiness state, weak commit and bounded shutdown. |
+| `internal/kafka` | Dashboard-aligned TLS consumer, topic and inactive-group preflight, earliest start, one-record polling, exact event mapping, assignment/readiness state, commit after handling and bounded shutdown. |
 | `internal/postgres`, `internal/objectstore` | Bounded metadata/object reads plus separate metadata-insert and known-size `application/pdf` upload adapters. External SQL/SDK types remain outside the application ports. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated lookup registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
@@ -418,20 +418,29 @@ the shared deadline.
 
 When `EVENT_WORKERS_ENABLED=false`, composition constructs no Kafka inspector/consumer, JSReport
 client, PostgreSQL writer pool or MinIO writer. When enabled, startup builds the generation runtime,
-verifies stable committed Kafka progress while the group is inactive, acquires the consumer and
-waits for a stable assignment before readiness. The worker handles at most one record per poll.
-Malformed and handler-failed records are terminal consumed outcomes under the selected five-second
-weak auto-commit model; a commit failure or interruption can replay them, so this is not exactly
-once. Handler failures update the bounded failed-worker signal without latching lookup readiness;
-readiness continues to check current Kafka assignment/connectivity and writer-database health.
-Shutdown cancels the worker, commits its current consumed position, releases rebalances and closes
-the consumer before writer resources.
+verifies the topic and that the group has no active member, acquires the consumer and waits for a
+stable assignment before readiness. Without a committed position, with one below the log start, or
+with one beyond the log end that carries no leader epoch, the worker starts from the earliest
+retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset; the
+warning carries no topic, group, partition, offset or error detail. A detected log truncation logs
+one equally fixed `kafka data loss detected` warning, and the worker keeps running from where the
+client resumed. The worker handles at most one
+record per poll and commits each record only after its document is generated or it is skipped as
+malformed. A generation failure stops the worker without a commit, and the service stops so a
+restart retries the same record; a commit failure also stops it, and the record may be handled
+again. Delivery is therefore at least once, not exactly once. Shutdown cancels the worker, commits
+nothing beyond handled records, releases rebalances and closes the consumer before writer
+resources.
 
 The generation core accepts one validated registration, maps it through `internal/jsreport`,
 uploads `yyyy/MM/<policy>.pdf` through the MinIO writer, then inserts that UTF-8 key through the
 PostgreSQL writer. Renderer/upload failure stops before metadata; database failure leaves the
-uploaded object for explicit later diagnosis. Reprocessing overwrites the same object and appends a
-metadata row. The adapters, use case and worker path are disposable-tested with synthetic data.
+uploaded object for explicit later diagnosis. Reprocessing overwrites the same object; before the
+insert, the use case checks through the PostgreSQL reader whether that policy already records the
+key and, if so, adds no second row. The writer role can only insert, so the check runs on the
+reader pool, outside the insert transaction; one active group member means no concurrent
+duplicate. Rows already duplicated stay and lookup still returns them. The adapters, use case and
+worker path are disposable-tested with synthetic data.
 
 ## Deployment and operation
 

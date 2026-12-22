@@ -25,6 +25,18 @@ func (function uploaderFunc) UploadPDF(ctx context.Context, key string, pdf []by
 	return function(ctx, key, pdf)
 }
 
+type metadataLookupFunc func(context.Context, string, string) (bool, error)
+
+func (function metadataLookupFunc) HasObjectKey(
+	ctx context.Context,
+	policyNumber string,
+	key string,
+) (bool, error) {
+	return function(ctx, policyNumber, key)
+}
+
+func noRecordedDocument(context.Context, string, string) (bool, error) { return false, nil }
+
 type metadataWriterFunc func(context.Context, string, string) error
 
 func (function metadataWriterFunc) InsertObjectKey(
@@ -52,6 +64,10 @@ func TestGenerateDocument_Execute_OrdersAcceptedEffects(t *testing.T) {
 			effects = append(effects, "insert:"+policyNumber+":"+key)
 			return nil
 		}),
+		metadataLookupFunc(func(_ context.Context, policyNumber, key string) (bool, error) {
+			effects = append(effects, "check:"+policyNumber+":"+key)
+			return false, nil
+		}),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +86,7 @@ func TestGenerateDocument_Execute_OrdersAcceptedEffects(t *testing.T) {
 	wantEffects := []string{
 		"render",
 		"upload:" + wantKey + ":%PDF-synthetic",
+		"check:SYN-363:" + wantKey,
 		"insert:SYN-363:" + wantKey,
 	}
 	if !reflect.DeepEqual(effects, wantEffects) {
@@ -110,6 +127,7 @@ func TestGenerateDocument_Execute_PreservesPartialEffectContract(t *testing.T) {
 					effects = append(effects, "insert")
 					return test.insertError
 				}),
+				metadataLookupFunc(noRecordedDocument),
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -141,6 +159,7 @@ func TestGenerateDocument_Execute_HonorsCancellationBeforeEffects(t *testing.T) 
 		}),
 		uploaderFunc(func(context.Context, string, []byte) error { return nil }),
 		metadataWriterFunc(func(context.Context, string, string) error { return nil }),
+		metadataLookupFunc(noRecordedDocument),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +171,76 @@ func TestGenerateDocument_Execute_HonorsCancellationBeforeEffects(t *testing.T) 
 	// then
 	if !errors.Is(err, context.Canceled) || called {
 		t.Fatalf("error = %v, renderer called = %t", err, called)
+	}
+}
+
+func TestGenerateDocument_Execute_SkipsMetadataForRecordedObjectKey(t *testing.T) {
+	// given
+	registration := syntheticRegistration(t)
+	var effects []string
+	generation, err := application.NewGenerateDocument(
+		rendererFunc(func(context.Context, domain.PolicyRegistration) ([]byte, error) {
+			effects = append(effects, "render")
+			return []byte("%PDF-synthetic"), nil
+		}),
+		uploaderFunc(func(_ context.Context, key string, _ []byte) error {
+			effects = append(effects, "upload:"+key)
+			return nil
+		}),
+		metadataWriterFunc(func(context.Context, string, string) error {
+			effects = append(effects, "insert")
+			return nil
+		}),
+		metadataLookupFunc(func(_ context.Context, policyNumber, key string) (bool, error) {
+			effects = append(effects, "check:"+policyNumber+":"+key)
+			return true, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	result, err := generation.Execute(context.Background(), registration)
+
+	// then
+	wantKey := "2026/02/SYN-363.pdf"
+	if err != nil || result.ObjectKey != wantKey {
+		t.Fatalf("replayed generation = (%q, %v), want %q", result.ObjectKey, err, wantKey)
+	}
+	wantEffects := []string{"render", "upload:" + wantKey, "check:SYN-363:" + wantKey}
+	if !reflect.DeepEqual(effects, wantEffects) {
+		t.Fatalf("effects = %v, want %v", effects, wantEffects)
+	}
+}
+
+func TestGenerateDocument_Execute_StopsWhenCheckFails(t *testing.T) {
+	// given
+	failure := errors.New("synthetic check failure")
+	inserted := false
+	generation, err := application.NewGenerateDocument(
+		rendererFunc(func(context.Context, domain.PolicyRegistration) ([]byte, error) {
+			return []byte("%PDF-synthetic"), nil
+		}),
+		uploaderFunc(func(context.Context, string, []byte) error { return nil }),
+		metadataWriterFunc(func(context.Context, string, string) error {
+			inserted = true
+			return nil
+		}),
+		metadataLookupFunc(func(context.Context, string, string) (bool, error) {
+			return false, failure
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	_, err = generation.Execute(context.Background(), syntheticRegistration(t))
+
+	// then
+	if !errors.Is(err, failure) || inserted {
+		t.Fatalf("check failure = %v, inserted = %t", err, inserted)
 	}
 }
 

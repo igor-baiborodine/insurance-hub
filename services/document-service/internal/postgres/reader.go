@@ -17,6 +17,9 @@ import (
 //go:embed sql/find_documents.sql
 var findDocumentsSQL string
 
+//go:embed sql/has_object_key.sql
+var hasObjectKeySQL string
+
 // Reader implements the application metadata port over the process-owned pool.
 type Reader struct {
 	pool                 readerPool
@@ -32,6 +35,7 @@ type readerPool interface {
 
 type readerConnection interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
 	Release()
 }
 
@@ -41,7 +45,10 @@ func (pool pgxReaderPool) Acquire(ctx context.Context) (readerConnection, error)
 	return pool.pool.Acquire(ctx)
 }
 
-var _ application.MetadataReader = (*Reader)(nil)
+var (
+	_ application.MetadataReader         = (*Reader)(nil)
+	_ application.DocumentMetadataLookup = (*Reader)(nil)
+)
 
 // NewReader constructs a bounded read-only Document metadata adapter.
 func NewReader(
@@ -153,6 +160,37 @@ func (reader *Reader) FindByPolicyNumber(
 		return nil, classifyContext("iterate documents", queryCtx, err)
 	}
 	return documents, nil
+}
+
+// HasObjectKey reports whether a metadata row records this object key for the policy. It reads
+// through the reader role, because the writer role may only insert.
+func (reader *Reader) HasObjectKey(
+	ctx context.Context,
+	policyNumber string,
+	objectKey string,
+) (bool, error) {
+	acquireCtx, cancelAcquire := context.WithTimeout(ctx, reader.acquireTimeout)
+	connection, err := reader.pool.Acquire(acquireCtx)
+	if err != nil {
+		classified := classifyContext("acquire connection", acquireCtx, err)
+		cancelAcquire()
+		return false, classified
+	}
+	cancelAcquire()
+	defer connection.Release()
+
+	queryCtx, cancelQuery := context.WithTimeout(ctx, reader.queryTimeout)
+	defer cancelQuery()
+	var recorded bool
+	if err := connection.QueryRow(
+		queryCtx,
+		hasObjectKeySQL,
+		policyNumber,
+		[]byte(objectKey),
+	).Scan(&recorded); err != nil {
+		return false, classifyContext("check document key", queryCtx, err)
+	}
+	return recorded, nil
 }
 
 func classifyContext(operation string, operationCtx context.Context, err error) error {

@@ -231,7 +231,19 @@ make go-svc-deploy-verify SVC_NAME=document
 Recovery must return one ready `local-dev-document-api` Pod with the accepted image/version,
 `EVENT_WORKERS_ENABLED=true` and group `documents-service`; the gateway must stay routed to Go and
 a retired Java workload must remain absent. Do not reset or seed Kafka progress or improvise
-credentials, routes or dependency destinations as recovery actions. A different context,
+credentials, routes or dependency destinations as recovery actions.
+
+The worker needs no prepared group progress. Without a committed position, with one below the log
+start, or with one beyond the log end that carries no leader epoch, it starts from the earliest
+retained offset and logs one fixed `kafka offset reset to earliest` warning; a replay renders and
+uploads each document again under the same object key and adds no second metadata row. When the client detects a log truncation,
+for example after an unclean leader election, it resumes where the log diverged and the worker
+logs one fixed `kafka data loss detected` warning and keeps running. Records below that point were
+already handled; the truncated records cannot be recovered from Kafka. Treat the warning as a
+data-loss incident: compare the policies registered in Policy for the affected window with the
+stored Document rows and PDFs, and do not reset or skip offsets to compensate. A generation
+failure stops the process without a commit, so the restart retries the same record; resolve the
+dependency failure rather than skipping the offset. A different context,
 namespace, image or live inventory is a stop condition; do not mutate shared resources or restore
 Java.
 

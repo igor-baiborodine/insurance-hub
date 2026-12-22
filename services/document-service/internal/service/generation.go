@@ -33,10 +33,11 @@ func newProductionGeneration(
 	settings config.Events,
 	maximumDocumentBytes int,
 	observer *telemetry.DependencyObserver,
+	lookup application.DocumentMetadataLookup,
 ) (generationRuntime, error) {
-	if observer == nil {
+	if observer == nil || lookup == nil {
 		return nil, errors.New(
-			"initialize document generation: dependency observer is required",
+			"initialize document generation: dependency observer and lookup are required",
 		)
 	}
 	pool, err := postgres.OpenPool(ctx, settings.WriterDatabase)
@@ -77,6 +78,7 @@ func newProductionGeneration(
 		newObservedPolicyRenderer(renderer, observer),
 		newObservedDocumentUploader(uploader, observer),
 		newObservedDocumentMetadataWriter(metadata, observer),
+		newObservedDocumentMetadataLookup(lookup, observer),
 	)
 	if err != nil {
 		uploader.Close()

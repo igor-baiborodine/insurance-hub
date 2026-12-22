@@ -10,10 +10,12 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"go.opentelemetry.io/otel/propagation"
@@ -27,9 +29,21 @@ const (
 	maxRecords          = 1
 	maximumRecordBytes  = 64 * 1024
 	assignmentStability = 250 * time.Millisecond
+	coordinatorRetry    = 250 * time.Millisecond
 )
 
-var numericIdentityPattern = regexp.MustCompile(`^(?:0|[1-9][0-9]*)$`)
+var (
+	numericIdentityPattern = regexp.MustCompile(`^(?:0|[1-9][0-9]*)$`)
+
+	// ErrRegistrationHeld reports a record that cannot safely advance Kafka progress.
+	ErrRegistrationHeld = errors.New("document registration held")
+	// ErrRegistrationCommitUncertain reports that a generated document could not be acknowledged.
+	ErrRegistrationCommitUncertain = errors.New("document registration commit uncertain")
+
+	errCoordinatorUnavailable = errors.New(
+		"preflight Document registration worker: group coordinator unavailable",
+	)
+)
 
 // Settings captures the accepted Dashboard-aligned registration client behavior.
 type Settings struct {
@@ -57,8 +71,13 @@ type consumerClient interface {
 	Poll(context.Context, int) pollResult
 	Ping(context.Context) error
 	AllowRebalance()
-	CommitUncommittedOffsets(context.Context) error
+	CommitRecords(context.Context, ...*kgo.Record) error
 	CloseAllowingRebalance()
+}
+
+type requestClient interface {
+	Request(context.Context, kmsg.Request) (kmsg.Response, error)
+	Close()
 }
 
 type franzClient struct{ client *kgo.Client }
@@ -74,12 +93,12 @@ func (client franzClient) Poll(ctx context.Context, limit int) pollResult {
 
 func (client franzClient) Ping(ctx context.Context) error { return client.client.Ping(ctx) }
 func (client franzClient) AllowRebalance()                { client.client.AllowRebalance() }
-func (client franzClient) CommitUncommittedOffsets(ctx context.Context) error {
-	return client.client.CommitUncommittedOffsets(ctx)
+func (client franzClient) CommitRecords(ctx context.Context, records ...*kgo.Record) error {
+	return client.client.CommitRecords(ctx, records...)
 }
 func (client franzClient) CloseAllowingRebalance() { client.client.CloseAllowingRebalance() }
 
-// Worker synchronously handles one registration at a time with weak auto-commit semantics.
+// Worker synchronously handles one registration at a time and commits only handled records.
 type Worker struct {
 	client        consumerClient
 	preflight     func(context.Context) (consumerClient, error)
@@ -126,15 +145,17 @@ func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Wo
 		kgo.ClientID(settings.ClientID),
 		kgo.ConsumerGroup(settings.Group),
 		kgo.ConsumeTopics(settings.Topic),
-		kgo.AutoCommitInterval(5 * time.Second),
+		kgo.DisableAutoCommit(),
 		kgo.SessionTimeout(10 * time.Second),
 		kgo.HeartbeatInterval(3 * time.Second),
 		kgo.RebalanceTimeout(5 * time.Minute),
 		kgo.Balancers(kgo.RangeBalancer()),
 		kgo.FetchMaxWait(500 * time.Millisecond),
 		kgo.BlockRebalanceOnPoll(),
-		kgo.ConsumeResetOffset(kgo.NoResetOffset()),
 		kgo.DialTLSConfig(tlsSettings),
+		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		kgo.WithLogger(resetLogger{logger: logger}),
 		kgo.OnPartitionsAssigned(func(context.Context, *kgo.Client, map[string][]int32) {
 			assigned.Store(true)
 		}),
@@ -143,21 +164,6 @@ func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Wo
 		}),
 		kgo.OnPartitionsLost(func(context.Context, *kgo.Client, map[string][]int32) {
 			assigned.Store(false)
-		}),
-		kgo.AutoCommitCallback(func(
-			_ *kgo.Client,
-			_ *kmsg.OffsetCommitRequest,
-			_ *kmsg.OffsetCommitResponse,
-			err error,
-		) {
-			if err == nil {
-				return
-			}
-			if settings.CommitFailure != nil {
-				settings.CommitFailure(context.Background(), settings.EventType)
-				return
-			}
-			logger.Error("policy event offset commit failed")
 		}),
 	}
 	worker := &Worker{
@@ -172,7 +178,7 @@ func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Wo
 				"preflight Document registration worker: create Kafka inspector",
 			)
 		}
-		if err := verifyCommittedProgress(
+		if err := verifyStartable(
 			ctx,
 			inspector,
 			settings.Topic,
@@ -193,7 +199,8 @@ func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Wo
 	return worker, nil
 }
 
-// Preflight proves stable committed progress before acquiring the group consumer.
+// Preflight proves the topic exists and the group is inactive before acquiring the group
+// consumer.
 func (worker *Worker) Preflight(ctx context.Context) error {
 	if worker == nil {
 		return errors.New("preflight Document registration worker: worker is required")
@@ -210,6 +217,92 @@ func (worker *Worker) Preflight(ctx context.Context) error {
 	}
 	worker.client = client
 	worker.preflight = nil
+	return nil
+}
+
+// verifyStartable requires the topic metadata and no active group member. A missing or
+// out-of-range committed position is valid: the consumer starts from the earliest offset.
+func verifyStartable(ctx context.Context, client requestClient, topic string, group string) error {
+	if _, err := readTopicPartitions(ctx, client, topic); err != nil {
+		return err
+	}
+	return requireInactiveGroup(ctx, client, group)
+}
+
+func readTopicPartitions(
+	ctx context.Context,
+	client requestClient,
+	topic string,
+) ([]int32, error) {
+	request := kmsg.NewPtrMetadataRequest()
+	request.AllowAutoTopicCreation = false
+	request.Topics = []kmsg.MetadataRequestTopic{{Topic: kmsg.StringPtr(topic)}}
+	response, err := client.Request(ctx, request)
+	metadata, ok := response.(*kmsg.MetadataResponse)
+	if err != nil || !ok || metadata == nil || len(metadata.Topics) != 1 ||
+		metadata.Topics[0].Topic == nil || *metadata.Topics[0].Topic != topic ||
+		metadata.Topics[0].ErrorCode != 0 || metadata.Topics[0].IsInternal ||
+		len(metadata.Topics[0].Partitions) == 0 {
+		return nil, errors.New("preflight Document registration worker: topic unavailable")
+	}
+	partitions := make([]int32, 0, len(metadata.Topics[0].Partitions))
+	seen := make(map[int32]struct{}, len(metadata.Topics[0].Partitions))
+	for _, partition := range metadata.Topics[0].Partitions {
+		if partition.ErrorCode != 0 || partition.Leader < 0 {
+			return nil, errors.New(
+				"preflight Document registration worker: partition unavailable",
+			)
+		}
+		if _, duplicate := seen[partition.Partition]; duplicate {
+			return nil, errors.New(
+				"preflight Document registration worker: duplicate partition",
+			)
+		}
+		seen[partition.Partition] = struct{}{}
+		partitions = append(partitions, partition.Partition)
+	}
+	return partitions, nil
+}
+
+func requireInactiveGroup(ctx context.Context, client requestClient, group string) error {
+	for {
+		err := describeInactiveGroup(ctx, client, group)
+		if !errors.Is(err, errCoordinatorUnavailable) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(coordinatorRetry):
+		}
+	}
+}
+
+// describeInactiveGroup reports a retriable coordinator error, such as a new cluster that has not
+// created its offsets topic yet, separately from a group that is not inactive.
+func describeInactiveGroup(ctx context.Context, client requestClient, group string) error {
+	request := kmsg.NewPtrDescribeGroupsRequest()
+	request.Groups = []string{group}
+	response, err := client.Request(ctx, request)
+	if err != nil && kerr.IsRetriable(err) {
+		return errCoordinatorUnavailable
+	}
+	described, ok := response.(*kmsg.DescribeGroupsResponse)
+	if err != nil || !ok || described == nil || len(described.Groups) != 1 ||
+		described.Groups[0].Group != group {
+		return errors.New("preflight Document registration worker: group is not inactive")
+	}
+	code := described.Groups[0].ErrorCode
+	// A group that does not exist yet has no member; the consumer creates it on first join.
+	if code == kerr.GroupIDNotFound.Code {
+		return nil
+	}
+	if code != 0 && kerr.IsRetriable(kerr.ErrorForCode(code)) {
+		return errCoordinatorUnavailable
+	}
+	if code != 0 || len(described.Groups[0].Members) != 0 {
+		return errors.New("preflight Document registration worker: group is not inactive")
+	}
 	return nil
 }
 
@@ -265,8 +358,10 @@ func (worker *Worker) Check(ctx context.Context) error {
 	}
 }
 
-// Run polls and processes one record until cancellation. Every decoded or rejected record is a
-// terminal consumed outcome under the selected weak auto-commit behavior.
+// Run polls and processes one record at a time until cancellation. It commits each record only
+// after its document is generated or it is skipped as permanently malformed. A generation failure
+// holds the worker without a commit, so the record is redelivered after a restart. A detected log
+// truncation logs one fixed warning and polling continues.
 func (worker *Worker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
 		return errors.New("run Document registration worker: preflight is required")
@@ -280,51 +375,84 @@ func (worker *Worker) Run(ctx context.Context) error {
 			return nil
 		}
 		for _, fetchErr := range result.errors {
-			if !errors.Is(fetchErr, context.DeadlineExceeded) &&
-				!errors.Is(fetchErr, context.Canceled) {
+			var dataLoss *kgo.ErrDataLoss
+			switch {
+			case errors.Is(fetchErr, context.DeadlineExceeded),
+				errors.Is(fetchErr, context.Canceled):
+			case errors.As(fetchErr, &dataLoss):
+				// franz-go already resumes where the log diverged; the truncated records cannot
+				// be recovered from Kafka, so the worker keeps running and reports it once.
+				worker.logger.WarnContext(ctx, "kafka data loss detected")
+			default:
 				worker.logger.ErrorContext(ctx, "policy event fetch failed")
 			}
 		}
 		for _, record := range result.records {
-			recordCtx := ctx
-			if worker.propagator != nil {
-				recordCtx = worker.propagator.Extract(
-					ctx,
-					kafkaHeaderCarrier(record.Headers),
-				)
-			}
-			finish := func(context.Context, string, error) {}
-			if worker.observe != nil {
-				recordCtx, finish = worker.observe(recordCtx, worker.eventType)
-			}
-			registration, err := decode(record.Key, record.Value)
-			if err != nil {
-				finish(recordCtx, "malformed", err)
-				worker.logger.WarnContext(
-					recordCtx,
-					"invalid policy registration consumed",
-				)
-				continue
-			}
-			_, err = worker.generator.Execute(recordCtx, registration)
-			if err != nil {
-				outcome := "error"
-				if errors.Is(err, context.Canceled) ||
-					errors.Is(err, context.DeadlineExceeded) {
-					outcome = "cancelled"
+			if err := worker.handle(ctx, record); err != nil {
+				worker.client.AllowRebalance()
+				if ctx.Err() != nil {
+					return nil
 				}
-				finish(recordCtx, outcome, err)
-				worker.logger.ErrorContext(
-					recordCtx,
-					"policy document generation failed",
-				)
-				break
+				return err
 			}
-			finish(recordCtx, "success", nil)
 		}
 		worker.client.AllowRebalance()
 	}
 	return nil
+}
+
+func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
+	recordCtx := ctx
+	if worker.propagator != nil {
+		recordCtx = worker.propagator.Extract(ctx, kafkaHeaderCarrier(record.Headers))
+	}
+	finish := func(context.Context, string, error) {}
+	if worker.observe != nil {
+		recordCtx, finish = worker.observe(recordCtx, worker.eventType)
+	}
+	outcome := "success"
+	registration, err := decode(record.Key, record.Value)
+	if err != nil {
+		outcome = "malformed"
+		worker.logger.WarnContext(recordCtx, "invalid policy registration consumed")
+	} else if _, err := worker.generator.Execute(recordCtx, registration); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			finish(recordCtx, "cancelled", err)
+			return ErrRegistrationHeld
+		}
+		finish(recordCtx, "error", err)
+		worker.logger.ErrorContext(recordCtx, "policy document generation failed")
+		return ErrRegistrationHeld
+	}
+	if err := worker.client.CommitRecords(recordCtx, record); err != nil {
+		if ctx.Err() != nil {
+			finish(recordCtx, "cancelled", ctx.Err())
+			return ErrRegistrationCommitUncertain
+		}
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx, worker.eventType)
+		} else {
+			worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
+		}
+		finish(recordCtx, "error", err)
+		return ErrRegistrationCommitUncertain
+	}
+	finish(recordCtx, outcome, err)
+	return nil
+}
+
+// resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go
+// key/value pair, so no topic, group, partition, offset or raw error reaches the service logs.
+type resetLogger struct{ logger *slog.Logger }
+
+const offsetResetPrefix = "received OFFSET_OUT_OF_RANGE"
+
+func (resetLogger) Level() kgo.LogLevel { return kgo.LogLevelInfo }
+
+func (adapter resetLogger) Log(_ kgo.LogLevel, message string, _ ...any) {
+	if strings.HasPrefix(message, offsetResetPrefix) {
+		adapter.logger.Warn("kafka offset reset to earliest")
+	}
 }
 
 type kafkaHeaderCarrier []kgo.RecordHeader
@@ -355,14 +483,11 @@ func (carrier kafkaHeaderCarrier) Keys() []string {
 	return keys
 }
 
-// Shutdown commits the current consumed position, releases rebalances, and closes the client.
+// Shutdown releases rebalances and closes the client. Every handled record is already committed,
+// so it commits nothing.
 func (worker *Worker) Shutdown(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
 		return nil
-	}
-	commitErr := worker.client.CommitUncommittedOffsets(ctx)
-	if commitErr != nil && worker.commitFailure != nil {
-		worker.commitFailure(context.Background(), worker.eventType)
 	}
 	worker.client.AllowRebalance()
 	closed := make(chan struct{})
@@ -372,10 +497,10 @@ func (worker *Worker) Shutdown(ctx context.Context) error {
 	}()
 	select {
 	case <-closed:
+		return nil
 	case <-ctx.Done():
-		return errors.Join(commitErr, ctx.Err())
+		return ctx.Err()
 	}
-	return commitErr
 }
 
 type envelope struct {
