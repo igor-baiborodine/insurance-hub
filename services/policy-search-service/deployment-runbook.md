@@ -188,6 +188,13 @@ kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_SVC_NS" rollout status \
 Require the GitRepository and Kustomization to be Ready at `DEPLOY_SOURCE_REVISION`. An ambiguous
 or interrupted reconciliation must be inspected before retrying or starting recovery.
 
+The Deployment uses the `Recreate` strategy: the old Pod stops and leaves the
+`policy-search-service` group before the new Pod starts, and search requests fail until the new
+Pod is ready. At startup the service refuses to join while the group has an active member; it logs
+`event worker startup failed` with the fixed reason `preflight_failed` and exits. Repeated
+refusals mean that another instance still consumes with the group. Find and stop that instance;
+do not delete the group or reset its offsets.
+
 Local-dev does not use Flux. The guarded direct owner renders the selected overlay, verifies the
 current target resources, performs a server-side dry run, loads the exact image
 into Kind, applies only the Go resources and verifies the rollout:

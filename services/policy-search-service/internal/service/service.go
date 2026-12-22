@@ -68,6 +68,7 @@ type gatewayConnection interface {
 }
 
 type eventWorker interface {
+	Connect() error
 	Check(context.Context) error
 	Run(context.Context) error
 	Shutdown(context.Context) error
@@ -79,6 +80,7 @@ type dependencies struct {
 	newQuery       func(config.Elasticsearch, *telemetry.DependencyObserver) (queryRuntime, error)
 	newProjection  func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error)
 	newWorker      func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error)
+	preflight      func(context.Context, policykafka.Settings, []string) error
 	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.SearchPolicies) (grpcServer, error)
 	newConnection  func(string, telemetryProvider, config.Config) (gatewayConnection, error)
 	newGateway     func(policysearchv1.PolicySearchServiceClient, gateway.Settings) (http.Handler, error)
@@ -98,6 +100,7 @@ func productionDependencies() dependencies {
 		newWorker: func(settings policykafka.Settings, projection projectionRuntime, logger *slog.Logger) (eventWorker, error) {
 			return policykafka.NewWorker(settings, projection, logger)
 		},
+		preflight: policykafka.Preflight,
 		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, search transport.SearchPolicies) (grpcServer, error) {
 			return transport.NewServer(logger, tracer, propagator, settings, search)
 		},
@@ -158,6 +161,8 @@ type runningService struct {
 	tracker            *lifecycle.HandlerTracker
 	projection         projectionRuntime
 	workers            []eventWorker
+	workerPreflight    policykafka.Settings
+	workerTopics       []string
 	workerCancel       context.CancelFunc
 	workerResults      chan error
 	workerWG           sync.WaitGroup
@@ -296,6 +301,14 @@ func run(
 			)
 		}
 	}
+	if err := runtime.connectWorkers(ctx, settings.ProbeTimeout, deps.preflight); err != nil {
+		logger.ErrorContext(
+			context.Background(),
+			"event worker startup failed",
+			slog.String("reason", "preflight_failed"),
+		)
+		return fail(fmt.Errorf("run service: event workers not startable: %w", err))
+	}
 	runtime.startWorkers(ctx)
 	workerCheckContext, cancelWorkerCheck := context.WithTimeout(ctx, settings.ProbeTimeout)
 	err = runtime.checkWorkers(workerCheckContext)
@@ -411,6 +424,13 @@ func (runtime *runningService) configureWorkers(
 	if err != nil {
 		return err
 	}
+	runtime.workerPreflight = policykafka.Settings{
+		Brokers:  settings.Brokers,
+		Group:    settings.Group,
+		ClientID: "policy-search-preflight",
+		CACert:   caCertificate,
+	}
+	runtime.workerTopics = []string{settings.RegisteredTopic, settings.TerminatedTopic}
 	for _, workerSettings := range []policykafka.Settings{
 		{Brokers: settings.Brokers, Group: settings.Group, Topic: settings.RegisteredTopic, ClientID: "policy-registered-listener", CACert: caCertificate, EventType: "registered"},
 		{Brokers: settings.Brokers, Group: settings.Group, Topic: settings.TerminatedTopic, ClientID: "policy-terminated-listener", CACert: caCertificate, EventType: "terminated"},
@@ -426,6 +446,31 @@ func (runtime *runningService) configureWorkers(
 			return workerErr
 		}
 		runtime.workers = append(runtime.workers, worker)
+	}
+	return nil
+}
+
+// connectWorkers runs one group preflight for both topics, then creates each worker's consumer.
+// Both workers share the group, so a worker that connected first would otherwise make the group
+// look active to the second.
+func (runtime *runningService) connectWorkers(
+	ctx context.Context,
+	timeout time.Duration,
+	preflight func(context.Context, policykafka.Settings, []string) error,
+) error {
+	if len(runtime.workers) == 0 {
+		return nil
+	}
+	preflightContext, cancel := context.WithTimeout(ctx, timeout)
+	err := preflight(preflightContext, runtime.workerPreflight, runtime.workerTopics)
+	cancel()
+	if err != nil {
+		return err
+	}
+	for _, worker := range runtime.workers {
+		if err := worker.Connect(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -159,7 +159,7 @@ published row stays published, and repairing a consumer's state never edits the 
 
 | Service | Group | Topics | Handler effect | Rollout |
 | --- | --- | --- | --- | --- |
-| Policy Search | `policy-search-service` | `policy-registered`, `policy-terminated` (one worker each) | Replaces the policy-number-keyed `policy-views` document | `RollingUpdate`, surge 1 |
+| Policy Search | `policy-search-service` | `policy-registered`, `policy-terminated` (one worker each) | Replaces the policy-number-keyed `policy-views` document | `Recreate` |
 | Dashboard | `dashboard-service` | `policy-registered` | Indexes the `policy_stats` document keyed by policy number | `Recreate` |
 | Payment | `payment-service` | `policy-registered` | Creates the policy account and its expected debit in one transaction | `Recreate` |
 | Document | `documents-service` | `policy-registered` | Renders the PDF, uploads it as `yyyy/MM/<number>.pdf`, then records one metadata row | `Recreate` |
@@ -185,8 +185,8 @@ at a time, because each record does slow, multi-store work.
 
 ### One active member and the startup preflight
 
-Dashboard, Payment and Document each keep exactly one active group member. Their Deployments use
-`Recreate`, and before joining the group each consumer runs a preflight with a separate client:
+Each consumer keeps exactly one active group member. The Deployments use `Recreate`, and before
+joining the group each consumer runs a preflight with a separate client:
 
 - The topic must exist with available partitions. The metadata request disables auto-creation.
 - The group must have no active member. A group that does not exist yet counts as inactive; the
@@ -198,9 +198,11 @@ A failed preflight stops startup with a fixed reason, such as `topic unavailable
 `group is not inactive`. The one-member rule is what makes Document's duplicate-row check safe
 without a database constraint.
 
-Policy Search has no preflight. It uses `RollingUpdate`, so the old and new Pods briefly share the
-group and Kafka rebalances its partitions between them. Its projection replaces documents by policy
-number, so a record handled twice during the overlap is harmless.
+Policy Search's two workers share one group, so it runs one preflight for both topics before either
+worker creates its consumer; a worker that joined first would otherwise make the group look active
+to the second. A failed preflight logs `event worker startup failed` with the fixed reason
+`preflight_failed`. With `Recreate`, the new Pod never has to win the partitions from an old Pod
+that is still a member; search requests fail while the Pod is replaced.
 
 ### Readiness on a stable assignment
 
@@ -287,8 +289,7 @@ protection.
 ## Replay safety
 
 Every consumer must tolerate a record it has already handled. Replays happen after an earliest-offset
-start, an offset reset, a commit failure, an expired group, Policy's at-least-once delivery, and
-Policy Search's rolling overlap.
+start, an offset reset, a commit failure, an expired group, and Policy's at-least-once delivery.
 
 | Consumer | Why a replay is safe |
 | --- | --- |

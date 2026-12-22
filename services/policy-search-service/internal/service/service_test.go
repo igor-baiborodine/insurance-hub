@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -334,6 +335,23 @@ func TestRun_EnabledWorkersStartReadinessAndBoundedShutdown(t *testing.T) {
 		workerSettings = append(workerSettings, settings)
 		return workers[len(workerSettings)-1], nil
 	}
+	var preflightSettings policykafka.Settings
+	var preflightTopics []string
+	preflightCalls := 0
+	deps.preflight = func(
+		_ context.Context,
+		settings policykafka.Settings,
+		topics []string,
+	) error {
+		preflightCalls++
+		preflightSettings, preflightTopics = settings, topics
+		for _, worker := range workers {
+			if worker.isConnected() {
+				t.Error("a worker connected before the group preflight")
+			}
+		}
+		return nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 
@@ -360,11 +378,79 @@ func TestRun_EnabledWorkersStartReadinessAndBoundedShutdown(t *testing.T) {
 		workerSettings[0].CommitFailure == nil || workerSettings[1].CommitFailure == nil {
 		t.Fatalf("worker settings = %+v", workerSettings)
 	}
+	if preflightCalls != 1 || preflightSettings.Group != "policy-search-service" ||
+		strings.Join(preflightSettings.Brokers, ",") != "kafka.example:9093" ||
+		len(preflightSettings.CACert) == 0 ||
+		!slices.Equal(preflightTopics, []string{
+			settings.Events.RegisteredTopic,
+			settings.Events.TerminatedTopic,
+		}) {
+		t.Fatalf(
+			"preflight = calls:%d settings:%+v topics:%v",
+			preflightCalls,
+			preflightSettings,
+			preflightTopics,
+		)
+	}
 	for _, worker := range workers {
 		started, stopped := worker.lifecycle()
-		if !started || !stopped {
+		if !worker.isConnected() || !started || !stopped {
 			t.Errorf("worker lifecycle = started:%t stopped:%t", started, stopped)
 		}
+	}
+	if !projection.closed {
+		t.Error("projection client remained open")
+	}
+}
+
+func TestRun_FailedGroupPreflightRefusesStartupBeforeAnyWorkerConnects(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	settings.Events = config.Events{
+		Enabled:         true,
+		Brokers:         []string{"kafka.example:9093"},
+		Group:           "policy-search-service",
+		RegisteredTopic: "policy-registered-service-test",
+		TerminatedTopic: "policy-terminated-service-test",
+		CAFile:          writeTestCA(t),
+		Writer:          settings.Elasticsearch,
+	}
+	deps, _ := testDependencies(&fakeQuery{})
+	projection := &fakeProjectionRuntime{}
+	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+		return projection, nil
+	}
+	workers := []*fakeEventWorker{{}, {}}
+	created := 0
+	deps.newWorker = func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+		created++
+		return workers[created-1], nil
+	}
+	refused := errors.New("preflight policy event workers: group is not inactive SENTINEL")
+	deps.preflight = func(context.Context, policykafka.Settings, []string) error { return refused }
+	var logs bytes.Buffer
+
+	// when
+	err := run(context.Background(), settings, slog.New(slog.NewTextHandler(&logs, nil)), deps)
+
+	// then
+	if !errors.Is(err, refused) {
+		t.Fatalf("run error = %v, want the preflight refusal", err)
+	}
+	for _, worker := range workers {
+		started, _ := worker.lifecycle()
+		if worker.isConnected() || started {
+			t.Fatalf("worker connected:%t started:%t after a failed preflight",
+				worker.isConnected(), started)
+		}
+	}
+	output := logs.String()
+	if strings.Count(
+		output,
+		`msg="event worker startup failed" reason=preflight_failed`,
+	) != 1 ||
+		strings.Contains(output, "SENTINEL") {
+		t.Fatalf("startup logs = %q, want one fixed preflight failure", output)
 	}
 	if !projection.closed {
 		t.Error("projection client remained open")
@@ -563,9 +649,23 @@ func (projection *fakeProjectionRuntime) CloseIdleConnections() {
 }
 
 type fakeEventWorker struct {
-	mu      sync.Mutex
-	started bool
-	stopped bool
+	mu        sync.Mutex
+	connected bool
+	started   bool
+	stopped   bool
+}
+
+func (worker *fakeEventWorker) Connect() error {
+	worker.mu.Lock()
+	worker.connected = true
+	worker.mu.Unlock()
+	return nil
+}
+
+func (worker *fakeEventWorker) isConnected() bool {
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	return worker.connected
 }
 
 func (*fakeEventWorker) Check(context.Context) error { return nil }
@@ -655,6 +755,7 @@ func testDependencies(query queryRuntime) (dependencies, <-chan string) {
 	deps.newQuery = func(config.Elasticsearch, *telemetry.DependencyObserver) (queryRuntime, error) {
 		return query, nil
 	}
+	deps.preflight = func(context.Context, policykafka.Settings, []string) error { return nil }
 	return deps, addresses
 }
 

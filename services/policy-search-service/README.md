@@ -240,7 +240,7 @@ do not repeat its supplied value.
 | `HTTP_IDLE_TIMEOUT` | `30s` | Positive duration. |
 | `LOG_LEVEL` | `info` | A level accepted by `slog.Level`, including documented offsets. |
 | `REQUEST_TIMEOUT` | `8s` | Positive duration bounding HTTP admission and application work; never extends a shorter caller deadline. |
-| `PROBE_TIMEOUT` | `2s` | Positive duration bounding initial gateway connection and readiness checks. Event activation sets `30s` so TLS discovery and the first group assignment remain bounded without using the query-only startup budget. |
+| `PROBE_TIMEOUT` | `2s` | Positive duration bounding initial gateway connection and readiness checks. Event activation sets `30s` so TLS discovery, the group preflight and the first group assignment remain bounded without using the query-only startup budget. |
 | `GRPC_MAX_RECV_BYTES` | `1048576` | Integer from 1 through 16777216; server receive and gateway-client send limit. |
 | `GRPC_MAX_SEND_BYTES` | `8388608` | Integer from 1 through 67108864; server send and gateway-client receive limit. |
 | `DEPLOYMENT_ENVIRONMENT` | `development` when disabled | Explicit non-development value required when telemetry is enabled. |
@@ -474,8 +474,14 @@ and translates it through the generated client across the owned instrumented con
 server invokes the application port, which asks the official Elasticsearch adapter for the capped
 hit window and applies stable date ordering before mapping the response. The request retains the
 shorter caller deadline while HTTP, gRPC and dependency observations use fixed safe dimensions.
-When event workers are enabled, composition checks the dedicated writer, starts one synchronous
-worker per legacy topic, then requires Kafka reachability and an assignment for both workers. Each
+When event workers are enabled, composition checks the dedicated writer, then runs one Kafka
+preflight for both workers, because they share one group: each topic must exist, with
+auto-creation disabled, and the group must have no active member. A group that does not exist yet
+counts as inactive, and a retriable coordinator error is retried every 250 ms within
+`PROBE_TIMEOUT`. A failed preflight logs `event worker startup failed` with the fixed reason
+`preflight_failed` and stops startup before either worker creates its consumer. Composition then
+starts one synchronous worker per topic and requires Kafka reachability and an assignment for both
+workers. Each
 worker decodes the existing envelope and invokes the same projection use case; the dedicated
 Elasticsearch client performs full replacement under the policy-number document ID. Disabled mode
 never constructs those resources. Shutdown withdraws readiness, stops polling without a final
