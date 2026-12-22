@@ -338,9 +338,12 @@ Startup also requires the PostgreSQL, MinIO and Kafka settings above and reachab
 A failed check stops startup before readiness with an error that names PostgreSQL, MinIO or Kafka.
 The deployed default remains metadata-only. Explicit consuming mode first verifies the topic and
 that the group has no active member, constructs the registration use case and starts its worker
-before readiness. Without a committed position, or with one outside the log, the worker starts from
-the earliest retained offset and logs one fixed `kafka offset reset to earliest` warning for a
-reset; the warning carries no topic, group, partition, offset or error detail.
+before readiness. Without a committed position, with one below the log start, or with one beyond
+the log end that carries no leader epoch, the worker starts from the earliest retained offset and
+logs one fixed `kafka offset reset to earliest` warning for a reset; the warning carries no topic,
+group, partition, offset or error detail. A committed position beyond the end of its leader epoch
+is a detected log truncation: the worker stops with `Kafka fetch failed` and stops the same way on
+every restart, because it commits nothing, until an operator resolves it.
 
 The business HTTP, gRPC and management defaults are `127.0.0.1:8080`, `127.0.0.1:9090` and
 `127.0.0.1:8081`. Management exposes only `GET /livez` and `GET /readyz`. Startup marks readiness
