@@ -460,7 +460,8 @@ func TestWorker_InvalidRecordIsConsumedWithoutCallingGenerator(t *testing.T) {
 		t.Fatal("invalid registration reached generation")
 		return application.GenerationResult{}, nil
 	}}
-	worker := newWorker(client, generator, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	var output bytes.Buffer
+	worker := newWorker(client, generator, slog.New(slog.NewTextHandler(&output, nil)))
 	worker.observe = func(ctx context.Context, _ string) (
 		context.Context,
 		func(context.Context, string, error),
@@ -481,6 +482,11 @@ func TestWorker_InvalidRecordIsConsumedWithoutCallingGenerator(t *testing.T) {
 	}
 	if client.commitCount() != 1 {
 		t.Fatalf("commits = %d, want the skipped malformed record", client.commitCount())
+	}
+	logs := output.String()
+	if strings.Count(logs, `msg="malformed policy event skipped"`) != 1 ||
+		!strings.Contains(logs, "level=WARN") || strings.Contains(logs, "OTHER") {
+		t.Fatalf("malformed skip logs = %q, want one fixed warning without the key", logs)
 	}
 }
 

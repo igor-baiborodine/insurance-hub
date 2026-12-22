@@ -414,7 +414,7 @@ func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
 	registration, err := decode(record.Key, record.Value)
 	if err != nil {
 		outcome = "malformed"
-		worker.logger.WarnContext(recordCtx, "invalid policy registration consumed")
+		worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
 	} else if _, err := worker.generator.Execute(recordCtx, registration); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			finish(recordCtx, "cancelled", err)
