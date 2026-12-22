@@ -492,7 +492,11 @@ resources within the shared deadline.
 ### Event processing and diagnostics walkthrough
 
 The local-dev and QA overlays select the ordinary `policy-views`, `policy-registered`,
-`policy-terminated` and `policy-search-service` resource tuple. Enabled workers use the TLS 9093
+`policy-terminated` and `policy-search-service` resource tuple. The group needs no prepared
+progress: without a committed position, with one below the log start, or with one beyond the log
+end that carries no leader epoch, each worker starts from the earliest retained offset and logs one
+fixed `kafka offset reset to earliest` warning for a reset. The warning carries no topic, group,
+partition, offset or error detail. Replayed events replace the same policy-number documents. Enabled workers use the TLS 9093
 bootstrap, a cert-only Kafka CA mount, separate writer credentials, a bounded 30-second initial
 assignment budget and broker-only TCP 9093 egress. QA changes remain Git/Flux owned.
 

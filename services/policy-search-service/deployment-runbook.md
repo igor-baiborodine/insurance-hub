@@ -269,8 +269,14 @@ kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_DATA_NS" \
 
 Safe worker messages are `policy event completed`, `malformed policy event skipped`,
 `policy event projection failed`, `policy event offset commit failed`,
-`policy event fetch failed` and `kafka data loss detected`. Do not record payloads,
+`policy event fetch failed`, `kafka offset reset to earliest` and `kafka data loss detected`. Do not record payloads,
 queries, policy/customer values, credentials, Secret data or arbitrary raw errors.
+
+The `policy-search-service` group needs no prepared progress. Without a committed position, with
+one below the log start, or with one beyond the log end that carries no leader epoch, each worker
+starts from the earliest retained offset and logs one fixed `kafka offset reset to earliest`
+warning for a reset. Replayed events replace the same documents. Do not initialize, reset or skip
+Kafka progress manually.
 
 Each worker commits a record only after it is projected, or after it is skipped as a record that
 cannot be decoded, such as invalid JSON, a missing policy or policy number, or an invalid date.
