@@ -77,6 +77,14 @@ func newEventObserver(
 	if err != nil {
 		return nil, errors.New("create event commit failure counter")
 	}
+	// A commit failure stops the worker, so a zero baseline lets an increase over a window detect
+	// the only failure a process records.
+	for _, eventType := range eventTypes {
+		commitErrors.Add(context.Background(), 0, metric.WithAttributes(attribute.String(
+			"insurance_hub.policy_search.event.type",
+			eventType,
+		)))
+	}
 	enabled, err := meter.Int64ObservableGauge(
 		"insurance_hub.policy_search.event.worker.enabled",
 		metric.WithUnit("{worker}"),

@@ -51,8 +51,9 @@ alerts stay suppressed. Workers enabled and idle means enabled is one, in-flight
 event rate may be zero. The fixed `registered` and `terminated` enabled and in-flight-age gauges
 identify an enabled worker whose age remains above 30 seconds for two minutes as a stalled
 in-flight record. Completion resets age to zero. The fixed
-`insurance_hub.policy_search.event.commit.failures` counter records each offset commit failure by
-event type; the commit alert fires on any increase in five minutes. No reliable bounded consumer-group lag series
+`insurance_hub.policy_search.event.commit.failures` counter starts at zero for each event type and
+records each offset commit failure; because a commit failure stops the worker, the zero baseline
+lets the commit alert fire on the first increase in five minutes. No reliable bounded consumer-group lag series
 exists, so this runbook makes no Kafka lag claim and there is no Kafka lag alert.
 
 ## Configuration and identity

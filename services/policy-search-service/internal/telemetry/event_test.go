@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -156,6 +157,42 @@ func TestEventObserver_RecordsBoundedCommitFailures(t *testing.T) {
 	observer.RecordCommitFailure(context.Background(), "SYN-230-private-topic")
 
 	// then
+	counts := collectCommitFailures(t, reader)
+	if len(counts) != 3 || counts["registered"] != 0 || counts["terminated"] != 1 ||
+		counts["unknown"] != 1 {
+		t.Fatalf("commit failure counts = %v", counts)
+	}
+	if strings.Count(logs.String(), "policy event offset commit failed") != 2 ||
+		strings.Contains(logs.String(), "SYN-230-private-topic") {
+		t.Fatalf("commit failure logs = %q", logs.String())
+	}
+}
+
+func TestEventObserver_StartsCommitFailuresFromZeroBaseline(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = meterProvider.Shutdown(context.Background()) })
+
+	// when
+	_, err := NewEventObserver(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		meterProvider,
+		sdktrace.NewTracerProvider(),
+		true,
+	)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := collectCommitFailures(t, reader)
+	if len(counts) != 2 || counts["registered"] != 0 || counts["terminated"] != 0 {
+		t.Fatalf("commit failure baseline = %v, want zero for each event type", counts)
+	}
+}
+
+func collectCommitFailures(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
 	var metrics metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &metrics); err != nil {
 		t.Fatal(err)
@@ -174,13 +211,7 @@ func TestEventObserver_RecordsBoundedCommitFailures(t *testing.T) {
 			}
 		}
 	}
-	if len(counts) != 2 || counts["terminated"] != 1 || counts["unknown"] != 1 {
-		t.Fatalf("commit failure counts = %v", counts)
-	}
-	if strings.Count(logs.String(), "policy event offset commit failed") != 2 ||
-		strings.Contains(logs.String(), "SYN-230-private-topic") {
-		t.Fatalf("commit failure logs = %q", logs.String())
-	}
+	return counts
 }
 
 func newEventWorkerMetricFixture(
