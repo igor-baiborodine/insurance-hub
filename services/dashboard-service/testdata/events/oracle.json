@@ -56,17 +56,17 @@
     {
       "id": "C05-E05",
       "sequence": ["key-mismatch", "malformed-input-matrix", "valid-registration"],
-      "expected": "key mismatch is accepted while malformed and missing identity outcomes follow Q05/Q08"
+      "expected": "key mismatch is accepted while malformed records, including a missing policy or number, are skipped and committed"
     },
     {
       "id": "C05-E06",
       "sequence": ["two-record-batch", "writer-failure", "inspect-offsets-and-documents"],
-      "expected": "no false success, invented rewind, or stronger delivery guarantee"
+      "expected": "a writer failure holds the worker without committing the failed record, and a restart redelivers it"
     },
     {
       "id": "C05-E07",
       "sequence": ["new-group", "commit", "restart", "hard-crash", "graceful-stop"],
-      "expected": "positions and possible replay match the accepted Q05 commit limits"
+      "expected": "a new group starts at the earliest offset, each handled record is committed, and a restart resumes from the committed offset"
     },
     {
       "id": "C05-E08",
