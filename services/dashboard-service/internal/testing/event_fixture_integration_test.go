@@ -238,16 +238,28 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 type recordingProjection struct {
 	mu      sync.Mutex
 	numbers []string
+	next    interface {
+		ProjectPolicy(context.Context, application.PolicyEvent) error
+	}
 }
 
 func (projection *recordingProjection) ProjectPolicy(
-	_ context.Context,
+	ctx context.Context,
 	event application.PolicyEvent,
 ) error {
 	projection.mu.Lock()
 	projection.numbers = append(projection.numbers, event.Number)
 	projection.mu.Unlock()
-	return nil
+	if projection.next == nil {
+		return nil
+	}
+	return projection.next.ProjectPolicy(ctx, event)
+}
+
+func (projection *recordingProjection) received() []string {
+	projection.mu.Lock()
+	defer projection.mu.Unlock()
+	return append([]string(nil), projection.numbers...)
 }
 
 func (projection *recordingProjection) waitForNumber(t *testing.T, number string) {
@@ -345,16 +357,18 @@ func (projection productionProjection) ProjectPolicy(
 }
 
 type failingProjection struct {
-	mu    sync.Mutex
-	calls int
+	mu      sync.Mutex
+	calls   int
+	numbers []string
 }
 
 func (projection *failingProjection) ProjectPolicy(
-	context.Context,
-	application.PolicyEvent,
+	_ context.Context,
+	event application.PolicyEvent,
 ) error {
 	projection.mu.Lock()
 	projection.calls++
+	projection.numbers = append(projection.numbers, event.Number)
 	projection.mu.Unlock()
 	return errors.New("synthetic writer failure")
 }
@@ -413,10 +427,17 @@ func verifyHandlerFailureHoldsCommit(
 	}
 	cancelWorker()
 	projection.mu.Lock()
-	calls := projection.calls
+	calls, numbers := projection.calls, slices.Clone(projection.numbers)
 	projection.mu.Unlock()
 	if calls != 1 {
 		t.Fatalf("held worker projected %d records, want 1", calls)
+	}
+	// The group is committed at offset 4, so a resumed worker starts at SYN-FAIL-1, not offset 0.
+	if !slices.Equal(numbers, []string{"SYN-FAIL-1"}) {
+		t.Fatalf(
+			"held worker received %v, want the record at the committed offset",
+			numbers,
+		)
 	}
 	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := worker.Shutdown(shutdownContext); err != nil {
@@ -433,11 +454,12 @@ func verifyHandlerFailureHoldsCommit(
 	if err != nil {
 		t.Fatal(err)
 	}
+	redelivered := &recordingProjection{next: productionProjection{useCase: useCase}}
 	restarted, err := dashboardkafka.NewWorker(dashboardkafka.Settings{
 		Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup,
 		Topic: environment.Topic, ClientID: "policy-registered-dashboard-listener",
 		CACert: environment.KafkaCA, EventType: "registered",
-	}, productionProjection{useCase: useCase}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, redelivered, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,6 +493,10 @@ func verifyHandlerFailureHoldsCommit(
 	)
 	if committed != end {
 		t.Fatalf("committed offset = %d after redelivery, want log end %d", committed, end)
+	}
+	// The restart redelivers only the held records; nothing committed before them is handled again.
+	if got := redelivered.received(); !slices.Equal(got, []string{"SYN-FAIL-1", "SYN-FAIL-2"}) {
+		t.Fatalf("restart received %v, want only the held records", got)
 	}
 }
 
