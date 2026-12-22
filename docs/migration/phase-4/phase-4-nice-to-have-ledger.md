@@ -75,6 +75,7 @@
       - [issue-550-N01 Long consumer offset retention](#issue-550-n01-long-consumer-offset-retention)
       - [issue-550-N02 Policy Search offset reset warning](#issue-550-n02-policy-search-offset-reset-warning)
       - [issue-550-N03 Shared Kafka consumer options](#issue-550-n03-shared-kafka-consumer-options)
+      - [issue-550-N04 Dead-letter topic for malformed records](#issue-550-n04-dead-letter-topic-for-malformed-records)
   - [Ad hoc repository improvements](#ad-hoc-repository-improvements)
     - [Commit-message policy enforcement](#commit-message-policy-enforcement)
       - [adhoc-commit-msg-N01 Commit-message hook](#adhoc-commit-msg-n01-commit-message-hook)
@@ -648,7 +649,7 @@ relative to issue 215; existing roadmap commitments keep their own priority and 
 | [issue-215-N12](#issue-215-n12-additional-guarded-search-administration-automation) | Additional guarded search administration automation | Deferred | Unassigned; select through a separately accepted receiving scope |
 | [issue-215-N13](#issue-215-n13-java-policy-search-retirement) | Java policy-search retirement | Scheduled | Promoted on 2026-10-30 into [issue 215](https://github.com/igor-baiborodine/insurance-hub/issues/215): mandatory M17, child [#236](https://github.com/igor-baiborodine/insurance-hub/issues/236) (C09); not delivered |
 | [issue-215-N14](#issue-215-n14-authoritative-go-era-recovery) | Authoritative Go-era recovery source and rebuild | Deferred | Unassigned; select only through a separately accepted future scope; does not gate #215 or #228–#236 |
-| [issue-215-N15](#issue-215-n15-policy-event-commit-failure-telemetry) | Policy event commit-failure telemetry | Deferred | Unassigned; align with the bounded Dashboard signal through a separately accepted receiving scope |
+| [issue-215-N15](#issue-215-n15-policy-event-commit-failure-telemetry) | Policy event commit-failure telemetry | Delivered | Delivered on 2026-12-22 by [issue 550](https://github.com/igor-baiborodine/insurance-hub/issues/550) PR6, [#569](https://github.com/igor-baiborodine/insurance-hub/pull/569) |
 
 #### issue-215-N01 Search pagination and streaming
 
@@ -948,6 +949,23 @@ sensitive values. Existing Policy Search event processing and lifecycle checks r
 **Related source:** Dashboard issue 290 introduced the corresponding bounded observer after direct
 comparison with Policy Search. This entry records the reusable improvement without adding it to
 issue 290 or silently expanding issue 215.
+
+**Delivered:** On 2026-12-22, at the user's request, issue 550 PR6
+([#569](https://github.com/igor-baiborodine/insurance-hub/pull/569), merge commit `6710e3b7`)
+added the signal while moving Policy Search to one commit model.
+
+- **What it added:** the `insurance_hub.policy_search.event.commit.failures` counter by fixed event
+  type, with a zero baseline for `registered` and `terminated` at startup, and the
+  `PolicySearchEventCommitFailure` alert on any increase within five minutes. The rule test,
+  acceptance entry, fixture series and dashboard query were added with it.
+- **Superseded parts:** the same PR replaced auto-commit with a per-record commit after handling
+  and removed the shutdown commit. The requirement's periodic auto-commit callbacks and explicit
+  shutdown commit therefore no longer exist. A commit failure now stops the worker as uncertain
+  and is counted once.
+- **Evidence:** focused telemetry and worker tests, including a mutation that drops the hook; the
+  Policy Search monitoring checks; and, after the QA release, `0` for both event types on
+  `insurance_hub_policy_search_event_commit_failures_total` at `git-6710e3b739db`. All are recorded
+  in issue 550's Step 11A, 11AA and 11B evidence.
 
 ## Sub-epic 4.4 Dashboard migration to Go
 
@@ -1376,7 +1394,8 @@ earliest-offset start, topic provisioning or replay safeguards.
 Origin: the issue-550 requirements assessment on 2026-12-20. Dashboard, Payment and Document move
 to an earliest-offset start with a safe reset warning, and a dedicated Make target provisions the
 two policy event topics. These entries retain the improvements that issue 550 does not need for a
-working new cluster.
+working new cluster. N04 was added on 2026-12-22, when issue 550 gave all four consumers one record
+classification that skips and commits a permanently malformed record.
 
 Source ticket: [issue 550](https://github.com/igor-baiborodine/insurance-hub/issues/550).
 
@@ -1385,6 +1404,7 @@ Source ticket: [issue 550](https://github.com/igor-baiborodine/insurance-hub/iss
 | [issue-550-N01](#issue-550-n01-long-consumer-offset-retention) | Long consumer offset retention | Deferred | Unassigned; conflicts with issue 550's Kafka retention exclusion |
 | [issue-550-N02](#issue-550-n02-policy-search-offset-reset-warning) | Policy Search offset reset warning | Deferred | Candidate for [issue 519](https://github.com/igor-baiborodine/insurance-hub/issues/519) |
 | [issue-550-N03](#issue-550-n03-shared-kafka-consumer-options) | Shared Kafka consumer options | Deferred | Candidate for [issue 519](https://github.com/igor-baiborodine/insurance-hub/issues/519) |
+| [issue-550-N04](#issue-550-n04-dead-letter-topic-for-malformed-records) | Dead-letter topic for malformed records | Deferred | Unassigned; select through a separately accepted receiving scope |
 
 #### issue-550-N01 Long consumer offset retention
 
@@ -1441,6 +1461,51 @@ further consumer is added.
 **Acceptance evidence:** A ServiceKit release provides the options with focused tests. The four
 services use them with unchanged behavior: their disposable Kafka cases for missing,
 out-of-range and existing positions pass, and their logs keep the same fixed messages.
+
+#### issue-550-N04 Dead-letter topic for malformed records
+
+**Requirement:** Before committing a record that it skips as permanently malformed, each consumer
+writes a copy to a per-topic dead-letter topic, one for `policy-registered` and one for
+`policy-terminated`.
+
+- The copy keeps the original key, value and trace headers.
+- It adds fixed failure headers: the consuming service, a bounded reason such as
+  `invalid_envelope` or `missing_policy`, and the source topic, partition and offset.
+- The consumer commits the source record only after the dead-letter write is acknowledged. A
+  failed write holds the record as a handling failure.
+- Logs and metric labels still carry no payload.
+- `kafka-topics-deploy` provisions the dead-letter topics with their own retention. Access to their
+  payloads follows the same rules as the source topics.
+- A documented, separately authorized procedure inspects, replays or discards dead-letter records.
+
+**Why deferred:**
+
+- Since issue 550, Policy Search, Dashboard, Payment and Document skip and commit a malformed
+  record with the `malformed` outcome and one fixed warning, so a permanent failure no longer
+  blocks its partition. Policy, the system of record, is the repair source.
+- Policy writes the envelope from a typed structure, so a malformed record is not expected from it.
+  One would come from another producer on the shared topics or from a contract change.
+- A dead-letter topic needs two new topics, a producer in each of the four consumers, retention and
+  payload-access rules, alerts and a replay procedure. That is beyond issue 550's commit model.
+
+**Reconsider when:** a consumer records a `malformed` outcome in QA, another producer writes to the
+policy event topics, or the event contract changes.
+
+**Acceptance evidence:**
+
+- For each consumer, a disposable Kafka case sends an invalid record and then a valid one:
+  - the invalid record appears once on the dead-letter topic with its original key, value and the
+    failure headers;
+  - its source offset is committed only after the dead-letter acknowledgement;
+  - the valid record is handled.
+- A failed dead-letter write holds the source record without a commit.
+- Logs and metric labels carry no payload.
+- The dead-letter topics are Ready in local-dev and QA.
+- The replay procedure is documented and exercised against a disposable broker.
+
+**Related source:** The cross-service
+[Kafka messaging guide](../../go-implementation/kafka-messaging.md#record-handling-and-commits)
+names a dead-letter topic as an optional future improvement.
 
 ## Ad hoc repository improvements
 

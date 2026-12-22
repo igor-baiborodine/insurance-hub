@@ -1,0 +1,382 @@
+<!-- START doctoc generated TOC please keep comment here to allow auto update -->
+<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
+
+- [Kafka messaging](#kafka-messaging)
+  - [Event flow](#event-flow)
+  - [Kafka clusters and durability](#kafka-clusters-and-durability)
+  - [Topics](#topics)
+  - [Producer](#producer)
+  - [Consumers](#consumers)
+    - [Shared client settings](#shared-client-settings)
+    - [One active member and the startup preflight](#one-active-member-and-the-startup-preflight)
+    - [Readiness on a stable assignment](#readiness-on-a-stable-assignment)
+    - [Start position](#start-position)
+    - [Record handling and commits](#record-handling-and-commits)
+    - [Fetch errors](#fetch-errors)
+  - [Data loss](#data-loss)
+  - [Replay safety](#replay-safety)
+  - [Reconciliation against Policy](#reconciliation-against-policy)
+  - [Telemetry and diagnostics](#telemetry-and-diagnostics)
+  - [Security](#security)
+  - [Testing](#testing)
+  - [Service references](#service-references)
+
+<!-- END doctoc generated TOC please keep comment here to allow auto update -->
+
+# Kafka messaging
+
+This guide describes how the Insurance Hub Go services use Kafka: the Policy producer, the two
+policy event topics, the four consumers, and how they handle failures and data loss. It owns the
+system-wide view and the shared conventions. Each service's README and deployment runbook own its
+configuration, commands and service-specific recovery; the [service references](#service-references)
+link to them.
+
+All five services use [franz-go](https://github.com/twmb/franz-go) over TLS. Kafka is Apache Kafka
+4.1 in KRaft mode, run by the Strimzi operator.
+
+## Event flow
+
+Policy is the only producer and the system of record. It writes each lifecycle event into a
+PostgreSQL outbox in the same transaction as the policy change, then publishes it to Kafka. Each
+consumer keeps its own derived state and its own consumer group, so each one progresses, fails and
+recovers independently.
+
+```mermaid
+flowchart LR
+    policy["Policy<br/>transactional outbox"]
+    registered[["policy-registered"]]
+    terminated[["policy-terminated"]]
+    search["Policy Search<br/>policy-views index"]
+    dashboard["Dashboard<br/>policy_stats index"]
+    payment["Payment<br/>account and expected debit"]
+    document["Document<br/>PDF and metadata row"]
+
+    policy --> registered
+    policy --> terminated
+    registered --> search & dashboard & payment & document
+    terminated --> search
+```
+
+| Topic | Event | Record key | Consumer groups |
+| --- | --- | --- | --- |
+| `policy-registered` | A policy was issued | Policy number | `policy-search-service`, `dashboard-service`, `payment-service`, `documents-service` |
+| `policy-terminated` | A policy's coverage was shortened by termination | Policy number | `policy-search-service` |
+
+The record value is a JSON envelope with one `policy` object: `number`, `from` and `to` as
+`[year, month, day]` arrays, `policyHolder`, `productCode` and a numeric `totalPremium`. Each
+service's configuration selects these topic and group names, and they are part of the platform
+contract.
+
+## Kafka clusters and durability
+
+Each environment runs one Strimzi `Kafka` cluster in its data namespace, deployed by
+`make kafka-deploy` from `k8s/overlays/<environment>/infra/kafka/resources.yaml`. Clients connect to
+the internal TLS listener on port 9093. The plain listener on port 9092 is for broker-local tools,
+and local-dev also exposes a plain NodePort listener on port 9094 for workstation tools.
+
+| Property | local-dev (`local-dev-kafka`) | QA (`qa-kafka`) |
+| --- | --- | --- |
+| Nodes | One node that is both controller and broker | Three controllers and three brokers |
+| Storage | `ephemeral` | Persistent volume claims, kept when the cluster is deleted (`deleteClaim: false`) |
+| Default and topic replication | 1 | 3 |
+| `min.insync.replicas` | 1 | 2 |
+| Offsets topic replication | 1 | 3 |
+| Unclean leader election | Not set; Kafka's default is `false` | Not set; Kafka's default is `false` |
+| Effect of a broker restart | Removes all topics, records and consumer groups | Keeps everything |
+
+QA tolerates the loss of one broker without losing an acknowledged record: Policy waits for every
+in-sync replica, and a topic needs two of its three replicas in sync to accept a write. local-dev
+gives no durability. After a local-dev broker restart, run `make kafka-topics-deploy` again; each
+consumer then starts on the empty topics without manual steps.
+
+Committed group offsets also expire 7 days after a group becomes empty (Kafka's
+`offsets.retention.minutes` default). A group that returns later starts again from the earliest
+retained record, which is safe because every consumer is [replay-safe](#replay-safety).
+
+## Topics
+
+The two topics are infrastructure, not owned by any service. `make kafka-topics-deploy` applies the
+Strimzi `KafkaTopic` resources in `k8s/overlays/<environment>/infra/kafka/topics.yaml` with a
+server-side apply under the `kafka-topics-deploy` field manager, then waits up to 120 seconds for
+both topics to be Ready. It requires `ENV_NAME`, is idempotent, and fails with a clear message when
+a topic does not become Ready. `make cluster-infra-deploy` runs it after the Kafka cluster is Ready.
+
+Each `KafkaTopic` carries `insurance-hub.io/owner: infra`, one partition, the environment's replica
+count, and pins only the settings that form the topic contract:
+
+| Setting | Value | Why it is pinned |
+| --- | --- | --- |
+| `cleanup.policy` | `delete` | The topics are event streams and are never compacted. |
+| `retention.ms` | `604800000` (7 days) | The replay window for a consumer that starts from the earliest offset. |
+| `min.insync.replicas` | `1` in local-dev, `2` in QA | Durability of an acknowledged write. |
+
+Compression and segment size stay with the broker configuration.
+
+Rules for the topic resources:
+
+- Never delete a `KafkaTopic` to clean up or to retry. Strimzi's Topic Operator deletes the Kafka
+  topic, with all its records, when its resource is deleted.
+- The Topic Operator cannot decrease partitions and reports a replica change as an error. Change the
+  shape only through a reviewed plan.
+- `make kafka-delete` and `make kafka-purge` remove the cluster, and `kafka-purge` also removes its
+  storage, but both leave the `KafkaTopic` resources in place.
+- No client creates a topic. No client requests topic auto-creation, and a consumer does not
+  become ready while its topic is missing.
+
+`make kafka-topics-list` lists the `KafkaTopic` resources. For a manual end-to-end check on a test
+topic, use the [console producer and consumer procedure](../../k8s/tests/infra/verify-kafka-producer-consumer.md).
+
+## Producer
+
+Policy publishes through a transactional outbox, so a committed policy change always has its event,
+and a rolled-back change never does:
+
+1. Issuance and termination write the policy change and one keyed outbox row in the same PostgreSQL
+   transaction.
+2. The publisher locks the oldest eligible pending row. A later row for the same policy stays
+   ineligible until every earlier one is published, so a termination never overtakes its
+   registration.
+3. It sends the record and waits for the acknowledgement of every in-sync replica (`acks=all`),
+   bounded by `KAFKA_PUBLISH_TIMEOUT`.
+4. It marks the row `published_at` and commits. A failed send leaves the row pending for retry.
+
+Producer settings:
+
+- The record key is the policy number. The sticky key partitioner keeps a policy's records on one
+  partition within each topic.
+- franz-go's default idempotent writes are kept, so a broker retry within one producer session adds
+  no duplicate.
+- Batches are sent uncompressed, so every consumer can read them without native codec libraries.
+- The persisted W3C `traceparent` and `tracestate` become record headers, so a consumer's trace links
+  back to the Policy command. A `tracestate` longer than 512 characters is dropped.
+- Readiness pings the broker. A broker outage withdraws readiness while pending rows wait.
+
+Delivery is at least once. A lost acknowledgement or a failed marker commit can publish the same
+keyed record again, so consumers must tolerate duplicates. Policy has no re-publish command: a
+published row stays published, and repairing a consumer's state never edits the outbox.
+
+## Consumers
+
+| Service | Group | Topics | Handler effect | Rollout |
+| --- | --- | --- | --- | --- |
+| Policy Search | `policy-search-service` | `policy-registered`, `policy-terminated` (one worker each) | Replaces the policy-number-keyed `policy-views` document | `RollingUpdate`, surge 1 |
+| Dashboard | `dashboard-service` | `policy-registered` | Indexes the `policy_stats` document keyed by policy number | `Recreate` |
+| Payment | `payment-service` | `policy-registered` | Creates the policy account and its expected debit in one transaction | `Recreate` |
+| Document | `documents-service` | `policy-registered` | Renders the PDF, uploads it as `yyyy/MM/<number>.pdf`, then records one metadata row | `Recreate` |
+
+Each consumer runs only when `EVENT_WORKERS_ENABLED=true`. Disabled, it creates no Kafka client and
+needs no Kafka settings. Each consumer's code lives in its `internal/kafka/consumer.go`.
+
+### Shared client settings
+
+All four consumers use the same group client settings:
+
+- TLS 1.2 or newer with hostname verification against the cluster CA.
+- `DisableAutoCommit`, with explicit per-record commits.
+- Session timeout 10 seconds, heartbeat 3 seconds, rebalance timeout 5 minutes and the range
+  balancer.
+- Fetch max wait 500 ms and a 100 ms poll timeout.
+- `BlockRebalanceOnPoll`, so a rebalance cannot take a partition away while a polled record is being
+  handled.
+- Start and reset offsets at the start of the log (see [Start position](#start-position)).
+
+Dashboard and Policy Search poll up to 500 records at a time. Payment and Document poll one record
+at a time, because each record does slow, multi-store work.
+
+### One active member and the startup preflight
+
+Dashboard, Payment and Document each keep exactly one active group member. Their Deployments use
+`Recreate`, and before joining the group each consumer runs a preflight with a separate client:
+
+- The topic must exist with available partitions. The metadata request disables auto-creation.
+- The group must have no active member. A group that does not exist yet counts as inactive; the
+  consumer creates it on its first join.
+- A retriable coordinator error, such as a new cluster that has not created its offsets topic yet,
+  is retried every 250 ms within the startup deadline.
+
+A failed preflight stops startup with a fixed reason, such as `topic unavailable` or
+`group is not inactive`. The one-member rule is what makes Document's duplicate-row check safe
+without a database constraint.
+
+Policy Search has no preflight. It uses `RollingUpdate`, so the old and new Pods briefly share the
+group and Kafka rebalances its partitions between them. Its projection replaces documents by policy
+number, so a record handled twice during the overlap is harmless.
+
+### Readiness on a stable assignment
+
+All four consumers become ready only after the group assignment has held for 250 ms. They track
+franz-go's assigned, revoked and lost callbacks, and a revocation or loss resets the wait. Policy
+Search requires both of its workers to hold assignments.
+
+A missed wait logs `policy event worker readiness failed` with the fixed reason
+`group_assignment_unavailable`. The first wait at startup has a budget that covers a first group
+join: Dashboard and Policy Search set `PROBE_TIMEOUT=30s` in their overlays, while Payment and
+Document use `STARTUP_TIMEOUT` for the first wait. Dashboard, Document and Policy Search also ping
+the broker on each readiness check and report `kafka_unavailable` when it fails. Payment's readiness
+reflects its worker state instead.
+
+### Start position
+
+A group needs no prepared progress. Every consumer starts from the earliest retained offset when its
+group has no committed position. It also resets to the earliest offset when the committed position
+is out of range: below the log start, or beyond the log end on a commit that carries no leader
+epoch.
+
+Dashboard, Payment and Document report such a reset with one fixed warning,
+`kafka offset reset to earliest`. A small logger adapter recognizes only franz-go's
+`OFFSET_OUT_OF_RANGE` reset messages and drops every franz-go key/value pair, so the warning carries
+no topic, group, partition, offset or raw error. A franz-go upgrade that changes the message text
+would silence the warning; each service's disposable Kafka integration case guards this. Policy
+Search resets the same way but logs no reset warning.
+
+A consumer's own commits carry the record's leader epoch. A committed position beyond the end of its
+leader epoch is a detected truncation, not a reset; see [Data loss](#data-loss).
+
+Do not initialize, reset or skip a group's offsets by hand.
+
+### Record handling and commits
+
+Each record goes through one classification in all four consumers, and its offset is committed only
+after it is handled or skipped:
+
+| Case | Examples | Behavior | Committed |
+| --- | --- | --- | --- |
+| Handled | A valid registration or termination | The handler runs, then the record is committed. | Yes |
+| Permanently malformed | Invalid JSON; a missing or null `policy`; a missing policy number; an invalid date or premium; in Payment, also a record key that differs from the policy number | Skipped with the `malformed` outcome and one fixed warning without payload. Redelivery cannot change it, so holding it would block the partition. | Yes |
+| Handling failure | An unavailable index, database, object store or renderer | The worker stops without a commit. The service exits, and the restarted Pod receives the same record again. | No |
+| Commit failure | The broker does not acknowledge the commit | The worker stops as uncertain. The record was handled and may be handled again after the restart. | Uncertain |
+| Shutdown | `SIGTERM` or interrupt | The worker stops polling, allows the pending rebalance and closes. It commits nothing beyond handled records. | No new commits |
+
+Skipped malformed records are not kept on a dead-letter topic. The fixed warning and the `malformed`
+outcome are the only trace of a skip, so repair a skipped policy from Policy, the system of record
+(see [Reconciliation against Policy](#reconciliation-against-policy)). A dead-letter topic, which
+would keep each skipped record with fixed failure headers for later inspection and replay, is an
+optional future improvement.
+
+A held record blocks its partition until the cause is fixed. Resolve the dependency through a
+reviewed change and let the restart retry the same record; do not skip the offset. Payment's
+outcomes for these cases are `held` and `commit_uncertain`; the other consumers record `error` or
+`cancelled`.
+
+### Fetch errors
+
+A fetch error that is not data loss keeps each service's own behavior. Dashboard, Document and Policy
+Search log `policy event fetch failed` and keep polling. Payment stops its worker with
+`Kafka fetch failed`, and the service exits.
+
+## Data loss
+
+Kafka can truncate a partition's log, for example after an unclean leader election. franz-go detects
+this by validating the committed or consumed position against the leader epoch. It then resumes where
+the log diverged and returns `kgo.ErrDataLoss` as a fetch error. Records below that point were
+already consumed. The truncated records cannot be recovered from Kafka.
+
+All four consumers respond the same way:
+
+- They log one fixed warning, `kafka data loss detected`, with no topic, group, partition, offset or
+  raw error.
+- They keep running from where franz-go resumed. Stopping would block every later registration
+  without recovering the lost records.
+- They never reset or skip offsets to compensate.
+
+Treat the warning as a data-loss incident and reconcile the affected window against Policy.
+
+Prevention stays with the cluster: QA's replication factor 3, `min.insync.replicas=2`, the disabled
+unclean leader election, and Policy's `acks=all` with idempotent writes. local-dev has no such
+protection.
+
+## Replay safety
+
+Every consumer must tolerate a record it has already handled. Replays happen after an earliest-offset
+start, an offset reset, a commit failure, an expired group, Policy's at-least-once delivery, and
+Policy Search's rolling overlap.
+
+| Consumer | Why a replay is safe |
+| --- | --- |
+| Policy Search | The projection replaces the document whose ID is the policy number. A replayed termination writes the same shortened coverage. |
+| Dashboard | Indexing uses the policy number as the `policy_stats` document ID, so a replay overwrites the same document. |
+| Payment | Registration is idempotent: a replay creates no second account and no second expected debit. |
+| Document | The PDF is uploaded again under the same object key. Before inserting, Document checks through its reader role whether that policy already records the key and adds no second row. One active member means no concurrent duplicate. Rows duplicated before this check stay, and lookup still returns them. |
+
+## Reconciliation against Policy
+
+Policy is the system of record. After a `kafka data loss detected` warning, or to repair a policy
+that a consumer skipped as malformed, compare the policies registered and terminated in Policy for
+the affected window with each consumer's state:
+
+| Consumer | State to compare |
+| --- | --- |
+| Policy Search | `policy-views` documents, including the coverage end of terminated policies |
+| Dashboard | `policy_stats` documents |
+| Payment | Policy accounts and their expected debits |
+| Document | Metadata rows and their stored PDFs |
+
+Policy's outbox has no re-publish command, so sending a missing event again, or correcting a
+consumer's state directly, is a separately authorized operation.
+
+## Telemetry and diagnostics
+
+Each consumer emits the same bounded event signals, named after its service
+(`insurance_hub.<service>.…`):
+
+- `events` and `event.duration`, by event type and outcome;
+- `event.commit.failures`, by event type;
+- `event.worker.enabled` and `event.worker.in_flight_age`, which show an idle, disabled or stalled
+  worker. Document also reports `event.worker.failed`.
+
+The commit-failure counter records a zero for each event type when the service starts. A commit
+failure stops the worker, so a process records at most one failure, and the commit-failure alert,
+which fires on any increase within five minutes, can detect that first failure only from a zero
+baseline. Each consumer also alerts on failed or held records and on a stalled in-flight record.
+Policy alerts on publication failures and on broker readiness.
+
+Logs, metric labels and spans never carry an event body, topic, group, partition, offset, policy or
+customer value, credential or raw error. Policy Search, Dashboard and Document continue the
+producer's trace from the record headers; Payment starts a new trace for each record.
+
+To inspect a group's progress, describe only that group from a broker Pod over the plain listener:
+
+```sh
+kubectl --context <context> -n <data-namespace> exec <broker-pod> -c kafka -- \
+  /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+  --describe --group <group>
+```
+
+Lag that falls to zero shows a healthy consumer. A committed offset that stays put while the log end
+grows points to a held record or a stopped worker; Policy's observability runbook walks through that
+diagnosis.
+
+## Security
+
+- Kafka has no client authentication or ACLs. The available boundaries are each workload's
+  NetworkPolicy, which allows egress only to the Strimzi Kafka Pods on TCP 9093, and the fixed topic
+  and group settings. Neither is broker-enforced authorization.
+- Each service mounts its own copy of the cluster CA, `<environment>-<service>-kafka-ca`, created
+  from `<environment>-kafka-cluster-ca-cert` by the service's resource administration. Only the
+  public `ca.crt` is used.
+- No credential, Secret value or event payload appears in targets, logs or evidence.
+
+## Testing
+
+- Each consumer's unit tests in `internal/kafka/consumer_test.go` use fake clients for the record
+  classification, commits, readiness and data loss, plus the preflight and the reset logger where
+  the consumer has them.
+- Each service's disposable Kafka integration case lives under `internal/testing/` and runs against
+  an owned single-broker TLS container, `apache/kafka:4.1.0` pinned by digest, bound to loopback. For
+  Dashboard, Payment and Document it covers the earliest start without a prepared group and the
+  out-of-range reset with its fixed warning. No integration case uses a shared cluster.
+- Disposable deployment tests in a cluster either run their own broker in a uniquely owned
+  namespace or use isolated fixture topics and groups. They never use the serving topics or groups
+  of local-dev or QA.
+
+## Service references
+
+| Service | Kafka-specific references |
+| --- | --- |
+| Policy | [Transactional outbox and consumers](../../services/policy-service/README.md#transactional-outbox-and-consumers), [Kafka producer access](../../services/policy-service/deployment-runbook.md#kafka-producer-access), [Delayed outbox publication](../../services/policy-service/observability-runbook.md#delayed-outbox-publication), [Consumer stalled on an acknowledged record](../../services/policy-service/observability-runbook.md#consumer-stalled-on-an-acknowledged-record) |
+| Policy Search | [Event processing and diagnostics walkthrough](../../services/policy-search-service/README.md#event-processing-and-diagnostics-walkthrough), [Diagnostics and stop conditions](../../services/policy-search-service/deployment-runbook.md#diagnostics-and-stop-conditions) |
+| Dashboard | [Configuration](../../services/dashboard-service/README.md#configuration), [Prepare ordinary registration resources](../../services/dashboard-service/deployment-runbook.md#prepare-ordinary-registration-resources) |
+| Payment | [Registration progress and held records](../../services/payment-service/deployment-runbook.md#registration-progress-and-held-records), [Registration hold and uncertain commit](../../services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit), [Malformed registration skip](../../services/payment-service/observability-runbook.md#malformed-registration-skip) |
+| Document | [Package map and request walkthrough](../../services/document-service/README.md#package-map-and-request-walkthrough), [Local development](../../services/document-service/deployment-runbook.md#local-development) |
+
+For the cluster itself, see the [cluster application guide](../../k8s/cluster-apps-how-tos.md#kafka).
