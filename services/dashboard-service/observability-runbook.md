@@ -300,9 +300,11 @@ sum(increase(insurance_hub_dashboard_event_commit_failures_total{
 For request errors or latency, verify the minimum 20-request gate, then correlate transport status
 and Elasticsearch duration. Elasticsearch alerts require at least 20 operations. Event-failure
 alerts require ten completions and an enabled worker; stall requires enabled state and in-flight
-age above 30 seconds for two minutes. Commit failure fires on any five-minute increase. Resource,
-availability, telemetry absence/delivery/backlog and restart responses follow their accepted
-windows in `acceptance.json`.
+age above 30 seconds for two minutes. Commit failure fires on any five-minute increase; the
+counter starts at zero for `registered`, and because a commit failure stops the worker, that
+baseline lets the alert see the first failure. Resource, availability, telemetry
+absence/delivery/backlog and restart responses follow their accepted windows in
+`acceptance.json`.
 
 Missing request/event samples can be healthy idle. An available Deployment without bounded Go
 runtime samples is telemetry loss. Rising shared exporter failures, drops, pending age or queue use
