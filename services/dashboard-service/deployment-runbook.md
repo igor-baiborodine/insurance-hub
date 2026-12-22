@@ -160,6 +160,13 @@ offset.
 Provisioning must preserve the initial document count.
 Registration administration has no destructive command.
 
+When the client detects a log truncation, for example after an unclean leader election, it resumes
+where the log diverged and the worker logs one fixed `kafka data loss detected` warning and keeps
+running. Records below that point were already projected; the truncated records cannot be
+recovered from Kafka. Treat the warning as a data-loss incident: compare the policies registered in
+Policy for the affected window with the `policy_stats` documents, and do not reset or skip offsets
+to compensate.
+
 ## Deploy to local development
 
 Use this guarded sequence only after the target Elasticsearch Secret, exact-index reader and
