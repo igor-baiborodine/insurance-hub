@@ -343,7 +343,7 @@ build-generation-integration-test: ## Build the owned generation smoke outside t
 build-event-integration-test: ## Build the owned Kafka worker smoke outside the API image
 	@test -n "$(strip $(EVENT_TEST_OUTPUT))" || { echo 'EVENT_TEST_OUTPUT is required' >&2; exit 1; }
 	GOWORK=off $(GO) test -mod=readonly -tags=integration -c \
-		-o "$(EVENT_TEST_OUTPUT)" ./internal/kafka
+		-o "$(EVENT_TEST_OUTPUT)" ./internal/testing
 
 migration: python-runtime-check ## Run migrate/status/version with explicit protected inputs
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \

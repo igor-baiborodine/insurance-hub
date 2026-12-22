@@ -1,6 +1,6 @@
 //go:build integration
 
-package kafka
+package testing_test
 
 import (
 	"bytes"
@@ -25,6 +25,7 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/config"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/jsreport"
+	documentkafka "github.com/igor-baiborodine/insurance-hub/services/document-service/internal/kafka"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/objectstore"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/postgres"
 )
@@ -58,7 +59,7 @@ func TestEventWorkerIntegration_ResumesAfterMalformedRecordWithoutReplay(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := Settings{
+	settings := documentkafka.Settings{
 		Brokers: []string{broker}, Group: group, Topic: topic,
 		ClientID: "policy-registered-document-listener", CACert: caCertificate,
 		EventType: "registered",
@@ -137,7 +138,7 @@ func TestEventWorkerIntegration_ResumesAtEarliestAfterOutOfRangeCommit(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := Settings{
+	settings := documentkafka.Settings{
 		Brokers: []string{broker}, Group: group, Topic: topic,
 		ClientID: "policy-registered-document-listener", CACert: caCertificate,
 		EventType: "registered",
@@ -203,7 +204,7 @@ func runIntegrationWorkerUntil(
 	t *testing.T,
 	ctx context.Context,
 	client *kgo.Client,
-	settings Settings,
+	settings documentkafka.Settings,
 	generation *application.GenerateDocument,
 	logger *slog.Logger,
 	metadata *integrationMetadata,
@@ -242,6 +243,10 @@ func (buffer *lockedBuffer) String() string {
 	defer buffer.mu.Unlock()
 	return buffer.buffer.String()
 }
+
+const validRegistration = `{"policy":{"number":"SYN-363","from":[2026,2,3],` +
+	`"to":[2027,2,2],"policyHolder":"Synthetic Holder","productCode":"HSI",` +
+	`"totalPremium":9007199254740993.1234567,"agentLogin":null}}`
 
 func registrationFor(number string) string {
 	return strings.Replace(validRegistration, "SYN-363", number, 1)
@@ -330,7 +335,7 @@ func TestEventWorkerIntegration_GeneratesRetrievableDocument(t *testing.T) {
 	waitForIntegrationKafka(t, ctx, producer)
 	// The disposable broker has no group or committed progress before the first start.
 	createIntegrationTopic(t, ctx, producer, topic)
-	worker := newIntegrationWorker(t, ctx, Settings{
+	worker := newIntegrationWorker(t, ctx, documentkafka.Settings{
 		Brokers: []string{broker}, Group: group, Topic: topic,
 		ClientID: "policy-registered-document-listener", CACert: caCertificate,
 		EventType: "registered",
@@ -394,12 +399,12 @@ func waitForGeneratedDocument(t *testing.T, ctx context.Context, configured conf
 func newIntegrationWorker(
 	t *testing.T,
 	ctx context.Context,
-	settings Settings,
+	settings documentkafka.Settings,
 	generation *application.GenerateDocument,
 	logger *slog.Logger,
-) *Worker {
+) *documentkafka.Worker {
 	t.Helper()
-	worker, err := NewWorker(settings, generation, logger)
+	worker, err := documentkafka.NewWorker(settings, generation, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +416,7 @@ func newIntegrationWorker(
 	return worker
 }
 
-func checkIntegrationWorker(t *testing.T, ctx context.Context, worker *Worker) {
+func checkIntegrationWorker(t *testing.T, ctx context.Context, worker *documentkafka.Worker) {
 	t.Helper()
 	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -424,7 +429,7 @@ func stopIntegrationWorker(
 	t *testing.T,
 	cancel context.CancelFunc,
 	result <-chan error,
-	worker *Worker,
+	worker *documentkafka.Worker,
 ) {
 	t.Helper()
 	cancel()
