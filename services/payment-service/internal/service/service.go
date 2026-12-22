@@ -109,6 +109,7 @@ type dependencies struct {
 	newRegistrationWorker func(
 		paymentkafka.RegistrationSettings,
 		*paymentkafka.RegistrationHandler,
+		*slog.Logger,
 	) (eventWorker, error)
 	newStatementWorker func(
 		importer.Settings,
@@ -142,8 +143,9 @@ func productionDependencies() dependencies {
 		newRegistrationWorker: func(
 			settings paymentkafka.RegistrationSettings,
 			handler *paymentkafka.RegistrationHandler,
+			logger *slog.Logger,
 		) (eventWorker, error) {
-			return paymentkafka.NewRegistrationWorker(settings, handler)
+			return paymentkafka.NewRegistrationWorker(settings, handler, logger)
 		},
 		newStatementWorker: func(
 			settings importer.Settings,
@@ -389,7 +391,8 @@ func run(
 	}
 	if err == nil {
 		runtime.startWorker(ctx)
-		err = runtime.checkWorker(readyContext)
+		// The first group assignment can outlast one probe, so it uses the startup budget.
+		err = runtime.checkWorker(startupCtx)
 	}
 	cancelReady()
 	if err != nil {
@@ -594,6 +597,7 @@ func (runtime *runningService) configureWorker(
 			Observe: observer.Start, CommitFailure: observer.RecordCommitFailure,
 		},
 		handler,
+		logger,
 	)
 	if err == nil {
 		runtime.kafka = runtime.worker

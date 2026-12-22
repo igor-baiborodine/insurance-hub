@@ -30,7 +30,8 @@ port 8081. There is no public Payment ingress or workload token.
 
 Before readiness, the service checks PostgreSQL as `go_payment_writer`, lists at most one key
 in `payments-import`, and verifies Kafka topic metadata. When the registration worker is
-enabled, it also checks the serving group's committed progress before consuming. Deploy one
+enabled, it also checks that the serving group has no active member before consuming, and
+becomes ready only after the group assignment is stable. Deploy one
 serving replica. The Deployment uses `Recreate`, so the statement importer and the registration
 worker, the only member of its consumer group, never overlap. Changes to worker flags
 require a new Pod. Deployment verification checks that the running process reported both
@@ -196,9 +197,21 @@ anything else.
 ### Registration progress and held records
 
 For normal service operation, set `EVENT_WORKERS_ENABLED=true` and leave `KAFKA_GROUP` unset
-to select `payment-service`. Preflight requires an inactive group with stable committed
-positions. Missing or out-of-range offsets stop startup. Do not initialize, reset or skip Kafka
-progress to make a check pass.
+to select `payment-service`. Preflight requires the topic and no active group member. The
+group needs no prepared progress: without a committed position, with one below the log start, or
+with one beyond the log end that carries no leader epoch, the worker starts from the earliest
+retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset. Replayed
+registrations create no second account or debit. Outside the data-loss recovery below, do not
+initialize, reset or skip Kafka progress manually.
+
+A committed position beyond the end of its leader epoch means the broker lost data, for example
+after an unclean leader election. The worker does not reset or skip past it. It stops with
+`registration worker stopped: run Payment registration consumer: Kafka fetch failed`, and every
+restart stops the same way because nothing is committed. Escalate it as a data-loss incident:
+compare the registrations retained on `policy-registered` with Payment's accounts and debits, and
+record a reviewed decision on the group's position before any offset change. A replay from the
+earliest retained offset is safe, because replayed registrations create no second account or
+debit.
 
 A held registration or uncertain Kafka acknowledgement withdraws readiness and terminates the
 serving process. Diagnose it from the fixed `policy registration completed` outcome (`held` or

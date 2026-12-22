@@ -245,6 +245,7 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
 		_ *paymentkafka.RegistrationHandler,
+		_ *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
 		return registrationWorker, nil
@@ -368,6 +369,7 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 		return pool, nil
 	}
 	var workerSettings paymentkafka.RegistrationSettings
+	var workerLogger *slog.Logger
 	deps.newWorker = func(paymentkafka.Settings) (kafkaDependency, error) {
 		t.Fatal("consuming mode constructed the metadata-only worker")
 		return nil, nil
@@ -375,8 +377,10 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
 		handler *paymentkafka.RegistrationHandler,
+		logger *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
+		workerLogger = logger
 		if handler == nil {
 			t.Fatal("consuming mode omitted the registration handler")
 		}
@@ -423,8 +427,65 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 	if workerSettings.Group != "payment-service" ||
 		workerSettings.ClientID != "payment-service" ||
 		workerSettings.Topic != "policy-registered" || workerSettings.Observe == nil ||
-		workerSettings.CommitFailure == nil {
-		t.Fatalf("registration worker settings = %+v", workerSettings)
+		workerSettings.CommitFailure == nil || workerLogger == nil {
+		t.Fatalf(
+			"registration worker settings = %+v, logger = %v",
+			workerSettings,
+			workerLogger,
+		)
+	}
+}
+
+func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	settings.Kafka.Consume = true
+	settings.Kafka.Group = "payment-service"
+	settings.ProbeTimeout = 25 * time.Millisecond
+	settings.StartupTimeout = time.Second
+	worker := &delayedAssignmentWorker{delay: 100 * time.Millisecond}
+	deps := testDependencies()
+	deps.newRegistrationWorker = func(
+		paymentkafka.RegistrationSettings,
+		*paymentkafka.RegistrationHandler,
+		*slog.Logger,
+	) (eventWorker, error) {
+		return worker, nil
+	}
+	addresses := make(chan string, 3)
+	deps.listen = func(network, address string) (net.Listener, error) {
+		listener, err := net.Listen(network, address)
+		if err == nil {
+			addresses <- listener.Addr().String()
+		}
+		return listener, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runResult := make(chan error, 1)
+	started := time.Now()
+	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	_, _ = receiveString(t, addresses), receiveString(t, addresses)
+	healthAddress := receiveString(t, addresses)
+
+	// when
+	waitForHTTPStatus(
+		t,
+		&http.Client{Timeout: time.Second},
+		"http://"+healthAddress+"/readyz",
+		http.StatusOK,
+	)
+
+	// then
+	if elapsed := time.Since(started); elapsed < worker.delay {
+		t.Fatalf(
+			"service became ready after %s, before assignment delay %s",
+			elapsed,
+			worker.delay,
+		)
+	}
+	cancel()
+	if err := receiveError(t, runResult, "consuming service did not stop"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1235,6 +1296,7 @@ func testDependencies() dependencies {
 	deps.newRegistrationWorker = func(
 		paymentkafka.RegistrationSettings,
 		*paymentkafka.RegistrationHandler,
+		*slog.Logger,
 	) (eventWorker, error) {
 		return &fakeEventWorker{}, nil
 	}
@@ -1339,6 +1401,37 @@ func (*fakeManagedDependency) DiscoverStatements(
 ) ([]string, error) {
 	return nil, nil
 }
+
+// delayedAssignmentWorker reports its first group assignment only after a delay that is longer
+// than one probe.
+type delayedAssignmentWorker struct {
+	delay    time.Duration
+	assigned atomic.Bool
+}
+
+func (*delayedAssignmentWorker) Preflight(context.Context) error { return nil }
+
+func (worker *delayedAssignmentWorker) Check(ctx context.Context) error {
+	if worker.assigned.Load() {
+		return nil
+	}
+	timer := time.NewTimer(worker.delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		worker.assigned.Store(true)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (*delayedAssignmentWorker) Run(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+func (*delayedAssignmentWorker) Shutdown(context.Context) error { return nil }
 
 type fakeEventWorker struct {
 	preflighted   atomic.Bool

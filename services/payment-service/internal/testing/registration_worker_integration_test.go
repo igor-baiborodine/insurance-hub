@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,7 @@ type compatibilityFixture struct {
 type kafkaFixture struct {
 	*kafkafixture.Fixture
 	client *kgo.Client
+	logs   bytes.Buffer
 }
 
 func TestRun_PaymentRegistrationWorker(t *testing.T) {
@@ -62,7 +64,6 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	defer cancel()
 	kafka := newKafkaFixture(t, ctx)
 	registration := loadCompatibilityRegistration(t)
-	commitOffset(t, ctx, kafka.client, 0)
 
 	database := postgresfixture.New(t, ctx)
 	database.Call(t, ctx, "migrate", "version=1")
@@ -91,6 +92,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	}
 
 	// when
+	// The disposable broker has no group or committed progress before the first start.
 	produce(t, ctx, kafka.client, registration)
 	worker := qualificationWorker(t, kafka, registrations, observer)
 	runWorkerUntilOffset(t, ctx, worker, kafka.client, 1)
@@ -253,7 +255,8 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		}
 		assertOffset(t, ctx, kafka.client, 4)
 		assertRegistrationCounts(t, ctx, database, later.Key, 0, 0)
-		restarted := qualificationWorker(t, kafka, registrations, observer)
+		recorder := &recordingOperation{next: registrations}
+		restarted := qualificationWorker(t, kafka, recorder, observer)
 		if err := runWorker(t, ctx, restarted); !errors.Is(
 			err,
 			paymentkafka.ErrRegistrationHeld,
@@ -261,10 +264,94 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 			t.Fatalf("restarted held worker error = %v", err)
 		}
 		assertOffset(t, ctx, kafka.client, 4)
+		// Only the held record at the committed offset is handled: the restart resumes from
+		// committed progress and replays none of offsets 0-3.
+		if premiums := recorder.premiums(); !slices.Equal(premiums, []string{"121.00"}) {
+			t.Fatalf(
+				"restarted worker handled premiums %v, want only the held record",
+				premiums,
+			)
+		}
+	})
+
+	t.Run("out-of-range progress replays from the earliest offset", func(t *testing.T) {
+		// given
+		durable := readRegistration(t, ctx, database, registration.Key)
+		interrupted := readRegistration(t, ctx, database, "SYN-442-INTERRUPTED")
+		waitForInactiveGroup(t, ctx, kafka.client)
+		commitOffset(t, ctx, kafka.client, 1006)
+		kafka.logs.Reset()
+		worker := qualificationWorker(t, kafka, registrations, observer)
+
+		// when
+		runErr := runWorker(t, ctx, worker)
+
+		// then
+		if !errors.Is(runErr, paymentkafka.ErrRegistrationHeld) {
+			t.Fatalf("replayed worker error = %v, want the held record", runErr)
+		}
+		assertOffset(t, ctx, kafka.client, 4)
+		if replayed := readRegistration(
+			t,
+			ctx,
+			database,
+			registration.Key,
+		); replayed != durable {
+			t.Fatal("earliest replay changed account identity or debit")
+		}
+		if replayed := readRegistration(
+			t,
+			ctx,
+			database,
+			"SYN-442-INTERRUPTED",
+		); replayed != interrupted {
+			t.Fatal("earliest replay changed account identity or debit")
+		}
+		assertRegistrationCounts(t, ctx, database, "SYN-442-ROLLBACK", 1, 1)
+		logs := kafka.logs.String()
+		if strings.Count(logs, "kafka offset reset to earliest") != 1 ||
+			strings.Count(strings.TrimSpace(logs), "\n") != 0 {
+			t.Fatalf("reset logs = %q, want one fixed warning", logs)
+		}
+		for _, private := range []string{kafkaTopic, kafkaGroup, registration.Key, "1006"} {
+			if strings.Contains(logs, private) {
+				t.Fatalf("reset warning exposes %q", private)
+			}
+		}
+	})
+
+	t.Run("progress below the log start resumes from the earliest offset", func(t *testing.T) {
+		// given
+		// Offsets 0-5 hold the registrations produced above. Deleting them moves the log start to
+		// 6, so a commit at 0 is below the log start.
+		waitForInactiveGroup(t, ctx, kafka.client)
+		deleteRecordsBefore(t, ctx, kafka.client, 6)
+		belowStart := changedPolicyNumber(registration, "SYN-550-BELOW-START")
+		produce(t, ctx, kafka.client, belowStart)
+		commitOffset(t, ctx, kafka.client, 0)
+		kafka.logs.Reset()
+		worker := qualificationWorker(t, kafka, registrations, observer)
+
+		// when
+		runWorkerUntilOffset(t, ctx, worker, kafka.client, 7)
+
+		// then
+		assertRegistrationCounts(t, ctx, database, belowStart.Key, 1, 1)
+		logs := kafka.logs.String()
+		if strings.Count(logs, "kafka offset reset to earliest") != 1 ||
+			strings.Count(strings.TrimSpace(logs), "\n") != 0 {
+			t.Fatalf("reset logs = %q, want one fixed warning", logs)
+		}
+		for _, private := range []string{kafkaTopic, kafkaGroup, belowStart.Key} {
+			if strings.Contains(logs, private) {
+				t.Fatalf("reset warning exposes %q", private)
+			}
+		}
 	})
 
 	for _, private := range []string{
 		registration.Key,
+		"SYN-550-BELOW-START",
 		"SYN-442-ROLLBACK",
 		"SYN-442-INTERRUPTED",
 		"SYN-442-LATER",
@@ -310,6 +397,30 @@ func (operation *cancelAfterSuccess) RegisterPolicy(
 	}
 	operation.cancel()
 	return nil
+}
+
+// recordingOperation records the premium of each registration it passes on, which tells the
+// held registration apart from the original one with the same policy number.
+type recordingOperation struct {
+	next    registrationOperation
+	mu      sync.Mutex
+	handled []string
+}
+
+func (operation *recordingOperation) RegisterPolicy(
+	ctx context.Context,
+	registration application.PolicyRegistration,
+) error {
+	operation.mu.Lock()
+	operation.handled = append(operation.handled, registration.Premium)
+	operation.mu.Unlock()
+	return operation.next.RegisterPolicy(ctx, registration)
+}
+
+func (operation *recordingOperation) premiums() []string {
+	operation.mu.Lock()
+	defer operation.mu.Unlock()
+	return slices.Clone(operation.handled)
 }
 
 type blockingFailure struct {
@@ -369,6 +480,7 @@ func newQualificationWorker(
 			CommitFailure: observer.RecordCommitFailure,
 		},
 		handler,
+		slog.New(slog.NewTextHandler(&kafka.logs, nil)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -474,14 +586,16 @@ func kafkaOptions(t *testing.T, fixture *kafkaFixture) []kgo.Opt {
 
 func commitOffset(t *testing.T, ctx context.Context, client *kgo.Client, offset int64) {
 	t.Helper()
+	// The default leader epoch (-1) makes the broker report OFFSET_OUT_OF_RANGE instead of a
+	// truncation, so the client takes its configured reset.
+	partition := kmsg.NewOffsetCommitRequestTopicPartition()
+	partition.Offset = offset
 	request := kmsg.NewPtrOffsetCommitRequest()
 	request.Group = kafkaGroup
 	request.Topics = []kmsg.OffsetCommitRequestTopic{
 		{
-			Topic: kafkaTopic,
-			Partitions: []kmsg.OffsetCommitRequestTopicPartition{
-				{Partition: 0, Offset: offset},
-			},
+			Topic:      kafkaTopic,
+			Partitions: []kmsg.OffsetCommitRequestTopicPartition{partition},
 		},
 	}
 	response, err := client.Request(ctx, request)
@@ -489,7 +603,29 @@ func commitOffset(t *testing.T, ctx context.Context, client *kgo.Client, offset 
 	if err != nil || !ok || len(committed.Topics) != 1 ||
 		len(committed.Topics[0].Partitions) != 1 ||
 		committed.Topics[0].Partitions[0].ErrorCode != 0 {
-		t.Fatalf("initialize disposable group progress: %v", err)
+		t.Fatalf("commit disposable group progress: %v", err)
+	}
+}
+
+func deleteRecordsBefore(t *testing.T, ctx context.Context, client *kgo.Client, offset int64) {
+	t.Helper()
+	partition := kmsg.NewDeleteRecordsRequestTopicPartition()
+	partition.Offset = offset
+	request := kmsg.NewPtrDeleteRecordsRequest()
+	request.Topics = []kmsg.DeleteRecordsRequestTopic{
+		{
+			Topic:      kafkaTopic,
+			Partitions: []kmsg.DeleteRecordsRequestTopicPartition{partition},
+		},
+	}
+	request.TimeoutMillis = 10000
+	response, err := client.Request(ctx, request)
+	deleted, ok := response.(*kmsg.DeleteRecordsResponse)
+	if err != nil || !ok || len(deleted.Topics) != 1 ||
+		len(deleted.Topics[0].Partitions) != 1 ||
+		deleted.Topics[0].Partitions[0].ErrorCode != 0 ||
+		deleted.Topics[0].Partitions[0].LowWatermark != offset {
+		t.Fatalf("delete disposable records before offset %d: %v", offset, err)
 	}
 }
 

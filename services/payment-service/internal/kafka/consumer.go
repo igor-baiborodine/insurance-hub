@@ -7,9 +7,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -18,6 +21,8 @@ const (
 	policyRegistrationTopic = "policy-registered"
 	pollTimeout             = 100 * time.Millisecond
 	maxPollRecords          = 1
+	coordinatorRetry        = 250 * time.Millisecond
+	assignmentStability     = 250 * time.Millisecond
 	workerReady             = int32(1)
 	workerRunning           = int32(2)
 	workerFailed            = int32(3)
@@ -30,6 +35,10 @@ var (
 	ErrRegistrationHeld = errors.New("payment registration held")
 	// ErrRegistrationCommitUncertain reports that durable work could not be acknowledged.
 	ErrRegistrationCommitUncertain = errors.New("payment registration commit uncertain")
+
+	errCoordinatorUnavailable = errors.New(
+		"preflight Payment registration consumer: group coordinator unavailable",
+	)
 )
 
 // Settings captures the registration topic client behavior.
@@ -123,6 +132,8 @@ type RegistrationWorker struct {
 	topic         string
 	observe       func(context.Context) (context.Context, func(context.Context, string, error))
 	commitFailure func(context.Context)
+	logger        *slog.Logger
+	assigned      *atomic.Bool
 	state         atomic.Int32
 }
 
@@ -164,27 +175,30 @@ func NewWorker(settings Settings) (*Worker, error) {
 	}}, nil
 }
 
-// NewRegistrationWorker constructs a group consumer only after committed progress is verified.
+// NewRegistrationWorker constructs a group consumer only after the topic and an inactive group
+// are verified.
 func NewRegistrationWorker(
 	settings RegistrationSettings,
 	handler *RegistrationHandler,
+	logger *slog.Logger,
 ) (*RegistrationWorker, error) {
 	if handler == nil {
 		return nil, errors.New(
 			"configure Payment registration consumer: incomplete settings",
 		)
 	}
-	return newRegistrationWorker(settings, handler, franzFactory{})
+	return newRegistrationWorker(settings, handler, logger, franzFactory{})
 }
 
 func newRegistrationWorker(
 	settings RegistrationSettings,
 	handler recordHandler,
+	logger *slog.Logger,
 	factory clientFactory,
 ) (*RegistrationWorker, error) {
 	if len(settings.Brokers) == 0 || settings.Group == "" ||
 		settings.Topic != policyRegistrationTopic || settings.ClientID == "" ||
-		handler == nil || factory == nil {
+		handler == nil || logger == nil || factory == nil {
 		return nil, errors.New(
 			"configure Payment registration consumer: incomplete settings",
 		)
@@ -224,11 +238,26 @@ func newRegistrationWorker(
 		kgo.FetchMaxWait(500 * time.Millisecond),
 		kgo.BlockRebalanceOnPoll(),
 		kgo.DialTLSConfig(tlsSettings),
-		kgo.ConsumeResetOffset(kgo.NoResetOffset()),
+		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		kgo.WithLogger(resetLogger{logger: logger}),
 	}
+	assigned := &atomic.Bool{}
+	consumerOptions = append(consumerOptions,
+		kgo.OnPartitionsAssigned(func(context.Context, *kgo.Client, map[string][]int32) {
+			assigned.Store(true)
+		}),
+		kgo.OnPartitionsRevoked(func(context.Context, *kgo.Client, map[string][]int32) {
+			assigned.Store(false)
+		}),
+		kgo.OnPartitionsLost(func(context.Context, *kgo.Client, map[string][]int32) {
+			assigned.Store(false)
+		}),
+	)
 	worker := &RegistrationWorker{
 		handler: handler, topic: settings.Topic,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
+		logger: logger, assigned: assigned,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := factory.newInspector(baseOptions...)
@@ -242,7 +271,7 @@ func newRegistrationWorker(
 				"preflight Payment registration consumer: Kafka inspector is required",
 			)
 		}
-		if err := verifyCommittedProgress(
+		if err := verifyStartable(
 			ctx,
 			inspector,
 			settings.Topic,
@@ -278,7 +307,7 @@ func (worker *Worker) Preflight(ctx context.Context) error {
 	return nil
 }
 
-// Preflight verifies stable committed progress before constructing the group consumer.
+// Preflight verifies the topic and an inactive group before constructing the group consumer.
 func (worker *RegistrationWorker) Preflight(ctx context.Context) error {
 	if worker == nil {
 		return errors.New(
@@ -303,16 +332,42 @@ func (worker *RegistrationWorker) Preflight(ctx context.Context) error {
 	return nil
 }
 
-// Check reports whether the consuming worker can accept or is processing registrations.
-func (worker *RegistrationWorker) Check(context.Context) error {
+// Check reports whether the consuming worker can accept or is processing registrations, and
+// waits for a stable group assignment.
+func (worker *RegistrationWorker) Check(ctx context.Context) error {
 	if worker == nil {
 		return errors.New("check Payment registration consumer: worker is required")
 	}
 	switch worker.state.Load() {
 	case workerReady, workerRunning:
-		return nil
 	default:
 		return errors.New("check Payment registration consumer: worker is unavailable")
+	}
+	stableSince := time.Time{}
+	for {
+		if worker.assigned.Load() {
+			if stableSince.IsZero() {
+				stableSince = time.Now()
+			}
+			if time.Since(stableSince) >= assignmentStability {
+				return nil
+			}
+		} else {
+			stableSince = time.Time{}
+		}
+		select {
+		case <-ctx.Done():
+			worker.logger.ErrorContext(
+				context.Background(),
+				"policy event worker readiness failed",
+				slog.String("event_type", "registered"),
+				slog.String("reason", "group_assignment_unavailable"),
+			)
+			return errors.New(
+				"check Payment registration consumer: group assignment unavailable",
+			)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
@@ -412,90 +467,13 @@ func (worker *RegistrationWorker) Shutdown(ctx context.Context) error {
 	}
 }
 
-type partitionProgress struct {
-	start     int64
-	committed int64
-	end       int64
-}
-
-func verifyCommittedProgress(
-	ctx context.Context,
-	client requestClient,
-	topic string,
-	group string,
-) error {
-	first, err := readCommittedProgress(ctx, client, topic, group)
-	if err != nil {
+// verifyStartable requires the topic metadata and no active group member. A missing or
+// out-of-range committed position is valid: the consumer starts from the earliest offset.
+func verifyStartable(ctx context.Context, client requestClient, topic string, group string) error {
+	if _, err := readTopicPartitions(ctx, client, topic); err != nil {
 		return err
 	}
-	second, err := readCommittedProgress(ctx, client, topic, group)
-	if err != nil {
-		return err
-	}
-	if !committedProgressStable(first, second) {
-		return errors.New(
-			"preflight Payment registration consumer: Kafka progress changed",
-		)
-	}
-	return nil
-}
-
-func committedProgressStable(
-	first map[int32]partitionProgress,
-	second map[int32]partitionProgress,
-) bool {
-	if len(first) != len(second) {
-		return false
-	}
-	for partition, before := range first {
-		after, present := second[partition]
-		if !present || before.start != after.start || before.committed != after.committed ||
-			after.end < before.end {
-			return false
-		}
-	}
-	return true
-}
-
-func readCommittedProgress(
-	ctx context.Context,
-	client requestClient,
-	topic string,
-	group string,
-) (map[int32]partitionProgress, error) {
-	partitions, err := readTopicPartitions(ctx, client, topic)
-	if err != nil {
-		return nil, err
-	}
-	if err := requireInactiveGroup(ctx, client, group); err != nil {
-		return nil, err
-	}
-	committed, err := readCommittedOffsets(ctx, client, topic, group, partitions)
-	if err != nil {
-		return nil, err
-	}
-	starts, err := readListOffsets(ctx, client, topic, partitions, -2)
-	if err != nil {
-		return nil, err
-	}
-	ends, err := readListOffsets(ctx, client, topic, partitions, -1)
-	if err != nil {
-		return nil, err
-	}
-	progress := make(map[int32]partitionProgress, len(partitions))
-	for _, partition := range partitions {
-		commit, committedPresent := committed[partition]
-		start, startPresent := starts[partition]
-		end, endPresent := ends[partition]
-		if !committedPresent || !startPresent || !endPresent || commit < start ||
-			commit > end {
-			return nil, errors.New(
-				"preflight Payment registration consumer: invalid committed progress",
-			)
-		}
-		progress[partition] = partitionProgress{start: start, committed: commit, end: end}
-	}
-	return progress, nil
+	return requireInactiveGroup(ctx, client, group)
 }
 
 func readTopicPartitions(
@@ -534,13 +512,44 @@ func readTopicPartitions(
 }
 
 func requireInactiveGroup(ctx context.Context, client requestClient, group string) error {
+	for {
+		err := describeInactiveGroup(ctx, client, group)
+		if !errors.Is(err, errCoordinatorUnavailable) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(coordinatorRetry):
+		}
+	}
+}
+
+// describeInactiveGroup reports a retriable coordinator error, such as a new cluster that has not
+// created its offsets topic yet, separately from a group that is not inactive.
+func describeInactiveGroup(ctx context.Context, client requestClient, group string) error {
 	request := kmsg.NewPtrDescribeGroupsRequest()
 	request.Groups = []string{group}
 	response, err := client.Request(ctx, request)
+	if err != nil && kerr.IsRetriable(err) {
+		return errCoordinatorUnavailable
+	}
 	described, ok := response.(*kmsg.DescribeGroupsResponse)
 	if err != nil || !ok || described == nil || len(described.Groups) != 1 ||
-		described.Groups[0].Group != group || described.Groups[0].ErrorCode != 0 ||
-		len(described.Groups[0].Members) != 0 {
+		described.Groups[0].Group != group {
+		return errors.New(
+			"preflight Payment registration consumer: group is not inactive",
+		)
+	}
+	code := described.Groups[0].ErrorCode
+	// A group that does not exist yet has no member; the consumer creates it on first join.
+	if code == kerr.GroupIDNotFound.Code {
+		return nil
+	}
+	if code != 0 && kerr.IsRetriable(kerr.ErrorForCode(code)) {
+		return errCoordinatorUnavailable
+	}
+	if code != 0 || len(described.Groups[0].Members) != 0 {
 		return errors.New(
 			"preflight Payment registration consumer: group is not inactive",
 		)
@@ -548,126 +557,16 @@ func requireInactiveGroup(ctx context.Context, client requestClient, group strin
 	return nil
 }
 
-func readCommittedOffsets(
-	ctx context.Context,
-	client requestClient,
-	topic string,
-	group string,
-	partitions []int32,
-) (map[int32]int64, error) {
-	request := kmsg.NewPtrOffsetFetchRequest()
-	request.Group = group
-	request.Topics = []kmsg.OffsetFetchRequestTopic{{Topic: topic, Partitions: partitions}}
-	request.Groups = []kmsg.OffsetFetchRequestGroup{{
-		Group:  group,
-		Topics: []kmsg.OffsetFetchRequestGroupTopic{{Topic: topic, Partitions: partitions}},
-	}}
-	request.RequireStable = true
-	response, err := client.Request(ctx, request)
-	fetched, ok := response.(*kmsg.OffsetFetchResponse)
-	if err != nil || !ok || fetched == nil {
-		return nil, errors.New(
-			"preflight Payment registration consumer: committed progress unavailable",
-		)
-	}
-	committed := make(map[int32]int64, len(partitions))
-	if len(fetched.Groups) > 0 {
-		if len(fetched.Groups) != 1 || fetched.Groups[0].Group != group ||
-			fetched.Groups[0].ErrorCode != 0 || len(fetched.Groups[0].Topics) != 1 ||
-			fetched.Groups[0].Topics[0].Topic != topic {
-			return nil, errors.New(
-				"preflight Payment registration consumer: invalid group progress",
-			)
-		}
-		for _, partition := range fetched.Groups[0].Topics[0].Partitions {
-			if partition.ErrorCode != 0 || partition.Offset < 0 {
-				return nil, errors.New(
-					"preflight Payment registration consumer: missing group commit",
-				)
-			}
-			if _, duplicate := committed[partition.Partition]; duplicate {
-				return nil, errors.New(
-					"preflight Payment registration consumer: duplicate group commit",
-				)
-			}
-			committed[partition.Partition] = partition.Offset
-		}
-		if len(committed) != len(partitions) {
-			return nil, errors.New(
-				"preflight Payment registration consumer: incomplete group progress",
-			)
-		}
-		return committed, nil
-	}
-	if fetched.ErrorCode != 0 || len(fetched.Topics) != 1 ||
-		fetched.Topics[0].Topic != topic {
-		return nil, errors.New(
-			"preflight Payment registration consumer: invalid group progress",
-		)
-	}
-	for _, partition := range fetched.Topics[0].Partitions {
-		if partition.ErrorCode != 0 || partition.Offset < 0 {
-			return nil, errors.New(
-				"preflight Payment registration consumer: missing group commit",
-			)
-		}
-		if _, duplicate := committed[partition.Partition]; duplicate {
-			return nil, errors.New(
-				"preflight Payment registration consumer: duplicate group commit",
-			)
-		}
-		committed[partition.Partition] = partition.Offset
-	}
-	if len(committed) != len(partitions) {
-		return nil, errors.New(
-			"preflight Payment registration consumer: incomplete group progress",
-		)
-	}
-	return committed, nil
-}
+// resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go
+// key/value pair, so no topic, group, partition, offset or raw error reaches the service logs.
+type resetLogger struct{ logger *slog.Logger }
 
-func readListOffsets(
-	ctx context.Context,
-	client requestClient,
-	topic string,
-	partitions []int32,
-	timestamp int64,
-) (map[int32]int64, error) {
-	requested := make([]kmsg.ListOffsetsRequestTopicPartition, 0, len(partitions))
-	for _, partition := range partitions {
-		item := kmsg.NewListOffsetsRequestTopicPartition()
-		item.Partition = partition
-		item.Timestamp = timestamp
-		requested = append(requested, item)
+const offsetResetPrefix = "received OFFSET_OUT_OF_RANGE"
+
+func (resetLogger) Level() kgo.LogLevel { return kgo.LogLevelInfo }
+
+func (adapter resetLogger) Log(_ kgo.LogLevel, message string, _ ...any) {
+	if strings.HasPrefix(message, offsetResetPrefix) {
+		adapter.logger.Warn("kafka offset reset to earliest")
 	}
-	request := kmsg.NewPtrListOffsetsRequest()
-	request.Topics = []kmsg.ListOffsetsRequestTopic{{Topic: topic, Partitions: requested}}
-	response, err := client.Request(ctx, request)
-	listed, ok := response.(*kmsg.ListOffsetsResponse)
-	if err != nil || !ok || listed == nil || len(listed.Topics) != 1 ||
-		listed.Topics[0].Topic != topic {
-		return nil, errors.New(
-			"preflight Payment registration consumer: partition bounds unavailable",
-		)
-	}
-	offsets := make(map[int32]int64, len(partitions))
-	for _, partition := range listed.Topics[0].Partitions {
-		if partition.ErrorCode != 0 || partition.Offset < 0 {
-			return nil, errors.New(
-				"preflight Payment registration consumer: partition bound failed",
-			)
-		}
-		if _, duplicate := offsets[partition.Partition]; duplicate {
-			return nil, errors.New(
-				"preflight Payment registration consumer: duplicate partition bound",
-			)
-		}
-		offsets[partition.Partition] = partition.Offset
-	}
-	if len(offsets) != len(partitions) {
-		return nil, errors.New(
-			"preflight Payment registration consumer: incomplete partition bounds",
-		)
-	}
-	return offsets, nil
 }
