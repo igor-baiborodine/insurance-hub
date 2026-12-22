@@ -265,7 +265,8 @@ uncertain offset commit or a record from an unexpected topic stops the worker wi
 commit. `PaymentRegistrationCommitFailure` records the commit failure separately. The
 commit-failure counter starts at zero for `registered`; because a commit failure stops the worker,
 that baseline lets the alert see the first failure. Both preserve the serving group position. An
-`error` outcome without a commit-failure increase means the account operation failed. A registration that cannot be decoded or validated has the
+`error` outcome without a commit-failure increase means the account operation failed, or a record
+arrived from an unexpected topic. A registration that cannot be decoded or validated has the
 `malformed` outcome instead and raises `PaymentRegistrationMalformed`, not either of these alerts.
 Never print the held record, skip it, reset the group or manually advance its offset.
 
