@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -133,6 +134,7 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 		kgo.FetchMaxWait(500 * time.Millisecond),
 		kgo.BlockRebalanceOnPoll(),
 		kgo.DialTLSConfig(tlsSettings),
+		kgo.WithLogger(resetLogger{logger: logger}),
 	}
 	assigned := &atomic.Bool{}
 	options = append(options,
@@ -434,6 +436,20 @@ func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
 	}
 	finish(recordCtx, outcome, err)
 	return nil
+}
+
+// resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go
+// key/value pair, so no topic, group, partition, offset or raw error reaches the service logs.
+type resetLogger struct{ logger *slog.Logger }
+
+const offsetResetPrefix = "received OFFSET_OUT_OF_RANGE"
+
+func (resetLogger) Level() kgo.LogLevel { return kgo.LogLevelInfo }
+
+func (adapter resetLogger) Log(_ kgo.LogLevel, message string, _ ...any) {
+	if strings.HasPrefix(message, offsetResetPrefix) {
+		adapter.logger.Warn("kafka offset reset to earliest")
+	}
 }
 
 type kafkaHeaderCarrier []kgo.RecordHeader

@@ -223,12 +223,10 @@ group has no committed position. It also resets to the earliest offset when the 
 is out of range: below the log start, or beyond the log end on a commit that carries no leader
 epoch.
 
-Dashboard, Payment and Document report such a reset with one fixed warning,
-`kafka offset reset to earliest`. A small logger adapter recognizes only franz-go's
+Every consumer reports such a reset with one fixed warning, `kafka offset reset to earliest`. A small logger adapter recognizes only franz-go's
 `OFFSET_OUT_OF_RANGE` reset messages and drops every franz-go key/value pair, so the warning carries
 no topic, group, partition, offset or raw error. A franz-go upgrade that changes the message text
-would silence the warning; each service's disposable Kafka integration case guards this. Policy
-Search resets the same way but logs no reset warning.
+would silence the warning; each service's disposable Kafka integration case guards this.
 
 A consumer's own commits carry the record's leader epoch. A committed position beyond the end of its
 leader epoch is a detected truncation, not a reset; see [Data loss](#data-loss).
@@ -359,12 +357,12 @@ diagnosis.
 ## Testing
 
 - Each consumer's unit tests in `internal/kafka/consumer_test.go` use fake clients for the record
-  classification, commits, readiness and data loss, plus the preflight and the reset logger where
-  the consumer has them.
+  classification, commits, readiness and data loss, plus the preflight and the reset logger.
 - Each service's disposable Kafka integration case lives under `internal/testing/` and runs against
-  an owned single-broker TLS container, `apache/kafka:4.1.0` pinned by digest, bound to loopback. For
-  Dashboard, Payment and Document it covers the earliest start without a prepared group and the
-  out-of-range reset with its fixed warning. No integration case uses a shared cluster.
+  an owned single-broker TLS container, `apache/kafka:4.1.0` pinned by digest, bound to loopback. It
+  covers the out-of-range reset with its fixed warning in every service, and the earliest start
+  without a prepared group in Dashboard, Payment and Document. Policy Search's case also covers the
+  refused preflight while another instance is a member. No integration case uses a shared cluster.
 - Disposable deployment tests in a cluster either run their own broker in a uniquely owned
   namespace or use isolated fixture topics and groups. They never use the serving topics or groups
   of local-dev or QA.

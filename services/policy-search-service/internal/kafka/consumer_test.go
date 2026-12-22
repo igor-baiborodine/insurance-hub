@@ -3,6 +3,7 @@ package kafka
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"log/slog"
@@ -538,6 +539,54 @@ func TestRequireTopic_ValidatesBrokerResponseShape(t *testing.T) {
 				t.Fatalf("requireTopic() error = %v, want %q", err, test.wantError)
 			}
 		})
+	}
+}
+
+func TestResetLogger_ReportsOnlyOffsetResetsWithFixedWarning(t *testing.T) {
+	// given
+	var output bytes.Buffer
+	adapter := resetLogger{logger: slog.New(slog.NewJSONHandler(&output, nil))}
+	sentinel := "SENTINEL-550"
+
+	// when
+	adapter.Log(
+		kgo.LogLevelInfo,
+		"received OFFSET_OUT_OF_RANGE on the first fetch, resetting to the configured "+
+			"ConsumeResetOffset",
+		"topic", sentinel, "partition", int32(0), "prior_offset", int64(9000000000042),
+	)
+	adapter.Log(
+		kgo.LogLevelWarn,
+		"received OFFSET_OUT_OF_RANGE while consuming; either you were consuming too slowly",
+		"topic",
+		sentinel,
+		"err",
+		errors.New(sentinel),
+	)
+	adapter.Log(kgo.LogLevelError, "fetch failed", "topic", sentinel, "err", sentinel)
+	adapter.Log(kgo.LogLevelInfo, "assigning partitions", "group", sentinel)
+
+	// then
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("reset warnings = %d, want 2: %s", len(lines), output.String())
+	}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if len(record) != 3 || record["level"] != "WARN" ||
+			record["msg"] != "kafka offset reset to earliest" {
+			t.Fatalf("reset warning = %s, want only the fixed warning", line)
+		}
+	}
+	if strings.Contains(output.String(), sentinel) ||
+		strings.Contains(output.String(), "9000000000042") {
+		t.Fatalf("reset warning leaked franz-go values: %s", output.String())
+	}
+	if level := adapter.Level(); level != kgo.LogLevelInfo {
+		t.Fatalf("Level() = %v, want info", level)
 	}
 }
 
