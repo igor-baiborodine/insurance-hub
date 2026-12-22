@@ -412,17 +412,20 @@ class Target:
             GROUP,
             namespace=self.data_namespace,
         )
-        offsets: dict[int, tuple[int, int]] = {}
+        # A partition without a committed offset (`-`) or with one outside the log is valid: the
+        # worker starts from the earliest retained offset.
+        offsets: dict[int, tuple[int | None, int]] = {}
         members: set[str] = set()
         for line in group.splitlines():
             fields = line.split()
             if len(fields) < 6 or fields[0] != GROUP or fields[1] != TOPIC:
                 continue
             try:
-                partition, committed, log_end = map(int, fields[2:5])
+                partition, log_end = int(fields[2]), int(fields[4])
+                committed = None if fields[3] == "-" else int(fields[3])
             except ValueError as error:
                 raise AdministrationError("registration group progress differs") from error
-            require(0 <= committed <= log_end, "registration group offset is out of range")
+            require(log_end >= 0, "registration group progress differs")
             offsets[partition] = (committed, log_end)
             if len(fields) > 6 and fields[6] != "-":
                 members.add(fields[6])

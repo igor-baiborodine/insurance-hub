@@ -152,9 +152,11 @@ make -C services/dashboard-service registration-verify
 ```
 
 The owners require two matching Kafka metadata/progress snapshots and the exact ordinary index and
-identities. When the consumer group exists, every topic partition must have an in-range committed
-offset. The owner does not create the `dashboard-service` consumer group, and worker activation
-does not need one: a worker without a committed position starts from the earliest retained offset.
+identities. When the consumer group exists, every topic partition must report its progress. A
+partition without a committed offset, or with one outside the log, is valid. The owner does not
+create the `dashboard-service` consumer group, and worker activation does not need one: a worker
+without a committed position, or with one outside the log, starts from the earliest retained
+offset.
 Provisioning must preserve the initial document count.
 Registration administration has no destructive command.
 

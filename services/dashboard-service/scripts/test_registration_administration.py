@@ -128,7 +128,7 @@ def test_no_registration_retire_operation_exists() -> None:
     selected.assert_not_called()
 
 
-def test_kafka_snapshot_requires_complete_in_range_registration_progress() -> None:
+def snapshot_target(describe: str) -> administration.Target:
     selected = object.__new__(administration.Target)
     selected.kafka_cluster = "local-dev-kafka"
     selected.data_namespace = "local-dev-all"
@@ -153,14 +153,45 @@ def test_kafka_snapshot_requires_complete_in_range_registration_progress() -> No
             "Topic: policy-registered Partition: 0 Leader: 0 Replicas: 0 Isr: 0\n",
             "dashboard-service\n",
             "GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID\n"
-            "dashboard-service policy-registered 0 7 9 2 - - -\n",
+            + describe,
         ]
     )
+    return selected
+
+
+def test_kafka_snapshot_requires_complete_registration_progress() -> None:
+    selected = snapshot_target("dashboard-service policy-registered 0 7 9 2 - - -\n")
+
     assert selected.kafka_snapshot() == {
         "partitions": [0],
         "offsets": {0: (7, 9)},
         "activeMembers": 0,
     }
+
+
+@pytest.mark.parametrize(
+    ("row", "offsets", "members"),
+    [
+        (
+            "dashboard-service policy-registered 0 - 0 - consumer-1 /10.0.0.1 client\n",
+            {0: (None, 0)},
+            1,
+        ),
+        ("dashboard-service policy-registered 0 1004 4 -1000 - - -\n", {0: (1004, 4)}, 0),
+    ],
+    ids=["no committed offset", "committed beyond the log end"],
+)
+def test_kafka_snapshot_accepts_positions_the_worker_resets_to_earliest(
+    row: str, offsets: dict[int, tuple[int | None, int]], members: int
+) -> None:
+    # given
+    selected = snapshot_target(row)
+
+    # when
+    snapshot = selected.kafka_snapshot()
+
+    # then
+    assert snapshot == {"partitions": [0], "offsets": offsets, "activeMembers": members}
 
 
 def topic_target(
