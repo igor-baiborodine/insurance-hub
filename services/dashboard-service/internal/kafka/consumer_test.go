@@ -129,6 +129,55 @@ func TestWorker_CommitFailureStopsWithUncertainCommit(t *testing.T) {
 	}
 }
 
+func TestWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	sentinel := "SENTINEL-550"
+	consumer := &fakeClient{polls: []pollResult{
+		{errors: []error{&kgo.ErrDataLoss{
+			Topic: sentinel, Partition: 0, ConsumedTo: 1042, ResetTo: 7,
+		}}},
+		{records: []*kgo.Record{{Offset: 7, Value: []byte(
+			`{"policy":{"number":"SYN-004","from":[2026,1,1],"to":[2026,12,31],"policyHolder":"Synthetic Holder D","productCode":"HSI","totalPremium":10.5,"agentLogin":null}}`,
+		)}}},
+	}}
+	projected := 0
+	var output bytes.Buffer
+	worker := newWorker(
+		consumer,
+		projectionFunc(func(context.Context, application.PolicyEvent) error {
+			projected++
+			cancel()
+			return nil
+		}),
+		slog.New(slog.NewTextHandler(&output, nil)),
+	)
+
+	// when
+	err := worker.Run(ctx)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := consumer.committedOffsets(); projected != 1 || !slices.Equal(got, []int64{7}) {
+		t.Fatalf(
+			"after data loss = projected:%d commits:%v, want the next record handled",
+			projected,
+			got,
+		)
+	}
+	logs := output.String()
+	if strings.Count(logs, "kafka data loss detected") != 1 ||
+		strings.Contains(logs, "policy event fetch failed") {
+		t.Fatalf("data loss logs = %q, want one fixed warning", logs)
+	}
+	for _, private := range []string{sentinel, "1042", "SYN-004"} {
+		if strings.Contains(logs, private) {
+			t.Fatalf("data loss warning exposes %q", private)
+		}
+	}
+}
+
 func TestWorker_ShutdownClosesWithoutCommit(t *testing.T) {
 	// given
 	consumer := &fakeClient{}
