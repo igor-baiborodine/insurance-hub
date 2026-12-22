@@ -19,7 +19,7 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/postgres"
 )
 
-func TestGenerateDocumentIntegration_RendersUploadsAndInsertsDuplicate(t *testing.T) {
+func TestGenerateDocumentIntegration_RendersUploadsAndSkipsDuplicateRow(t *testing.T) {
 	// given
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -102,7 +102,27 @@ func newIntegrationGeneration(
 	if err != nil {
 		t.Fatal(err)
 	}
-	generation, err := application.NewGenerateDocument(renderer, uploader, metadata)
+	// The existence check reads through the reader role; the writer role may only insert.
+	readerURL := os.Getenv("DOCUMENT_GENERATION_READER_POSTGRES_URL")
+	if readerURL == "" {
+		t.Fatal("DOCUMENT_GENERATION_READER_POSTGRES_URL is required")
+	}
+	readerPool, err := pgxpool.New(ctx, readerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(readerPool.Close)
+	lookup, err := postgres.NewReader(
+		readerPool,
+		time.Second,
+		2*time.Second,
+		configured.MaximumDocumentBytes,
+		configured.MaximumResponseBytes,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := application.NewGenerateDocument(renderer, uploader, metadata, lookup)
 	if err != nil {
 		t.Fatal(err)
 	}

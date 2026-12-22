@@ -23,6 +23,11 @@ type DocumentMetadataWriter interface {
 	InsertObjectKey(context.Context, string, string) error
 }
 
+// DocumentMetadataLookup reports whether a policy already has a metadata row for an object key.
+type DocumentMetadataLookup interface {
+	HasObjectKey(context.Context, string, string) (bool, error)
+}
+
 // GenerationResult identifies the object created by one generation attempt.
 type GenerationResult struct {
 	ObjectKey string
@@ -33,6 +38,7 @@ type GenerateDocument struct {
 	renderer PolicyRenderer
 	uploader DocumentUploader
 	metadata DocumentMetadataWriter
+	lookup   DocumentMetadataLookup
 }
 
 // NewGenerateDocument constructs the generation use case with its consumed ports.
@@ -40,14 +46,18 @@ func NewGenerateDocument(
 	renderer PolicyRenderer,
 	uploader DocumentUploader,
 	metadata DocumentMetadataWriter,
+	lookup DocumentMetadataLookup,
 ) (*GenerateDocument, error) {
-	if renderer == nil || uploader == nil || metadata == nil {
+	if renderer == nil || uploader == nil || metadata == nil || lookup == nil {
 		return nil, errors.New("create document generation: dependencies are required")
 	}
-	return &GenerateDocument{renderer: renderer, uploader: uploader, metadata: metadata}, nil
+	return &GenerateDocument{
+		renderer: renderer, uploader: uploader, metadata: metadata, lookup: lookup,
+	}, nil
 }
 
-// Execute renders, uploads, and records one policy document without compensating side effects.
+// Execute renders, uploads, and records one policy document without compensating side effects. A
+// replayed registration overwrites the same object and adds no second metadata row.
 func (generation *GenerateDocument) Execute(
 	ctx context.Context,
 	registration domain.PolicyRegistration,
@@ -73,6 +83,13 @@ func (generation *GenerateDocument) Execute(
 	}
 	if err := ctx.Err(); err != nil {
 		return GenerationResult{}, err
+	}
+	recorded, err := generation.lookup.HasObjectKey(ctx, registration.Number(), objectKey)
+	if err != nil {
+		return GenerationResult{}, fmt.Errorf("check policy document: %w", err)
+	}
+	if recorded {
+		return GenerationResult{ObjectKey: objectKey}, nil
 	}
 	if err := generation.metadata.InsertObjectKey(
 		ctx,

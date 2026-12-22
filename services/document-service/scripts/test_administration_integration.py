@@ -1269,6 +1269,10 @@ def test_generation_traverses_real_dependencies(postgres, tmp_path):
             f"postgresql://go_document_writer:{writer_password}@localhost:{pg_port}/document"
             f"?sslmode=verify-full&sslrootcert={root / 'ca.crt'}"
         )
+        reader_url = (
+            f"postgresql://go_document_reader:{'a' * 64}@localhost:{pg_port}/document"
+            f"?sslmode=verify-full&sslrootcert={root / 'ca.crt'}"
+        )
         environment = os.environ.copy()
         environment.update(
             {
@@ -1290,6 +1294,7 @@ def test_generation_traverses_real_dependencies(postgres, tmp_path):
                 "MINIO_WRITER_SECRET_KEY": "a" * 64,
                 "DOCUMENT_GENERATION_JSREPORT_URL": jsreport_endpoint,
                 "DOCUMENT_GENERATION_POSTGRES_URL": writer_url,
+                "DOCUMENT_GENERATION_READER_POSTGRES_URL": reader_url,
                 "OTEL_ENABLED": "false",
             }
         )
@@ -1301,7 +1306,7 @@ def test_generation_traverses_real_dependencies(postgres, tmp_path):
                 str(binary),
                 "-test.v",
                 "-test.run",
-                "^TestGenerateDocumentIntegration_RendersUploadsAndInsertsDuplicate$",
+                "^TestGenerateDocumentIntegration_RendersUploadsAndSkipsDuplicateRow$",
             ],
             environment=environment,
         )
@@ -1316,7 +1321,7 @@ def test_generation_traverses_real_dependencies(postgres, tmp_path):
                 "max(convert_from(bytes,'UTF8')) FROM public.policy_document "
                 "WHERE policy_number='SYN-363';"
             )
-            == "2:2026/02/SYN-363.pdf:2026/02/SYN-363.pdf"
+            == "1:2026/02/SYN-363.pdf:2026/02/SYN-363.pdf"
         )
         stored = json.loads(minio.mc("stat", "document/policies/2026/02/SYN-363.pdf"))
         stored_metadata = {key.lower(): value for key, value in stored["metadata"].items()}

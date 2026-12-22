@@ -41,6 +41,7 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		config.Events,
 		int,
 		*telemetry.DependencyObserver,
+		application.DocumentMetadataLookup,
 	) (generationRuntime, error) {
 		t.Fatal("disabled mode constructed generation resources")
 		return nil, nil
@@ -74,7 +75,7 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		config.Database,
 		int,
 		int,
-	) (application.MetadataReader, managedDependency, error) {
+	) (documentMetadata, managedDependency, error) {
 		return metadataReaderFunc(func(
 			_ context.Context,
 			policyNumber string,
@@ -202,7 +203,7 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 		config.Database,
 		int,
 		int,
-	) (application.MetadataReader, managedDependency, error) {
+	) (documentMetadata, managedDependency, error) {
 		return metadataReaderFunc(
 			func(context.Context, string) ([]domain.StoredDocument, error) {
 				close(started)
@@ -329,7 +330,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 		config.Database,
 		int,
 		int,
-	) (application.MetadataReader, managedDependency, error) {
+	) (documentMetadata, managedDependency, error) {
 		return metadataReaderFunc(func(
 			context.Context,
 			string,
@@ -354,6 +355,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 		config.Events,
 		int,
 		*telemetry.DependencyObserver,
+		application.DocumentMetadataLookup,
 	) (generationRuntime, error) {
 		return generation, nil
 	}
@@ -419,9 +421,10 @@ func TestRunningService_ConfiguresExactWorkerCoordinatesAndClosesLifecycle(t *te
 		got config.Events,
 		maximumBytes int,
 		gotObserver *telemetry.DependencyObserver,
+		gotLookup application.DocumentMetadataLookup,
 	) (generationRuntime, error) {
 		if got.Group != "documents-service" || maximumBytes != 8*1024*1024 ||
-			gotObserver != dependencyObserver {
+			gotObserver != dependencyObserver || gotLookup == nil {
 			t.Fatalf("generation settings = (%+v, %d)", got, maximumBytes)
 		}
 		return generation, nil
@@ -451,6 +454,7 @@ func TestRunningService_ConfiguresExactWorkerCoordinatesAndClosesLifecycle(t *te
 	err = runtime.configureWorker(
 		context.Background(), settings, 8*1024*1024, discardLogger(), deps,
 		eventObserver, dependencyObserver, propagation.TraceContext{},
+		metadataReaderFunc(nil),
 	)
 	if err == nil {
 		err = runtime.worker.Preflight(context.Background())
@@ -493,6 +497,7 @@ func TestRunningService_WorkerConstructionFailureReleasesGeneration(t *testing.T
 		config.Events,
 		int,
 		*telemetry.DependencyObserver,
+		application.DocumentMetadataLookup,
 	) (generationRuntime, error) {
 		return generation, nil
 	}
@@ -517,6 +522,7 @@ func TestRunningService_WorkerConstructionFailureReleasesGeneration(t *testing.T
 		eventObserver,
 		dependencyObserver,
 		propagation.TraceContext{},
+		metadataReaderFunc(nil),
 	)
 	shutdownErr := runtime.shutdown(time.Second, 100*time.Millisecond)
 
@@ -538,6 +544,10 @@ func (function metadataReaderFunc) FindByPolicyNumber(
 	policyNumber string,
 ) ([]domain.StoredDocument, error) {
 	return function(ctx, policyNumber)
+}
+
+func (metadataReaderFunc) HasObjectKey(context.Context, string, string) (bool, error) {
+	return false, nil
 }
 
 type contentReaderFunc func(context.Context, []byte) ([]byte, bool, error)

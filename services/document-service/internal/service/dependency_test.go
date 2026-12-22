@@ -35,6 +35,16 @@ func (function observedUploaderFunc) UploadPDF(
 	return function(ctx, key, pdf)
 }
 
+type observedMetadataLookupFunc func(context.Context, string, string) (bool, error)
+
+func (function observedMetadataLookupFunc) HasObjectKey(
+	ctx context.Context,
+	policyNumber string,
+	key string,
+) (bool, error) {
+	return function(ctx, policyNumber, key)
+}
+
 type observedMetadataWriterFunc func(context.Context, string, string) error
 
 func (function observedMetadataWriterFunc) InsertObjectKey(
@@ -61,6 +71,8 @@ func TestObservedGenerationDependencies_RecordBoundedStageOutcomes(t *testing.T)
 			wantSignals: []string{
 				`"dependency":"jsreport","operation":"generate_document","stage":"render","outcome":"success"`,
 				`"dependency":"object_store","operation":"generate_document","stage":"upload","outcome":"success"`,
+				// The existence check, then the insert.
+				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"success"`,
 				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"success"`,
 			},
 		},
@@ -82,6 +94,7 @@ func TestObservedGenerationDependencies_RecordBoundedStageOutcomes(t *testing.T)
 			wantSignals: []string{
 				`"dependency":"jsreport","operation":"generate_document","stage":"render","outcome":"success"`,
 				`"dependency":"object_store","operation":"generate_document","stage":"upload","outcome":"success"`,
+				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"success"`,
 				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"error"`,
 			},
 		},
@@ -129,6 +142,14 @@ func TestObservedGenerationDependencies_RecordBoundedStageOutcomes(t *testing.T)
 					observedMetadataWriterFunc(
 						func(context.Context, string, string) error {
 							return test.metadataError
+						},
+					),
+					observer,
+				),
+				newObservedDocumentMetadataLookup(
+					observedMetadataLookupFunc(
+						func(context.Context, string, string) (bool, error) {
+							return false, nil
 						},
 					),
 					observer,

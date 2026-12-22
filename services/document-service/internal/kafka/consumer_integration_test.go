@@ -54,7 +54,7 @@ func TestEventWorkerIntegration_ResumesAfterMalformedRecordWithoutReplay(t *test
 	renderer := &integrationRenderer{}
 	uploader := &integrationUploader{}
 	metadata := &integrationMetadata{written: make(chan struct{}, 4)}
-	generation, err := application.NewGenerateDocument(renderer, uploader, metadata)
+	generation, err := application.NewGenerateDocument(renderer, uploader, metadata, metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestEventWorkerIntegration_ResumesAtEarliestAfterOutOfRangeCommit(t *testin
 	renderer := &integrationRenderer{}
 	uploader := &integrationUploader{}
 	metadata := &integrationMetadata{written: make(chan struct{}, 8)}
-	generation, err := application.NewGenerateDocument(renderer, uploader, metadata)
+	generation, err := application.NewGenerateDocument(renderer, uploader, metadata, metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,22 @@ func TestEventWorkerIntegration_GeneratesRetrievableDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generation, err := application.NewGenerateDocument(renderer, uploader, metadata)
+	readerPool, err := pgxpool.New(ctx, configured.Database.URL.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(readerPool.Close)
+	lookup, err := postgres.NewReader(
+		readerPool,
+		configured.Database.AcquireTimeout,
+		configured.Database.QueryTimeout,
+		configured.MaximumDocumentBytes,
+		configured.MaximumResponseBytes,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := application.NewGenerateDocument(renderer, uploader, metadata, lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,6 +681,12 @@ func (metadata *integrationMetadata) InsertObjectKey(
 	metadata.mu.Unlock()
 	metadata.written <- struct{}{}
 	return nil
+}
+
+// HasObjectKey reports no recorded key, so these consumer cases observe every generated
+// registration; the real reader-role check runs in the generation smoke.
+func (*integrationMetadata) HasObjectKey(context.Context, string, string) (bool, error) {
+	return false, nil
 }
 
 func (metadata *integrationMetadata) values() []string {

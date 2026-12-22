@@ -435,8 +435,12 @@ resources.
 The generation core accepts one validated registration, maps it through `internal/jsreport`,
 uploads `yyyy/MM/<policy>.pdf` through the MinIO writer, then inserts that UTF-8 key through the
 PostgreSQL writer. Renderer/upload failure stops before metadata; database failure leaves the
-uploaded object for explicit later diagnosis. Reprocessing overwrites the same object and appends a
-metadata row. The adapters, use case and worker path are disposable-tested with synthetic data.
+uploaded object for explicit later diagnosis. Reprocessing overwrites the same object; before the
+insert, the use case checks through the PostgreSQL reader whether that policy already records the
+key and, if so, adds no second row. The writer role can only insert, so the check runs on the
+reader pool, outside the insert transaction; one active group member means no concurrent
+duplicate. Rows already duplicated stay and lookup still returns them. The adapters, use case and
+worker path are disposable-tested with synthetic data.
 
 ## Deployment and operation
 

@@ -87,10 +87,10 @@ type eventWorker interface {
 type dependencies struct {
 	listen         func(string, string) (net.Listener, error)
 	newTelemetry   func(context.Context, string, config.Telemetry) (telemetryProvider, error)
-	newDatabase    func(context.Context, config.Database, int, int) (application.MetadataReader, managedDependency, error)
+	newDatabase    func(context.Context, config.Database, int, int) (documentMetadata, managedDependency, error)
 	newObjectStore func(config.ObjectStore, int) (application.ContentReader, managedDependency, error)
 	newLookup      func(application.MetadataReader, application.ContentReader, int, int) (*application.FindDocuments, error)
-	newGeneration  func(context.Context, config.Events, int, *telemetry.DependencyObserver) (generationRuntime, error)
+	newGeneration  func(context.Context, config.Events, int, *telemetry.DependencyObserver, application.DocumentMetadataLookup) (generationRuntime, error)
 	newWorker      func(documentkafka.Settings, generationRuntime, *slog.Logger) (eventWorker, error)
 	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.FindDocumentsExecutor) (grpcServer, error)
 	newConnection  func(string, telemetryProvider, config.Config) (gatewayConnection, error)
@@ -150,6 +150,13 @@ func readBoundedFile(path string, maximum int64) ([]byte, error) {
 	return data, nil
 }
 
+// documentMetadata is the reader-role metadata adapter: lookup reads and the generation
+// existence check, which the INSERT-only writer role cannot perform.
+type documentMetadata interface {
+	application.MetadataReader
+	application.DocumentMetadataLookup
+}
+
 type databaseDependency struct{ pool *pgxpool.Pool }
 
 func (dependency *databaseDependency) Check(ctx context.Context) error {
@@ -163,7 +170,7 @@ func newDatabaseDependency(
 	settings config.Database,
 	maximumDocumentBytes int,
 	maximumResponseBytes int,
-) (application.MetadataReader, managedDependency, error) {
+) (documentMetadata, managedDependency, error) {
 	pool, err := postgres.OpenPool(ctx, settings)
 	if err != nil {
 		return nil, nil, err
@@ -333,6 +340,7 @@ func run(
 			eventObserver,
 			dependencyObserver,
 			provider.HTTPPropagator(),
+			metadataReader,
 		); err != nil {
 			return fail(fmt.Errorf("run service: %w", err))
 		}
@@ -502,6 +510,7 @@ func (runtime *runningService) configureWorker(
 	eventObserver *telemetry.EventObserver,
 	dependencyObserver *telemetry.DependencyObserver,
 	propagator propagation.TextMapPropagator,
+	lookup application.DocumentMetadataLookup,
 ) error {
 	caCertificate, err := readBoundedFile(settings.CAFile, 1<<20)
 	if err != nil {
@@ -515,6 +524,7 @@ func (runtime *runningService) configureWorker(
 		settings,
 		maximumDocumentBytes,
 		dependencyObserver,
+		lookup,
 	)
 	if err != nil {
 		return err

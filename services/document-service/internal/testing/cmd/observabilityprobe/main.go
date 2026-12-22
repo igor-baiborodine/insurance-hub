@@ -80,6 +80,22 @@ type observedMetadata struct {
 	store    *memoryStore
 }
 
+func (metadata observedMetadata) HasObjectKey(
+	ctx context.Context,
+	policyNumber string,
+	key string,
+) (bool, error) {
+	ctx, observation := metadata.observer.Start(
+		ctx, telemetry.OperationGenerateDocument, telemetry.DependencyPostgreSQL,
+	)
+	recorded := false
+	for _, document := range metadata.store.metadata[policyNumber] {
+		recorded = recorded || string(document.Bytes) == key
+	}
+	observation.Finish(ctx, telemetry.DependencyResultSuccess, nil)
+	return recorded, nil
+}
+
 func (metadata observedMetadata) InsertObjectKey(
 	ctx context.Context,
 	policyNumber string,
@@ -283,6 +299,7 @@ func generate(
 			store:    store,
 			policy:   registration.Number(),
 		},
+		metadata,
 		metadata,
 	)
 	if err != nil {

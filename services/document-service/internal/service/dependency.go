@@ -126,6 +126,33 @@ type observedDocumentMetadataWriter struct {
 	observer *telemetry.DependencyObserver
 }
 
+type observedDocumentMetadataLookup struct {
+	lookup   application.DocumentMetadataLookup
+	observer *telemetry.DependencyObserver
+}
+
+func newObservedDocumentMetadataLookup(
+	lookup application.DocumentMetadataLookup,
+	observer *telemetry.DependencyObserver,
+) application.DocumentMetadataLookup {
+	return &observedDocumentMetadataLookup{lookup: lookup, observer: observer}
+}
+
+func (lookup *observedDocumentMetadataLookup) HasObjectKey(
+	ctx context.Context,
+	policyNumber string,
+	objectKey string,
+) (bool, error) {
+	dependencyCtx, observation := lookup.observer.Start(
+		ctx,
+		telemetry.OperationGenerateDocument,
+		telemetry.DependencyPostgreSQL,
+	)
+	recorded, err := lookup.lookup.HasObjectKey(dependencyCtx, policyNumber, objectKey)
+	observation.Finish(dependencyCtx, telemetry.DependencyResultSuccess, err)
+	return recorded, err
+}
+
 func newObservedDocumentMetadataWriter(
 	writer application.DocumentMetadataWriter,
 	observer *telemetry.DependencyObserver,
