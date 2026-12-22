@@ -68,10 +68,56 @@ func TestEventObserver_RecordsOnlyBoundedOutcomes(t *testing.T) {
 		t.Fatalf("ended spans = %d, want 1", len(spans.Ended()))
 	}
 	output := logs.String()
-	if !strings.Contains(output, "outcome=held") ||
+	if !strings.Contains(output, "outcome=error") ||
 		strings.Contains(output, "private registration facts") ||
 		strings.Contains(output, "unexpected-private-outcome") {
 		t.Fatalf("unsafe or unbounded registration diagnostics: %q", output)
+	}
+}
+
+func TestEventObserver_RecordsSharedOutcomeSet(t *testing.T) {
+	tests := []struct {
+		outcome string
+		want    string
+	}{
+		{outcome: "success", want: "success"},
+		{outcome: "malformed", want: "malformed"},
+		{outcome: "error", want: "error"},
+		{outcome: "cancelled", want: "cancelled"},
+		{outcome: "held", want: "error"},
+		{outcome: "commit_uncertain", want: "error"},
+	}
+	for _, test := range tests {
+		t.Run(test.outcome, func(t *testing.T) {
+			// given
+			var logs bytes.Buffer
+			observer, err := NewEventObserver(
+				slog.New(slog.NewTextHandler(&logs, nil)),
+				sdkmetric.NewMeterProvider(),
+				sdktrace.NewTracerProvider(),
+				true,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, finish := observer.Start(t.Context())
+
+			// when
+			finish(ctx, test.outcome, nil)
+
+			// then
+			if output := logs.String(); !strings.Contains(
+				output,
+				"outcome="+test.want+" ",
+			) {
+				t.Fatalf(
+					"outcome %q logged as %q, want %q",
+					test.outcome,
+					output,
+					test.want,
+				)
+			}
+		})
 	}
 }
 

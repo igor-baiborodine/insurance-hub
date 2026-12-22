@@ -21,6 +21,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 )
@@ -592,23 +594,6 @@ func TestRegistrationWorker_RunFailsClosed(t *testing.T) {
 			t.Fatalf("Run() error = %v, want preflight failure", err)
 		}
 	})
-	t.Run("fetch failure", func(t *testing.T) {
-		consumer := &fakeConsumer{polls: []pollResult{{
-			errors: []error{errors.New("synthetic fetch failure")},
-		}}}
-		worker := &RegistrationWorker{
-			client: consumer, registrations: &fakeRegistrationOperation{}, topic: topic,
-		}
-		if err := worker.Run(t.Context()); err == nil ||
-			!strings.Contains(err.Error(), "Kafka fetch failed") ||
-			consumer.allowCount() != 1 {
-			t.Fatalf(
-				"Run() = %v, rebalance releases = %d",
-				err,
-				consumer.allowCount(),
-			)
-		}
-	})
 	t.Run("unexpected topic held", func(t *testing.T) {
 		consumer := &fakeConsumer{polls: []pollResult{{records: []*kgo.Record{{
 			Topic: "other-topic", Partition: 0, Offset: 4,
@@ -694,6 +679,87 @@ func TestRegistrationWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T
 		if strings.Contains(logs, private) {
 			t.Fatalf("data loss warning exposes %q", private)
 		}
+	}
+}
+
+func TestRegistrationWorker_FetchErrorLogsFixedErrorAndKeepsRunning(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	sentinel := "SENTINEL-FETCH"
+	record := registrationRecord(t, 7)
+	consumer := &fakeConsumer{
+		polls: []pollResult{
+			{errors: []error{errors.New("synthetic fetch failure " + sentinel)}},
+			{records: []*kgo.Record{record}},
+		},
+		commitHook: cancel,
+	}
+	registrations := &fakeRegistrationOperation{}
+	var output bytes.Buffer
+	worker := &RegistrationWorker{
+		client: consumer, registrations: registrations, topic: topic,
+		logger: slog.New(slog.NewTextHandler(&output, nil)),
+	}
+	worker.state.Store(workerReady)
+
+	// when
+	err := worker.Run(ctx)
+	// then
+	if err != nil {
+		t.Fatalf("Run() error = %v, want the worker to keep running", err)
+	}
+	if registrations.callCount() != 1 || consumer.commitCount() != 1 ||
+		consumer.committedRecord(0) != record {
+		t.Fatalf(
+			"after fetch error = handled:%d commits:%d, want the next record handled",
+			registrations.callCount(),
+			consumer.commitCount(),
+		)
+	}
+	logs := output.String()
+	if strings.Count(logs, "policy event fetch failed") != 1 ||
+		strings.Contains(logs, sentinel) {
+		t.Fatalf("fetch error logs = %q, want one fixed error without the raw error", logs)
+	}
+	if state := worker.state.Load(); state == workerFailed {
+		t.Fatal("fetch error marked the worker failed")
+	}
+}
+
+func TestRegistrationWorker_ContinuesProducerTraceFromRecordHeaders(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	record := registrationRecord(t, 3)
+	record.Headers = []kgo.RecordHeader{{
+		Key:   "traceparent",
+		Value: []byte("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+	}}
+	consumer := &fakeConsumer{
+		polls:      []pollResult{{records: []*kgo.Record{record}}},
+		commitHook: cancel,
+	}
+	worker := &RegistrationWorker{
+		client: consumer, registrations: &fakeRegistrationOperation{}, topic: topic,
+		propagator: propagation.TraceContext{},
+	}
+	var observed trace.SpanContext
+	worker.observe = func(ctx context.Context) (
+		context.Context,
+		func(context.Context, string, error),
+	) {
+		observed = trace.SpanContextFromContext(ctx)
+		return ctx, func(context.Context, string, error) {}
+	}
+
+	// when
+	err := worker.Run(ctx)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !observed.IsRemote() ||
+		observed.TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("observed span context = %v, want the producer's remote trace", observed)
 	}
 }
 
@@ -886,6 +952,31 @@ func TestRegistrationWorker_CheckFailsWithoutAssignmentAtDeadline(t *testing.T) 
 	}
 }
 
+func TestRegistrationWorker_CheckFailsWhenBrokerUnreachable(t *testing.T) {
+	// given
+	var output bytes.Buffer
+	worker := &RegistrationWorker{
+		client: &fakeConsumer{
+			pingErr: errors.New("synthetic broker failure SENTINEL-PING"),
+		},
+		logger:   slog.New(slog.NewTextHandler(&output, nil)),
+		assigned: assignment(true),
+	}
+	worker.state.Store(workerRunning)
+
+	// when
+	err := worker.Check(t.Context())
+	// then
+	if err == nil || !strings.Contains(err.Error(), "Kafka unavailable") {
+		t.Fatalf("Check() error = %v, want Kafka unavailable", err)
+	}
+	logs := output.String()
+	if strings.Count(logs, "reason=kafka_unavailable") != 1 ||
+		strings.Contains(logs, "SENTINEL-PING") {
+		t.Fatalf("readiness logs = %q, want one fixed kafka_unavailable reason", logs)
+	}
+}
+
 func TestRegistrationWorker_HoldsRecordAcrossLaterFetchAndShutdown(t *testing.T) {
 	// given
 	held := registrationRecord(t, 4)
@@ -894,6 +985,13 @@ func TestRegistrationWorker_HoldsRecordAcrossLaterFetchAndShutdown(t *testing.T)
 	registrations := &fakeRegistrationOperation{err: errors.New("synthetic storage failure")}
 	worker := &RegistrationWorker{
 		client: consumer, registrations: registrations, topic: topic,
+	}
+	var outcome string
+	worker.observe = func(ctx context.Context) (
+		context.Context,
+		func(context.Context, string, error),
+	) {
+		return ctx, func(_ context.Context, got string, _ error) { outcome = got }
 	}
 
 	// when
@@ -906,11 +1004,12 @@ func TestRegistrationWorker_HoldsRecordAcrossLaterFetchAndShutdown(t *testing.T)
 	if !errors.Is(err, ErrRegistrationHeld) || shutdownErr != nil {
 		t.Fatalf("Run() = %v, Shutdown() = %v", err, shutdownErr)
 	}
-	if registrations.callCount() != 1 || consumer.commitCount() != 0 {
+	if registrations.callCount() != 1 || consumer.commitCount() != 0 || outcome != "error" {
 		t.Fatalf(
-			"held delivery = registration calls:%d commits:%d",
+			"held delivery = registration calls:%d commits:%d outcome:%q",
 			registrations.callCount(),
 			consumer.commitCount(),
+			outcome,
 		)
 	}
 	if consumer.allowCount() < 2 || !consumer.isClosed() {
@@ -984,7 +1083,7 @@ func TestRegistrationWorker_CommitFailureStopsLaterRecord(t *testing.T) {
 			consumer.commitCount(),
 		)
 	}
-	if outcome != "commit_uncertain" || commitFailures != 1 {
+	if outcome != "error" || commitFailures != 1 {
 		t.Fatalf(
 			"commit telemetry = outcome:%q failures:%d",
 			outcome,
@@ -1097,6 +1196,7 @@ type fakeConsumer struct {
 	commits      []*kgo.Record
 	commitErr    error
 	commitHook   func()
+	pingErr      error
 	allowed      int
 	closed       bool
 	closeRelease <-chan struct{}
@@ -1119,6 +1219,8 @@ func (client *fakeConsumer) Poll(ctx context.Context, _ int) pollResult {
 	<-ctx.Done()
 	return pollResult{errors: []error{ctx.Err()}}
 }
+
+func (client *fakeConsumer) Ping(context.Context) error { return client.pingErr }
 
 func (client *fakeConsumer) CommitRecords(
 	_ context.Context,

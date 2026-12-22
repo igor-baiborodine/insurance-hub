@@ -260,17 +260,19 @@ probe with all reached dependencies current and `/readyz` returning `200 ready`.
 
 ### Registration hold and uncertain commit
 
-`PaymentRegistrationHeld` distinguishes bounded outcomes `held` and `commit_uncertain`;
-`PaymentRegistrationCommitFailure` records the commit failure separately. The commit-failure
-counter starts at zero for `registered`; because a commit failure stops the worker, that baseline
-lets the alert see the first failure. Both preserve the serving group position. A `held` outcome
-means the account operation failed. A registration that cannot be decoded or validated has the
+`PaymentRegistrationHeld` fires on the bounded `error` outcome. An account operation failure, an
+uncertain offset commit or a record from an unexpected topic stops the worker without a further
+commit. `PaymentRegistrationCommitFailure` records the commit failure separately. The
+commit-failure counter starts at zero for `registered`; because a commit failure stops the worker,
+that baseline lets the alert see the first failure. Both preserve the serving group position. An
+`error` outcome without a commit-failure increase means the account operation failed. A registration that cannot be decoded or validated has the
 `malformed` outcome instead and raises `PaymentRegistrationMalformed`, not either of these alerts.
 Never print the held record, skip it, reset the group or manually advance its offset.
 
 For the disposable qualification group, compare start, committed-next and log-end offsets before
-and after the synthetic case. A held record must leave committed-next unchanged. Missing committed
-position and committed position outside partition bounds are preflight failures, not held records.
+and after the synthetic case. A held record must leave committed-next unchanged. A missing or out-of-range
+committed position is not a held record: the worker starts from, or resets to, the earliest
+retained offset.
 The owning integration fixture proves these distinctions:
 
 ```sh

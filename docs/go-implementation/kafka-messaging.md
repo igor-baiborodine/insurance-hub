@@ -211,9 +211,8 @@ Search requires both of its workers to hold assignments.
 A missed wait logs `policy event worker readiness failed` with the fixed reason
 `group_assignment_unavailable`. The first wait at startup has a budget that covers a first group
 join: Dashboard and Policy Search set `PROBE_TIMEOUT=30s` in their overlays, while Payment and
-Document use `STARTUP_TIMEOUT` for the first wait. Dashboard, Document and Policy Search also ping
-the broker on each readiness check and report `kafka_unavailable` when it fails. Payment's readiness
-reflects its worker state instead.
+Document use `STARTUP_TIMEOUT` for the first wait. All four also ping the broker on each readiness
+check and report `kafka_unavailable` when it fails.
 
 ### Start position
 
@@ -254,15 +253,15 @@ would keep each skipped record with fixed failure headers for later inspection a
 optional future improvement.
 
 A held record blocks its partition until the cause is fixed. Resolve the dependency through a
-reviewed change and let the restart retry the same record; do not skip the offset. Payment's
-outcomes for these cases are `held` and `commit_uncertain`; the other consumers record `error` or
-`cancelled`.
+reviewed change and let the restart retry the same record; do not skip the offset. All four
+consumers record the same outcomes: `success`, `malformed`, `error` for a handling or commit
+failure, and `cancelled` when shutdown interrupts a record.
 
 ### Fetch errors
 
-A fetch error that is not data loss keeps each service's own behavior. Dashboard, Document and Policy
-Search log `policy event fetch failed` and keep polling. Payment stops its worker with
-`Kafka fetch failed`, and the service exits.
+A fetch error that is not data loss logs one fixed `policy event fetch failed` error, and every
+consumer keeps polling. franz-go keeps fetching after the error, and offsets advance only after a
+record is handled, so no record is skipped. A broker outage shows through readiness instead.
 
 ## Data loss
 
@@ -331,8 +330,8 @@ baseline. Each consumer also alerts on failed or held records and on a stalled i
 Policy alerts on publication failures and on broker readiness.
 
 Logs, metric labels and spans never carry an event body, topic, group, partition, offset, policy or
-customer value, credential or raw error. Policy Search, Dashboard and Document continue the
-producer's trace from the record headers; Payment starts a new trace for each record.
+customer value, credential or raw error. Every consumer continues the producer's trace from the
+record headers.
 
 To inspect a group's progress, describe only that group from a broker Pod over the plain listener:
 

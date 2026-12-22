@@ -288,6 +288,8 @@ Enabled telemetry exports traces and cumulative metrics over OTLP/gRPC to the co
 using the same six identity dimensions as logs. Disabled mode creates neither exporter and needs
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
+Each consumed registration continues the producer's trace from its `traceparent` and `tracestate`
+record headers.
 
 The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
@@ -346,14 +348,15 @@ the log end that carries no leader epoch, the worker starts from the earliest re
 logs one fixed `kafka offset reset to earliest` warning for a reset; the warning carries no topic,
 group, partition, offset or error detail. A detected log truncation logs one equally fixed
 `kafka data loss detected` warning, and the worker keeps running from where the client resumed.
-Any other fetch error stops the worker with `Kafka fetch failed`.
+Any other fetch error logs one fixed `policy event fetch failed` error, and polling continues.
+Offsets advance only after a record is handled, so no record is skipped.
 
 The business HTTP, gRPC and management defaults are `127.0.0.1:8080`, `127.0.0.1:9090` and
 `127.0.0.1:8081`. Management exposes only `GET /livez` and `GET /readyz`. Startup marks readiness
 only after the actual gRPC server is accepting the owned gateway connection and all listeners are
 serving and one bounded PostgreSQL query, MinIO list and Kafka check succeed. In consuming mode,
-the check includes the worker's ready/running state and a group assignment that has held for
-250 ms; the first assignment wait uses `STARTUP_TIMEOUT`, and a revoked or lost assignment
+the check includes the worker's ready/running state, a broker ping that logs the fixed
+`kafka_unavailable` reason when it fails, and a group assignment that has held for 250 ms; the first assignment wait uses `STARTUP_TIMEOUT`, and a revoked or lost assignment
 withdraws readiness until it is stable again. A held record, uncertain offset commit or worker
 drain withdraws readiness and stops the process for operator resolution.
 The owned same-process connection disables grpc-go channel idleness so an inactive but healthy

@@ -29,7 +29,7 @@
       ],
       "PaymentRegistrationHeld": [
         "insurance_hub_payment_events_total",
-        "insurance_hub_payment_outcome=~\"held|commit_uncertain\"",
+        "insurance_hub_payment_outcome=\"error\"",
         "[5m]",
         "> 0"
       ],

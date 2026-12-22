@@ -33,8 +33,7 @@
     },
     "registration": {
       "held_outcomes": [
-        "held",
-        "commit_uncertain"
+        "error"
       ],
       "malformed_outcomes": [
         "malformed"
