@@ -232,7 +232,13 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 	verifyHandlerFailureHoldsCommit(
 		t, ctx, producer, writerClient, httpClient, environment, oracle.Events.Registration,
 	)
-	verifyOutOfRangeCommitResumesAtEarliest(t, ctx, producer, environment, documentID)
+	_, end = eventGroupPosition(t, ctx, producer, environment.Topic, environment.ConsumerGroup)
+	verifyOutOfRangeCommitResumesAtEarliest(t, ctx, producer, environment, end+1000, documentID)
+	_, end = eventGroupPosition(t, ctx, producer, environment.Topic, environment.ConsumerGroup)
+	deleteEventRecordsBefore(t, ctx, producer, environment.Topic, end)
+	belowStart := registrationWithNumber(t, oracle.Events.Registration, "SYN-BELOW-START")
+	produceFixtureEvent(t, ctx, producer, environment.Topic, belowStart)
+	verifyOutOfRangeCommitResumesAtEarliest(t, ctx, producer, environment, 0, "SYN-BELOW-START")
 }
 
 type recordingProjection struct {
@@ -299,11 +305,18 @@ func verifyOutOfRangeCommitResumesAtEarliest(
 	ctx context.Context,
 	producer *kgo.Client,
 	environment eventEnvironment,
+	outOfRange int64,
 	firstNumber string,
 ) {
 	t.Helper()
-	_, end := eventGroupPosition(t, ctx, producer, environment.Topic, environment.ConsumerGroup)
-	commitEventOffset(t, ctx, producer, environment.Topic, environment.ConsumerGroup, end+1000)
+	commitEventOffset(
+		t,
+		ctx,
+		producer,
+		environment.Topic,
+		environment.ConsumerGroup,
+		outOfRange,
+	)
 	projection := &recordingProjection{}
 	output := &lockedBuffer{}
 	worker, err := dashboardkafka.NewWorker(dashboardkafka.Settings{
@@ -333,6 +346,13 @@ func verifyOutOfRangeCommitResumesAtEarliest(
 	defer cancelShutdown()
 	if err := worker.Shutdown(shutdownContext); err != nil {
 		t.Fatal(err)
+	}
+	if got := projection.received(); got[0] != firstNumber {
+		t.Fatalf(
+			"reset worker received %v, want %s at the earliest retained offset",
+			got,
+			firstNumber,
+		)
 	}
 	logs := output.String()
 	if count := strings.Count(logs, `"msg":"kafka offset reset to earliest"`); count != 1 {
@@ -820,6 +840,32 @@ func commitEventOffset(
 		t.Fatal(
 			"commit fixture consumer offset did not return one successful partition",
 		)
+	}
+}
+
+func deleteEventRecordsBefore(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	topic string,
+	offset int64,
+) {
+	t.Helper()
+	partition := kmsg.NewDeleteRecordsRequestTopicPartition()
+	partition.Partition = 0
+	partition.Offset = offset
+	request := kmsg.NewPtrDeleteRecordsRequest()
+	request.Topics = []kmsg.DeleteRecordsRequestTopic{
+		{Topic: topic, Partitions: []kmsg.DeleteRecordsRequestTopicPartition{partition}},
+	}
+	request.TimeoutMillis = 10000
+	response, err := client.Request(ctx, request)
+	deleted, ok := response.(*kmsg.DeleteRecordsResponse)
+	if err != nil || !ok || len(deleted.Topics) != 1 ||
+		len(deleted.Topics[0].Partitions) != 1 ||
+		deleted.Topics[0].Partitions[0].ErrorCode != 0 ||
+		deleted.Topics[0].Partitions[0].LowWatermark != offset {
+		t.Fatalf("delete fixture records before offset %d: %v", offset, err)
 	}
 }
 
