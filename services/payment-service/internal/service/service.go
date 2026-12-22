@@ -391,7 +391,8 @@ func run(
 	}
 	if err == nil {
 		runtime.startWorker(ctx)
-		err = runtime.checkWorker(readyContext)
+		// The first group assignment can outlast one probe, so it uses the startup budget.
+		err = runtime.checkWorker(startupCtx)
 	}
 	cancelReady()
 	if err != nil {

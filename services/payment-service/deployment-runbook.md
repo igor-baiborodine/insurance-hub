@@ -30,7 +30,8 @@ port 8081. There is no public Payment ingress or workload token.
 
 Before readiness, the service checks PostgreSQL as `go_payment_writer`, lists at most one key
 in `payments-import`, and verifies Kafka topic metadata. When the registration worker is
-enabled, it also checks that the serving group has no active member before consuming. Deploy one
+enabled, it also checks that the serving group has no active member before consuming, and
+becomes ready only after the group assignment is stable. Deploy one
 serving replica. The Deployment uses `Recreate`, so the statement importer and the registration
 worker, the only member of its consumer group, never overlap. Changes to worker flags
 require a new Pod. Deployment verification checks that the running process reported both

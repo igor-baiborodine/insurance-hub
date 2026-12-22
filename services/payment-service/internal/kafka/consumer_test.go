@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -656,7 +657,9 @@ func TestRegistrationWorker_CommitsHandledRecordBeforeContinuing(t *testing.T) {
 		commitHook: cancel,
 	}
 	handler := &fakeRecordHandler{}
-	worker := &RegistrationWorker{client: consumer, handler: handler, topic: topic}
+	worker := &RegistrationWorker{
+		client: consumer, handler: handler, topic: topic, assigned: assignment(true),
+	}
 	worker.state.Store(workerReady)
 	var outcome string
 	worker.observe = func(ctx context.Context) (
@@ -690,6 +693,52 @@ func TestRegistrationWorker_CommitsHandledRecordBeforeContinuing(t *testing.T) {
 	}
 	if outcome != "success" {
 		t.Fatalf("registration outcome = %q, want success", outcome)
+	}
+}
+
+func TestRegistrationWorker_CheckRequiresStableAssignment(t *testing.T) {
+	// given
+	worker := &RegistrationWorker{
+		client: &fakeConsumer{}, logger: discardLogger, assigned: assignment(false),
+	}
+	worker.state.Store(workerReady)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		worker.assigned.Store(true)
+		time.Sleep(50 * time.Millisecond)
+		worker.assigned.Store(false)
+		time.Sleep(20 * time.Millisecond)
+		worker.assigned.Store(true)
+	}()
+
+	// when
+	err := worker.Check(ctx)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < 300*time.Millisecond {
+		t.Fatalf("readiness returned after unstable assignment in %s", elapsed)
+	}
+}
+
+func TestRegistrationWorker_CheckFailsWithoutAssignmentAtDeadline(t *testing.T) {
+	// given
+	worker := &RegistrationWorker{
+		client: &fakeConsumer{}, logger: discardLogger, assigned: assignment(false),
+	}
+	worker.state.Store(workerReady)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	// when
+	err := worker.Check(ctx)
+	// then
+	if err == nil || !strings.Contains(err.Error(), "group assignment unavailable") {
+		t.Fatalf("Check() error = %v, want group assignment unavailable", err)
 	}
 }
 
@@ -797,6 +846,12 @@ func TestRegistrationWorker_CommitFailureStopsLaterRecord(t *testing.T) {
 	if err := worker.Check(t.Context()); err == nil {
 		t.Fatal("uncertain worker remained ready")
 	}
+}
+
+func assignment(assigned bool) *atomic.Bool {
+	flag := &atomic.Bool{}
+	flag.Store(assigned)
+	return flag
 }
 
 type startRequestClient struct {

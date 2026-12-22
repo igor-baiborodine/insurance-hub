@@ -346,8 +346,10 @@ The business HTTP, gRPC and management defaults are `127.0.0.1:8080`, `127.0.0.1
 `127.0.0.1:8081`. Management exposes only `GET /livez` and `GET /readyz`. Startup marks readiness
 only after the actual gRPC server is accepting the owned gateway connection and all listeners are
 serving and one bounded PostgreSQL query, MinIO list and Kafka check succeed. In consuming mode,
-the check includes the worker's ready/running state. A held record, uncertain offset commit or
-worker drain withdraws readiness and stops the process for operator resolution.
+the check includes the worker's ready/running state and a group assignment that has held for
+250 ms; the first assignment wait uses `STARTUP_TIMEOUT`, and a revoked or lost assignment
+withdraws readiness until it is stable again. A held record, uncertain offset commit or worker
+drain withdraws readiness and stops the process for operator resolution.
 The owned same-process connection disables grpc-go channel idleness so an inactive but healthy
 gateway cannot become permanently unready. Each readiness request rechecks that the connection
 remains `READY`, then reruns the PostgreSQL query and MinIO list within `PROBE_TIMEOUT`; liveness

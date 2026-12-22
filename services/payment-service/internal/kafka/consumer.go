@@ -22,6 +22,7 @@ const (
 	pollTimeout             = 100 * time.Millisecond
 	maxPollRecords          = 1
 	coordinatorRetry        = 250 * time.Millisecond
+	assignmentStability     = 250 * time.Millisecond
 	workerReady             = int32(1)
 	workerRunning           = int32(2)
 	workerFailed            = int32(3)
@@ -131,6 +132,8 @@ type RegistrationWorker struct {
 	topic         string
 	observe       func(context.Context) (context.Context, func(context.Context, string, error))
 	commitFailure func(context.Context)
+	logger        *slog.Logger
+	assigned      *atomic.Bool
 	state         atomic.Int32
 }
 
@@ -239,9 +242,22 @@ func newRegistrationWorker(
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.WithLogger(resetLogger{logger: logger}),
 	}
+	assigned := &atomic.Bool{}
+	consumerOptions = append(consumerOptions,
+		kgo.OnPartitionsAssigned(func(context.Context, *kgo.Client, map[string][]int32) {
+			assigned.Store(true)
+		}),
+		kgo.OnPartitionsRevoked(func(context.Context, *kgo.Client, map[string][]int32) {
+			assigned.Store(false)
+		}),
+		kgo.OnPartitionsLost(func(context.Context, *kgo.Client, map[string][]int32) {
+			assigned.Store(false)
+		}),
+	)
 	worker := &RegistrationWorker{
 		handler: handler, topic: settings.Topic,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
+		logger: logger, assigned: assigned,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := factory.newInspector(baseOptions...)
@@ -316,16 +332,42 @@ func (worker *RegistrationWorker) Preflight(ctx context.Context) error {
 	return nil
 }
 
-// Check reports whether the consuming worker can accept or is processing registrations.
-func (worker *RegistrationWorker) Check(context.Context) error {
+// Check reports whether the consuming worker can accept or is processing registrations, and
+// waits for a stable group assignment.
+func (worker *RegistrationWorker) Check(ctx context.Context) error {
 	if worker == nil {
 		return errors.New("check Payment registration consumer: worker is required")
 	}
 	switch worker.state.Load() {
 	case workerReady, workerRunning:
-		return nil
 	default:
 		return errors.New("check Payment registration consumer: worker is unavailable")
+	}
+	stableSince := time.Time{}
+	for {
+		if worker.assigned.Load() {
+			if stableSince.IsZero() {
+				stableSince = time.Now()
+			}
+			if time.Since(stableSince) >= assignmentStability {
+				return nil
+			}
+		} else {
+			stableSince = time.Time{}
+		}
+		select {
+		case <-ctx.Done():
+			worker.logger.ErrorContext(
+				context.Background(),
+				"policy event worker readiness failed",
+				slog.String("event_type", "registered"),
+				slog.String("reason", "group_assignment_unavailable"),
+			)
+			return errors.New(
+				"check Payment registration consumer: group assignment unavailable",
+			)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
