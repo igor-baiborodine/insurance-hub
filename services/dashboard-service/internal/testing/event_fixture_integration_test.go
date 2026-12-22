@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -129,7 +130,14 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 	t.Cleanup(producer.Close)
 	waitForKafka(t, ctx, producer)
 	createEventTopic(t, ctx, producer, environment.Topic)
-	initializeEventProgress(t, ctx, producer, environment.Topic, environment.ConsumerGroup)
+	retained := producer.ProduceSync(ctx, &kgo.Record{
+		Topic: environment.Topic,
+		Key:   []byte(oracle.Events.Registration.Key),
+		Value: oracle.Events.Registration.Value,
+	})
+	if err := retained.FirstErr(); err != nil {
+		t.Fatalf("produce retained registration fixture: %v", err)
+	}
 	httpClient := &http.Client{
 		Transport: &http.Transport{Proxy: nil},
 		Timeout:   5 * time.Second,
@@ -175,14 +183,6 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 	cancelReady()
 
 	// when
-	produced := producer.ProduceSync(ctx, &kgo.Record{
-		Topic: environment.Topic,
-		Key:   []byte(oracle.Events.Registration.Key),
-		Value: oracle.Events.Registration.Value,
-	})
-	if err := produced.FirstErr(); err != nil {
-		t.Fatalf("produce registration fixture: %v", err)
-	}
 	documentID := expectedDocumentNumber(t, oracle.Events.Registration.ExpectedDocument)
 	stored := waitForFixtureDocument(
 		t,
@@ -209,6 +209,7 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 	stored = waitForFixtureDocument(
 		t, ctx, httpClient, environment, documentID, nullAgent.ExpectedDocument,
 	)
+	waitForCommittedLogEnd(t, ctx, producer, environment)
 	cancelWorker()
 	if err := <-workerResult; err != nil {
 		t.Fatalf("run production registration worker: %v", err)
@@ -223,9 +224,148 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 	if !equalJSON(t, stored, nullAgent.ExpectedDocument) {
 		t.Fatal("production worker changed the independently expected document")
 	}
-	verifyHandlerFailureCommitParity(
+	committed, end := eventGroupPosition(
+		t, ctx, producer, environment.Topic, environment.ConsumerGroup,
+	)
+	if committed != end || end != 4 {
+		t.Fatalf("committed offset = %d, log end = %d, want both 4", committed, end)
+	}
+	verifyHandlerFailureHoldsCommit(
 		t, ctx, producer, writerClient, httpClient, environment, oracle.Events.Registration,
 	)
+	_, end = eventGroupPosition(t, ctx, producer, environment.Topic, environment.ConsumerGroup)
+	verifyOutOfRangeCommitResumesAtEarliest(t, ctx, producer, environment, end+1000, documentID)
+	_, end = eventGroupPosition(t, ctx, producer, environment.Topic, environment.ConsumerGroup)
+	deleteEventRecordsBefore(t, ctx, producer, environment.Topic, end)
+	belowStart := registrationWithNumber(t, oracle.Events.Registration, "SYN-BELOW-START")
+	produceFixtureEvent(t, ctx, producer, environment.Topic, belowStart)
+	verifyOutOfRangeCommitResumesAtEarliest(t, ctx, producer, environment, 0, "SYN-BELOW-START")
+}
+
+type recordingProjection struct {
+	mu      sync.Mutex
+	numbers []string
+	next    interface {
+		ProjectPolicy(context.Context, application.PolicyEvent) error
+	}
+}
+
+func (projection *recordingProjection) ProjectPolicy(
+	ctx context.Context,
+	event application.PolicyEvent,
+) error {
+	projection.mu.Lock()
+	projection.numbers = append(projection.numbers, event.Number)
+	projection.mu.Unlock()
+	if projection.next == nil {
+		return nil
+	}
+	return projection.next.ProjectPolicy(ctx, event)
+}
+
+func (projection *recordingProjection) received() []string {
+	projection.mu.Lock()
+	defer projection.mu.Unlock()
+	return append([]string(nil), projection.numbers...)
+}
+
+func (projection *recordingProjection) waitForNumber(t *testing.T, number string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		projection.mu.Lock()
+		found := slices.Contains(projection.numbers, number)
+		projection.mu.Unlock()
+		if found {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("projection did not receive policy %s", number)
+}
+
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (buffer *lockedBuffer) Write(payload []byte) (int, error) {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.buffer.Write(payload)
+}
+
+func (buffer *lockedBuffer) String() string {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.buffer.String()
+}
+
+func verifyOutOfRangeCommitResumesAtEarliest(
+	t *testing.T,
+	ctx context.Context,
+	producer *kgo.Client,
+	environment eventEnvironment,
+	outOfRange int64,
+	firstNumber string,
+) {
+	t.Helper()
+	commitEventOffset(
+		t,
+		ctx,
+		producer,
+		environment.Topic,
+		environment.ConsumerGroup,
+		outOfRange,
+	)
+	projection := &recordingProjection{}
+	output := &lockedBuffer{}
+	worker, err := dashboardkafka.NewWorker(dashboardkafka.Settings{
+		Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup,
+		Topic: environment.Topic, ClientID: "policy-registered-dashboard-listener",
+		CACert: environment.KafkaCA, EventType: "registered",
+	}, projection, slog.New(slog.NewJSONHandler(output, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Preflight(ctx); err != nil {
+		t.Fatalf("preflight with out-of-range commit: %v", err)
+	}
+	workerContext, cancelWorker := context.WithCancel(ctx)
+	result := make(chan error, 1)
+	go func() { result <- worker.Run(workerContext) }()
+	if err := worker.Check(ctx); err != nil {
+		cancelWorker()
+		t.Fatal(err)
+	}
+	projection.waitForNumber(t, firstNumber)
+	cancelWorker()
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShutdown()
+	if err := worker.Shutdown(shutdownContext); err != nil {
+		t.Fatal(err)
+	}
+	if got := projection.received(); got[0] != firstNumber {
+		t.Fatalf(
+			"reset worker received %v, want %s at the earliest retained offset",
+			got,
+			firstNumber,
+		)
+	}
+	logs := output.String()
+	if count := strings.Count(logs, `"msg":"kafka offset reset to earliest"`); count != 1 {
+		t.Fatalf("offset reset warnings = %d, want 1: %s", count, logs)
+	}
+	for _, identifier := range []string{
+		environment.Topic, environment.ConsumerGroup, firstNumber,
+	} {
+		if strings.Contains(logs, identifier) {
+			t.Fatalf("offset reset logs contain an identifier: %s", logs)
+		}
+	}
 }
 
 type productionProjection struct{ useCase application.ProjectPolicy }
@@ -238,16 +378,18 @@ func (projection productionProjection) ProjectPolicy(
 }
 
 type failingProjection struct {
-	mu    sync.Mutex
-	calls int
+	mu      sync.Mutex
+	calls   int
+	numbers []string
 }
 
 func (projection *failingProjection) ProjectPolicy(
-	context.Context,
-	application.PolicyEvent,
+	_ context.Context,
+	event application.PolicyEvent,
 ) error {
 	projection.mu.Lock()
 	projection.calls++
+	projection.numbers = append(projection.numbers, event.Number)
 	projection.mu.Unlock()
 	return errors.New("synthetic writer failure")
 }
@@ -267,7 +409,7 @@ func (projection *failingProjection) waitForCalls(t *testing.T, count int) {
 	t.Fatalf("projection calls did not reach %d", count)
 }
 
-func verifyHandlerFailureCommitParity(
+func verifyHandlerFailureHoldsCommit(
 	t *testing.T,
 	ctx context.Context,
 	producer *kgo.Client,
@@ -300,16 +442,23 @@ func verifyHandlerFailureCommitParity(
 		t.Fatal(err)
 	}
 	projection.waitForCalls(t, 1)
-	time.Sleep(300 * time.Millisecond)
-	projection.mu.Lock()
-	calls := projection.calls
-	projection.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("failed fetched batch projected %d records, want 1", calls)
+	if err := <-result; !errors.Is(err, dashboardkafka.ErrRegistrationHeld) {
+		cancelWorker()
+		t.Fatalf("failed projection result = %v, want held", err)
 	}
 	cancelWorker()
-	if err := <-result; err != nil {
-		t.Fatal(err)
+	projection.mu.Lock()
+	calls, numbers := projection.calls, slices.Clone(projection.numbers)
+	projection.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("held worker projected %d records, want 1", calls)
+	}
+	// The group is committed at offset 4, so a resumed worker starts at SYN-FAIL-1, not offset 0.
+	if !slices.Equal(numbers, []string{"SYN-FAIL-1"}) {
+		t.Fatalf(
+			"held worker received %v, want the record at the committed offset",
+			numbers,
+		)
 	}
 	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := worker.Shutdown(shutdownContext); err != nil {
@@ -326,11 +475,12 @@ func verifyHandlerFailureCommitParity(
 	if err != nil {
 		t.Fatal(err)
 	}
+	redelivered := &recordingProjection{next: productionProjection{useCase: useCase}}
 	restarted, err := dashboardkafka.NewWorker(dashboardkafka.Settings{
 		Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup,
 		Topic: environment.Topic, ClientID: "policy-registered-dashboard-listener",
 		CACert: environment.KafkaCA, EventType: "registered",
-	}, productionProjection{useCase: useCase}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, redelivered, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +494,13 @@ func verifyHandlerFailureCommitParity(
 		cancelRestart()
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	for _, held := range []oracleEvent{first, second} {
+		waitForFixtureDocument(
+			t, ctx, httpClient, environment,
+			expectedDocumentNumber(t, held.ExpectedDocument), held.ExpectedDocument,
+		)
+	}
+	waitForCommittedLogEnd(t, ctx, producer, environment)
 	cancelRestart()
 	if err := <-restartResult; err != nil {
 		t.Fatal(err)
@@ -354,10 +510,15 @@ func verifyHandlerFailureCommitParity(
 	if err := restarted.Shutdown(shutdownContext); err != nil {
 		t.Fatal(err)
 	}
-	if _, found := tryReadFixtureDocument(
-		t, ctx, httpClient, environment, expectedDocumentNumber(t, second.ExpectedDocument),
-	); found {
-		t.Fatal("graceful current-position commit replayed the failed batch remainder")
+	committed, end := eventGroupPosition(
+		t, ctx, producer, environment.Topic, environment.ConsumerGroup,
+	)
+	if committed != end {
+		t.Fatalf("committed offset = %d after redelivery, want log end %d", committed, end)
+	}
+	// The restart redelivers only the held records; nothing committed before them is handled again.
+	if got := redelivered.received(); !slices.Equal(got, []string{"SYN-FAIL-1", "SYN-FAIL-2"}) {
+		t.Fatalf("restart received %v, want only the held records", got)
 	}
 }
 
@@ -651,17 +812,18 @@ func createEventTopic(t *testing.T, ctx context.Context, client *kgo.Client, top
 	}
 }
 
-func initializeEventProgress(
+func commitEventOffset(
 	t *testing.T,
 	ctx context.Context,
 	client *kgo.Client,
 	topic string,
 	group string,
+	offset int64,
 ) {
 	t.Helper()
 	partition := kmsg.NewOffsetCommitRequestTopicPartition()
 	partition.Partition = 0
-	partition.Offset = 0
+	partition.Offset = offset
 	requestTopic := kmsg.NewOffsetCommitRequestTopic()
 	requestTopic.Topic = topic
 	requestTopic.Partitions = append(requestTopic.Partitions, partition)
@@ -670,7 +832,7 @@ func initializeEventProgress(
 	request.Topics = append(request.Topics, requestTopic)
 	response, err := client.Request(ctx, request)
 	if err != nil {
-		t.Fatalf("initialize fixture consumer progress: %v", err)
+		t.Fatalf("commit fixture consumer offset: %v", err)
 	}
 	committed, ok := response.(*kmsg.OffsetCommitResponse)
 	if !ok || len(committed.Topics) != 1 || committed.Topics[0].Topic != topic ||
@@ -678,9 +840,93 @@ func initializeEventProgress(
 		committed.Topics[0].Partitions[0].Partition != 0 ||
 		committed.Topics[0].Partitions[0].ErrorCode != 0 {
 		t.Fatal(
-			"initialize fixture consumer progress did not return one successful partition",
+			"commit fixture consumer offset did not return one successful partition",
 		)
 	}
+}
+
+func deleteEventRecordsBefore(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	topic string,
+	offset int64,
+) {
+	t.Helper()
+	partition := kmsg.NewDeleteRecordsRequestTopicPartition()
+	partition.Partition = 0
+	partition.Offset = offset
+	request := kmsg.NewPtrDeleteRecordsRequest()
+	request.Topics = []kmsg.DeleteRecordsRequestTopic{
+		{Topic: topic, Partitions: []kmsg.DeleteRecordsRequestTopicPartition{partition}},
+	}
+	request.TimeoutMillis = 10000
+	response, err := client.Request(ctx, request)
+	deleted, ok := response.(*kmsg.DeleteRecordsResponse)
+	if err != nil || !ok || len(deleted.Topics) != 1 ||
+		len(deleted.Topics[0].Partitions) != 1 ||
+		deleted.Topics[0].Partitions[0].ErrorCode != 0 ||
+		deleted.Topics[0].Partitions[0].LowWatermark != offset {
+		t.Fatalf("delete fixture records before offset %d: %v", offset, err)
+	}
+}
+
+// waitForCommittedLogEnd waits for the commit that follows the last projection, so cancelling the
+// worker cannot abort it.
+func waitForCommittedLogEnd(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	environment eventEnvironment,
+) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		committed, end := eventGroupPosition(
+			t, ctx, client, environment.Topic, environment.ConsumerGroup,
+		)
+		if committed == end {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("committed offset = %d, did not reach log end %d", committed, end)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func eventGroupPosition(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	topic string,
+	group string,
+) (int64, int64) {
+	t.Helper()
+	fetch := kmsg.NewPtrOffsetFetchRequest()
+	fetch.Groups = []kmsg.OffsetFetchRequestGroup{{
+		Group:  group,
+		Topics: []kmsg.OffsetFetchRequestGroupTopic{{Topic: topic, Partitions: []int32{0}}},
+	}}
+	response, err := client.Request(ctx, fetch)
+	fetched, ok := response.(*kmsg.OffsetFetchResponse)
+	if err != nil || !ok || len(fetched.Groups) != 1 || len(fetched.Groups[0].Topics) != 1 ||
+		len(fetched.Groups[0].Topics[0].Partitions) != 1 {
+		t.Fatalf("fetch fixture committed offset: %v", err)
+	}
+	partition := kmsg.NewListOffsetsRequestTopicPartition()
+	partition.Partition = 0
+	partition.Timestamp = -1
+	list := kmsg.NewPtrListOffsetsRequest()
+	list.Topics = []kmsg.ListOffsetsRequestTopic{
+		{Topic: topic, Partitions: []kmsg.ListOffsetsRequestTopicPartition{partition}},
+	}
+	response, err = client.Request(ctx, list)
+	listed, ok := response.(*kmsg.ListOffsetsResponse)
+	if err != nil || !ok || len(listed.Topics) != 1 || len(listed.Topics[0].Partitions) != 1 {
+		t.Fatalf("list fixture log end: %v", err)
+	}
+	return fetched.Groups[0].Topics[0].Partitions[0].Offset, listed.Topics[0].Partitions[0].Offset
 }
 
 func createEventIndex(

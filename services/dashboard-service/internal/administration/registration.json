@@ -36,6 +36,7 @@
     "privileges": ["index"]
   },
   "topic": "policy-registered",
+  "topicOwner": "infra",
   "consumerGroup": "dashboard-service",
   "cleanup": false
 }

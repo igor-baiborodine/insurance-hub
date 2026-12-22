@@ -141,7 +141,7 @@ leaving that owner active.
 
 ## Prepare ordinary registration resources
 
-Registration inspection and verification are read-only. Ensure creates only the accepted empty mapping, ordinary reader and writer identities, workload Secrets, Kafka CA Secret and topic when they are absent. It preserves compatible populated state, rejects foreign ownership or incompatible mappings and never seeds documents. Bind the exact catalog coordinates before running:
+Registration inspection and verification are read-only. Ensure creates only the accepted empty mapping, ordinary reader and writer identities, workload Secrets and Kafka CA Secret when they are absent. Every operation requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to `k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is absent; run `make kafka-topics-deploy` first. It preserves compatible populated state, rejects foreign ownership or incompatible mappings and never seeds documents. Bind the exact catalog coordinates before running:
 
 ```sh
 make -C services/dashboard-service registration-inspect
@@ -152,10 +152,12 @@ make -C services/dashboard-service registration-verify
 ```
 
 The owners require two matching Kafka metadata/progress snapshots and the exact ordinary index and
-identities. When the consumer group exists, every topic partition must have an in-range committed
-offset. The owner does not initialize a missing `dashboard-service` consumer group; worker
-activation requires committed progress prepared outside this administration scope. The disposable
-smoke initializes only its isolated group. Provisioning must preserve the initial document count.
+identities. When the consumer group exists, every topic partition must report its progress. A
+partition without a committed offset, or with one outside the log, is valid. The owner does not
+create the `dashboard-service` consumer group, and worker activation does not need one: a worker
+without a committed position, or with one outside the log, starts from the earliest retained
+offset.
+Provisioning must preserve the initial document count.
 Registration administration has no destructive command.
 
 ## Deploy to local development
@@ -321,9 +323,8 @@ Dashboard resource name, source revision, image reference/digest, Secret shape, 
 index/identity, Kafka topic/group or current Flux owner differs from the recorded candidate. Stop
 after mutation for a placeholder/mismatched runtime identity, an unexpected ready Pod, failed
 business probe or port-forwarded management health, ownership overlap, reader privilege expansion,
-a writer or worker that does not match the ordinary registration coordinates, unstable or
-out-of-range committed progress,
-an unexplained readiness failure or incomplete owned cleanup. Preserve the first failure and
+a writer or worker that does not match the ordinary registration coordinates, an active member
+in the registration group, an unexplained readiness failure or incomplete owned cleanup. Preserve the first failure and
 current source/image/resource identities before retrying.
 
 Use `go-svc-deploy-status SVC_NAME=dashboard` for the selected target before classifying stale
