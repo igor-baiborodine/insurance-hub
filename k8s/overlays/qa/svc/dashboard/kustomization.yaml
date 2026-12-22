@@ -12,8 +12,8 @@ resources:
 images:
   - name: insurance-hub-dashboard-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/dashboard-api
-    newTag: 1.7.7
-    digest: sha256:9629142c582714cadfd73316cb9a6451b42be2898d8798cb871588e2cc5122fb
+    newTag: 1.7.8
+    digest: sha256:31d4d6a5ded1976c8a28b9efb0b67224d0b616b6db76396961856e25f37457bb
 configMapGenerator:
   - name: dashboard-config
     behavior: merge
@@ -21,7 +21,7 @@ configMapGenerator:
       - OTEL_ENABLED=true
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - DEPLOYMENT_ENVIRONMENT=qa
-      - SERVICE_VERSION=git-43831aa8cd8e
+      - SERVICE_VERSION=git-0dca591adcd4
       - ELASTICSEARCH_URL=https://qa-elasticsearch-es-http.qa-data.svc:9200
       - ELASTICSEARCH_CA_FILE=/etc/dashboard/elasticsearch/ca.crt
       - EVENT_WORKERS_ENABLED=true
