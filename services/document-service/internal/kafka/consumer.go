@@ -267,7 +267,8 @@ func (worker *Worker) Check(ctx context.Context) error {
 
 // Run polls and processes one record at a time until cancellation. It commits each record only
 // after its document is generated or it is skipped as permanently malformed. A generation failure
-// holds the worker without a commit, so the record is redelivered after a restart.
+// holds the worker without a commit, so the record is redelivered after a restart. A detected log
+// truncation logs one fixed warning and polling continues.
 func (worker *Worker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
 		return errors.New("run Document registration worker: preflight is required")
@@ -281,8 +282,15 @@ func (worker *Worker) Run(ctx context.Context) error {
 			return nil
 		}
 		for _, fetchErr := range result.errors {
-			if !errors.Is(fetchErr, context.DeadlineExceeded) &&
-				!errors.Is(fetchErr, context.Canceled) {
+			var dataLoss *kgo.ErrDataLoss
+			switch {
+			case errors.Is(fetchErr, context.DeadlineExceeded),
+				errors.Is(fetchErr, context.Canceled):
+			case errors.As(fetchErr, &dataLoss):
+				// franz-go already resumes where the log diverged; the truncated records cannot
+				// be recovered from Kafka, so the worker keeps running and reports it once.
+				worker.logger.WarnContext(ctx, "kafka data loss detected")
+			default:
 				worker.logger.ErrorContext(ctx, "policy event fetch failed")
 			}
 		}

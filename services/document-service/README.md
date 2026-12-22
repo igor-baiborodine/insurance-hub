@@ -422,7 +422,9 @@ verifies the topic and that the group has no active member, acquires the consume
 stable assignment before readiness. Without a committed position, with one below the log start, or
 with one beyond the log end that carries no leader epoch, the worker starts from the earliest
 retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset; the
-warning carries no topic, group, partition, offset or error detail. The worker handles at most one
+warning carries no topic, group, partition, offset or error detail. A detected log truncation logs
+one equally fixed `kafka data loss detected` warning, and the worker keeps running from where the
+client resumed. The worker handles at most one
 record per poll and commits each record only after its document is generated or it is skipped as
 malformed. A generation failure stops the worker without a commit, and the service stops so a
 restart retries the same record; a commit failure also stops it, and the record may be handled
