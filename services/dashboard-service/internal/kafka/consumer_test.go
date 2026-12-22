@@ -414,7 +414,7 @@ func TestResetLogger_ReportsOnlyOffsetResetsWithFixedWarning(t *testing.T) {
 		kgo.LogLevelInfo,
 		"received OFFSET_OUT_OF_RANGE on the first fetch, resetting to the configured "+
 			"ConsumeResetOffset",
-		"topic", sentinel, "partition", int32(0), "prior_offset", int64(42),
+		"topic", sentinel, "partition", int32(0), "prior_offset", int64(9000000000042),
 	)
 	adapter.Log(
 		kgo.LogLevelWarn,
@@ -442,7 +442,8 @@ func TestResetLogger_ReportsOnlyOffsetResetsWithFixedWarning(t *testing.T) {
 			t.Fatalf("reset warning = %s, want only the fixed warning", line)
 		}
 	}
-	if strings.Contains(output.String(), sentinel) || strings.Contains(output.String(), "42") {
+	if strings.Contains(output.String(), sentinel) ||
+		strings.Contains(output.String(), "9000000000042") {
 		t.Fatalf("reset warning leaked franz-go values: %s", output.String())
 	}
 	if level := adapter.Level(); level != kgo.LogLevelInfo {
