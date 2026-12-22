@@ -95,6 +95,48 @@ func TestEventObserver_DistinguishesDisabledIdleInFlightFailedAndRecovered(t *te
 	assertEventWorkerMetrics(t, reader, 1, 0, 0)
 }
 
+func TestEventObserver_StartsCommitFailuresFromZeroBaseline(t *testing.T) {
+	// given
+	observer, reader, cleanup := newEventWorkerMetricFixture(t, true, time.Now)
+	defer cleanup()
+	before := collectCommitFailures(t, reader)
+
+	// when
+	observer.RecordCommitFailure(context.Background(), registrationEventType)
+
+	// then
+	if len(before) != 1 || before[registrationEventType] != 0 {
+		t.Fatalf("commit failure baseline = %v, want zero for the registered type", before)
+	}
+	if after := collectCommitFailures(t, reader); len(after) != 1 ||
+		after[registrationEventType] != 1 {
+		t.Fatalf("commit failures after one failure = %v", after)
+	}
+}
+
+func collectCommitFailures(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, item := range scope.Metrics {
+			if item.Name != "insurance_hub.document.event.commit.failures" {
+				continue
+			}
+			for _, point := range item.Data.(metricdata.Sum[int64]).DataPoints {
+				value, _ := point.Attributes.Value(
+					"insurance_hub.document.event.type",
+				)
+				counts[value.AsString()] += point.Value
+			}
+		}
+	}
+	return counts
+}
+
 func newEventWorkerMetricFixture(
 	t *testing.T,
 	enabled bool,
