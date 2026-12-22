@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -254,7 +255,8 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		}
 		assertOffset(t, ctx, kafka.client, 4)
 		assertRegistrationCounts(t, ctx, database, later.Key, 0, 0)
-		restarted := qualificationWorker(t, kafka, registrations, observer)
+		recorder := &recordingOperation{next: registrations}
+		restarted := qualificationWorker(t, kafka, recorder, observer)
 		if err := runWorker(t, ctx, restarted); !errors.Is(
 			err,
 			paymentkafka.ErrRegistrationHeld,
@@ -262,6 +264,14 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 			t.Fatalf("restarted held worker error = %v", err)
 		}
 		assertOffset(t, ctx, kafka.client, 4)
+		// Only the held record at the committed offset is handled: the restart resumes from
+		// committed progress and replays none of offsets 0-3.
+		if premiums := recorder.premiums(); !slices.Equal(premiums, []string{"121.00"}) {
+			t.Fatalf(
+				"restarted worker handled premiums %v, want only the held record",
+				premiums,
+			)
+		}
 	})
 
 	t.Run("out-of-range progress replays from the earliest offset", func(t *testing.T) {
@@ -357,6 +367,30 @@ func (operation *cancelAfterSuccess) RegisterPolicy(
 	}
 	operation.cancel()
 	return nil
+}
+
+// recordingOperation records the premium of each registration it passes on, which tells the
+// held registration apart from the original one with the same policy number.
+type recordingOperation struct {
+	next    registrationOperation
+	mu      sync.Mutex
+	handled []string
+}
+
+func (operation *recordingOperation) RegisterPolicy(
+	ctx context.Context,
+	registration application.PolicyRegistration,
+) error {
+	operation.mu.Lock()
+	operation.handled = append(operation.handled, registration.Premium)
+	operation.mu.Unlock()
+	return operation.next.RegisterPolicy(ctx, registration)
+}
+
+func (operation *recordingOperation) premiums() []string {
+	operation.mu.Lock()
+	defer operation.mu.Unlock()
+	return slices.Clone(operation.handled)
 }
 
 type blockingFailure struct {
