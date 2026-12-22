@@ -54,6 +54,7 @@ type compatibilityFixture struct {
 type kafkaFixture struct {
 	*kafkafixture.Fixture
 	client *kgo.Client
+	logs   bytes.Buffer
 }
 
 func TestRun_PaymentRegistrationWorker(t *testing.T) {
@@ -62,7 +63,6 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	defer cancel()
 	kafka := newKafkaFixture(t, ctx)
 	registration := loadCompatibilityRegistration(t)
-	commitOffset(t, ctx, kafka.client, 0)
 
 	database := postgresfixture.New(t, ctx)
 	database.Call(t, ctx, "migrate", "version=1")
@@ -91,6 +91,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	}
 
 	// when
+	// The disposable broker has no group or committed progress before the first start.
 	produce(t, ctx, kafka.client, registration)
 	worker := qualificationWorker(t, kafka, registrations, observer)
 	runWorkerUntilOffset(t, ctx, worker, kafka.client, 1)
@@ -263,6 +264,52 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		assertOffset(t, ctx, kafka.client, 4)
 	})
 
+	t.Run("out-of-range progress replays from the earliest offset", func(t *testing.T) {
+		// given
+		durable := readRegistration(t, ctx, database, registration.Key)
+		interrupted := readRegistration(t, ctx, database, "SYN-442-INTERRUPTED")
+		waitForInactiveGroup(t, ctx, kafka.client)
+		commitOffset(t, ctx, kafka.client, 1006)
+		kafka.logs.Reset()
+		worker := qualificationWorker(t, kafka, registrations, observer)
+
+		// when
+		runErr := runWorker(t, ctx, worker)
+
+		// then
+		if !errors.Is(runErr, paymentkafka.ErrRegistrationHeld) {
+			t.Fatalf("replayed worker error = %v, want the held record", runErr)
+		}
+		assertOffset(t, ctx, kafka.client, 4)
+		if replayed := readRegistration(
+			t,
+			ctx,
+			database,
+			registration.Key,
+		); replayed != durable {
+			t.Fatal("earliest replay changed account identity or debit")
+		}
+		if replayed := readRegistration(
+			t,
+			ctx,
+			database,
+			"SYN-442-INTERRUPTED",
+		); replayed != interrupted {
+			t.Fatal("earliest replay changed account identity or debit")
+		}
+		assertRegistrationCounts(t, ctx, database, "SYN-442-ROLLBACK", 1, 1)
+		logs := kafka.logs.String()
+		if strings.Count(logs, "kafka offset reset to earliest") != 1 ||
+			strings.Count(strings.TrimSpace(logs), "\n") != 0 {
+			t.Fatalf("reset logs = %q, want one fixed warning", logs)
+		}
+		for _, private := range []string{kafkaTopic, kafkaGroup, registration.Key, "1006"} {
+			if strings.Contains(logs, private) {
+				t.Fatalf("reset warning exposes %q", private)
+			}
+		}
+	})
+
 	for _, private := range []string{
 		registration.Key,
 		"SYN-442-ROLLBACK",
@@ -365,8 +412,9 @@ func newQualificationWorker(
 				ClientID: "payment-registration-qualification",
 				CACert:   kafka.CACert,
 			},
-			Group: kafkaGroup, Observe: observer.Start,
-			CommitFailure: observer.RecordCommitFailure,
+			Group:   kafkaGroup,
+			Logger:  slog.New(slog.NewTextHandler(&kafka.logs, nil)),
+			Observe: observer.Start, CommitFailure: observer.RecordCommitFailure,
 		},
 		handler,
 	)
@@ -474,14 +522,16 @@ func kafkaOptions(t *testing.T, fixture *kafkaFixture) []kgo.Opt {
 
 func commitOffset(t *testing.T, ctx context.Context, client *kgo.Client, offset int64) {
 	t.Helper()
+	// The default leader epoch (-1) makes the broker report OFFSET_OUT_OF_RANGE instead of a
+	// truncation, so the client takes its configured reset.
+	partition := kmsg.NewOffsetCommitRequestTopicPartition()
+	partition.Offset = offset
 	request := kmsg.NewPtrOffsetCommitRequest()
 	request.Group = kafkaGroup
 	request.Topics = []kmsg.OffsetCommitRequestTopic{
 		{
-			Topic: kafkaTopic,
-			Partitions: []kmsg.OffsetCommitRequestTopicPartition{
-				{Partition: 0, Offset: offset},
-			},
+			Topic:      kafkaTopic,
+			Partitions: []kmsg.OffsetCommitRequestTopicPartition{partition},
 		},
 	}
 	response, err := client.Request(ctx, request)
@@ -489,7 +539,7 @@ func commitOffset(t *testing.T, ctx context.Context, client *kgo.Client, offset 
 	if err != nil || !ok || len(committed.Topics) != 1 ||
 		len(committed.Topics[0].Partitions) != 1 ||
 		committed.Topics[0].Partitions[0].ErrorCode != 0 {
-		t.Fatalf("initialize disposable group progress: %v", err)
+		t.Fatalf("commit disposable group progress: %v", err)
 	}
 }
 

@@ -1,9 +1,12 @@
 package kafka
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -233,71 +237,58 @@ func TestWorker_PreflightUnreachableBrokerFailsWithinDeadline(t *testing.T) {
 	}
 }
 
-func TestVerifyCommittedProgress_RequiresStableCompleteInRangeSnapshot(t *testing.T) {
+func TestVerifyStartable_RequiresTopicAndInactiveGroupOnly(t *testing.T) {
 	tests := []struct {
-		name      string
-		client    progressRequestClient
-		wantError string
+		name         string
+		client       startRequestClient
+		wantError    string
+		wantRequests []string
 	}{
 		{
-			name: "commit at log start",
-			client: progressRequestClient{
-				start: 4, committed: 4, end: 8,
+			name:         "inactive group without committed progress",
+			client:       startRequestClient{},
+			wantRequests: []string{"metadata", "describe-groups"},
+		},
+		{
+			name:         "group not created yet",
+			client:       startRequestClient{missingGroup: true},
+			wantRequests: []string{"metadata", "describe-groups"},
+		},
+		{
+			name: "group describe failure",
+			client: startRequestClient{
+				groupError: kerr.GroupAuthorizationFailed.Code,
+			},
+			wantError:    "group is not inactive",
+			wantRequests: []string{"metadata", "describe-groups"},
+		},
+		{
+			name:   "coordinator becomes available",
+			client: startRequestClient{unavailable: 2},
+			wantRequests: []string{
+				"metadata", "describe-groups", "describe-groups", "describe-groups",
 			},
 		},
 		{
-			name: "commit at log end",
-			client: progressRequestClient{
-				start: 0, committed: 8, end: 8,
-			},
+			name:         "active member",
+			client:       startRequestClient{active: true},
+			wantError:    "group is not inactive",
+			wantRequests: []string{"metadata", "describe-groups"},
 		},
 		{
-			name: "active member",
-			client: progressRequestClient{
-				start: 0, committed: 4, end: 8, active: true,
-			},
-			wantError: "group is not inactive",
-		},
-		{
-			name: "missing commit",
-			client: progressRequestClient{
-				start: 0, committed: -1, end: 8,
-			},
-			wantError: "missing group commit",
-		},
-		{
-			name: "changed commit",
-			client: progressRequestClient{
-				start: 0, committed: 4, end: 8, secondCommitBy: 1,
-			},
-			wantError: "Kafka progress changed",
-		},
-		{
-			name: "commit below log start",
-			client: progressRequestClient{
-				start: 4, committed: 3, end: 8,
-			},
-			wantError: "invalid committed progress",
-		},
-		{
-			name: "commit above log end",
-			client: progressRequestClient{
-				start: 0, committed: 9, end: 8,
-			},
-			wantError: "invalid committed progress",
+			name:         "missing topic",
+			client:       startRequestClient{missingTopic: true},
+			wantError:    "topic unavailable",
+			wantRequests: []string{"metadata"},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			// given
 			client := test.client
 
 			// when
-			err := verifyCommittedProgress(
-				t.Context(),
-				&client,
-				topic,
-				"payment-qualification",
-			)
+			err := verifyStartable(t.Context(), &client, topic, "payment-qualification")
 
 			// then
 			if test.wantError == "" && err != nil {
@@ -306,19 +297,97 @@ func TestVerifyCommittedProgress_RequiresStableCompleteInRangeSnapshot(t *testin
 			if test.wantError != "" &&
 				(err == nil || !strings.Contains(err.Error(), test.wantError)) {
 				t.Fatalf(
-					"verifyCommittedProgress() error = %v, want %q",
+					"verifyStartable() error = %v, want %q",
 					err,
 					test.wantError,
+				)
+			}
+			if !slices.Equal(client.requests, test.wantRequests) {
+				t.Fatalf(
+					"verifyStartable() requests = %v, want %v",
+					client.requests,
+					test.wantRequests,
 				)
 			}
 		})
 	}
 }
 
+func TestVerifyStartable_StopsRetryingAtDeadline(t *testing.T) {
+	// given
+	client := startRequestClient{unavailable: 1000}
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+
+	// when
+	err := verifyStartable(ctx, &client, topic, "payment-qualification")
+
+	// then
+	if err == nil || !strings.Contains(err.Error(), "group coordinator unavailable") {
+		t.Fatalf("verifyStartable() error = %v, want coordinator unavailable", err)
+	}
+}
+
+func TestResetLogger_ReportsOnlyOffsetResetsWithFixedWarning(t *testing.T) {
+	// given
+	var output bytes.Buffer
+	// Dropping the timestamp keeps its digits out of the leak check.
+	handler := slog.NewJSONHandler(&output, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if attr.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return attr
+		},
+	})
+	adapter := resetLogger{logger: slog.New(handler)}
+	sentinel := "SENTINEL-550"
+
+	// when
+	adapter.Log(
+		kgo.LogLevelInfo,
+		"received OFFSET_OUT_OF_RANGE on the first fetch, resetting to the configured "+
+			"ConsumeResetOffset",
+		"topic", sentinel, "partition", int32(0), "prior_offset", int64(42),
+	)
+	adapter.Log(
+		kgo.LogLevelWarn,
+		"received OFFSET_OUT_OF_RANGE while consuming; either you were consuming too slowly",
+		"topic",
+		sentinel,
+		"err",
+		errors.New(sentinel),
+	)
+	adapter.Log(kgo.LogLevelError, "fetch failed", "topic", sentinel, "err", sentinel)
+	adapter.Log(kgo.LogLevelInfo, "assigning partitions", "group", sentinel)
+
+	// then
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("reset warnings = %d, want 2: %s", len(lines), output.String())
+	}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if len(record) != 2 || record["level"] != "WARN" ||
+			record["msg"] != "kafka offset reset to earliest" {
+			t.Fatalf("reset warning = %s, want only the fixed warning", line)
+		}
+	}
+	if strings.Contains(output.String(), sentinel) || strings.Contains(output.String(), "42") {
+		t.Fatalf("reset warning leaked franz-go values: %s", output.String())
+	}
+	if level := adapter.Level(); level != kgo.LogLevelInfo {
+		t.Fatalf("Level() = %v, want info", level)
+	}
+}
+
 func TestRegistrationWorker_PreflightConstructsConsumerOnlyAfterGuard(t *testing.T) {
 	// given
 	consumer := &fakeConsumer{}
-	inspector := &progressRequestClient{start: 0, committed: 4, end: 4}
+	inspector := &startRequestClient{}
 	factory := &fakeClientFactory{inspector: inspector, consumer: consumer}
 	worker, err := newRegistrationWorker(
 		registrationSettings(t),
@@ -373,36 +442,25 @@ func TestNewRegistrationWorker_RequiresFixedTopicAndHandler(t *testing.T) {
 func TestRegistrationWorker_PreflightNeverConstructsConsumerWhenGuardFails(t *testing.T) {
 	tests := []struct {
 		name      string
-		inspector *progressRequestClient
+		inspector *startRequestClient
 		wantError string
 	}{
 		{
-			name: "active group",
-			inspector: &progressRequestClient{
-				start: 0, committed: 4, end: 4, active: true,
+			name:      "active group",
+			inspector: &startRequestClient{active: true},
+			wantError: "group is not inactive",
+		},
+		{
+			name: "group describe failure",
+			inspector: &startRequestClient{
+				groupError: kerr.GroupAuthorizationFailed.Code,
 			},
 			wantError: "group is not inactive",
 		},
 		{
-			name: "missing commit",
-			inspector: &progressRequestClient{
-				start: 0, committed: -1, end: 4,
-			},
-			wantError: "missing group commit",
-		},
-		{
-			name: "changed commit",
-			inspector: &progressRequestClient{
-				start: 0, committed: 4, end: 5, secondCommitBy: 1,
-			},
-			wantError: "Kafka progress changed",
-		},
-		{
-			name: "out of range commit",
-			inspector: &progressRequestClient{
-				start: 0, committed: 5, end: 4,
-			},
-			wantError: "invalid committed progress",
+			name:      "missing topic",
+			inspector: &startRequestClient{missingTopic: true},
+			wantError: "topic unavailable",
 		},
 	}
 	for _, test := range tests {
@@ -460,7 +518,7 @@ func TestRegistrationWorker_PreflightFailsClosedWithoutUsableClients(t *testing.
 		{
 			name: "consumer construction failure",
 			factory: &fakeClientFactory{
-				inspector:   &progressRequestClient{start: 0, committed: 4, end: 4},
+				inspector:   &startRequestClient{},
 				consumerErr: errors.New("synthetic consumer failure"),
 			},
 			wantError: "create Kafka consumer",
@@ -468,7 +526,7 @@ func TestRegistrationWorker_PreflightFailsClosedWithoutUsableClients(t *testing.
 		{
 			name: "missing consumer",
 			factory: &fakeClientFactory{
-				inspector: &progressRequestClient{start: 0, committed: 4, end: 4},
+				inspector: &startRequestClient{},
 			},
 			wantError: "consumer is required",
 		},
@@ -721,22 +779,33 @@ func TestRegistrationWorker_CommitFailureStopsLaterRecord(t *testing.T) {
 	}
 }
 
-type progressRequestClient struct {
-	start          int64
-	committed      int64
-	end            int64
-	active         bool
-	secondCommitBy int64
-	commitReads    int
-	closed         bool
+type startRequestClient struct {
+	active       bool
+	missingGroup bool
+	groupError   int16
+	unavailable  int
+	missingTopic bool
+	requests     []string
+	closed       bool
 }
 
-func (client *progressRequestClient) Request(
+func (client *startRequestClient) Request(
 	_ context.Context,
 	request kmsg.Request,
 ) (kmsg.Response, error) {
 	switch typed := request.(type) {
 	case *kmsg.MetadataRequest:
+		client.requests = append(client.requests, "metadata")
+		if client.missingTopic {
+			return &kmsg.MetadataResponse{Topics: []kmsg.MetadataResponseTopic{
+				{
+					Topic: kmsg.StringPtr(
+						topic,
+					),
+					ErrorCode: kerr.UnknownTopicOrPartition.Code,
+				},
+			}}, nil
+		}
 		return &kmsg.MetadataResponse{Topics: []kmsg.MetadataResponseTopic{{
 			Topic: kmsg.StringPtr(topic),
 			Partitions: []kmsg.MetadataResponseTopicPartition{{
@@ -744,47 +813,42 @@ func (client *progressRequestClient) Request(
 			}},
 		}}}, nil
 	case *kmsg.DescribeGroupsRequest:
+		client.requests = append(client.requests, "describe-groups")
+		if client.unavailable > 0 {
+			client.unavailable--
+			return &kmsg.DescribeGroupsResponse{
+				Groups: []kmsg.DescribeGroupsResponseGroup{
+					{
+						Group:     typed.Groups[0],
+						ErrorCode: kerr.CoordinatorNotAvailable.Code,
+					},
+				},
+			}, nil
+		}
 		members := []kmsg.DescribeGroupsResponseGroupMember(nil)
 		if client.active {
 			members = append(members, kmsg.DescribeGroupsResponseGroupMember{
 				MemberID: "active",
 			})
 		}
-		return &kmsg.DescribeGroupsResponse{Groups: []kmsg.DescribeGroupsResponseGroup{{
-			Group: typed.Groups[0], State: "Empty", Members: members,
-		}}}, nil
-	case *kmsg.OffsetFetchRequest:
-		offset := client.committed
-		if client.commitReads > 0 {
-			offset += client.secondCommitBy
+		errorCode := client.groupError
+		if client.missingGroup {
+			errorCode = kerr.GroupIDNotFound.Code
 		}
-		client.commitReads++
-		return &kmsg.OffsetFetchResponse{Groups: []kmsg.OffsetFetchResponseGroup{{
-			Group: "payment-qualification",
-			Topics: []kmsg.OffsetFetchResponseGroupTopic{{
-				Topic: topic,
-				Partitions: []kmsg.OffsetFetchResponseGroupTopicPartition{{
-					Partition: 0, Offset: offset,
-				}},
-			}},
-		}}}, nil
-	case *kmsg.ListOffsetsRequest:
-		offset := client.start
-		if typed.Topics[0].Partitions[0].Timestamp == -1 {
-			offset = client.end
-		}
-		return &kmsg.ListOffsetsResponse{Topics: []kmsg.ListOffsetsResponseTopic{{
-			Topic: topic,
-			Partitions: []kmsg.ListOffsetsResponseTopicPartition{{
-				Partition: 0, Offset: offset,
-			}},
-		}}}, nil
+		return &kmsg.DescribeGroupsResponse{Groups: []kmsg.DescribeGroupsResponseGroup{
+			{
+				Group:     typed.Groups[0],
+				ErrorCode: errorCode,
+				State:     "Empty",
+				Members:   members,
+			},
+		}}, nil
 	default:
 		return nil, errors.New("unexpected request")
 	}
 }
 
-func (client *progressRequestClient) Close() { client.closed = true }
+func (client *startRequestClient) Close() { client.closed = true }
 
 type fakeClientFactory struct {
 	inspector     requestClient
@@ -921,7 +985,8 @@ func registrationSettings(t *testing.T) RegistrationSettings {
 			Topic:   topic, ClientID: "payment-registration-consumer",
 			CACert: testCertificate(t),
 		},
-		Group: "payment-qualification",
+		Group:  "payment-qualification",
+		Logger: slog.New(slog.DiscardHandler),
 	}
 }
 

@@ -336,9 +336,11 @@ HTTP_ADDR=127.0.0.1:0 GRPC_ADDR=127.0.0.1:0 HEALTH_ADDR=127.0.0.1:0 make run
 
 Startup also requires the PostgreSQL, MinIO and Kafka settings above and reachable dependencies.
 A failed check stops startup before readiness with an error that names PostgreSQL, MinIO or Kafka.
-The deployed default remains metadata-only. Explicit consuming mode first verifies inactive,
-stable committed positions, constructs the registration use case and starts its worker before
-readiness; it never initializes, resets or skips progress.
+The deployed default remains metadata-only. Explicit consuming mode first verifies the topic and
+that the group has no active member, constructs the registration use case and starts its worker
+before readiness. Without a committed position, or with one outside the log, the worker starts from
+the earliest retained offset and logs one fixed `kafka offset reset to earliest` warning for a
+reset; the warning carries no topic, group, partition, offset or error detail.
 
 The business HTTP, gRPC and management defaults are `127.0.0.1:8080`, `127.0.0.1:9090` and
 `127.0.0.1:8081`. Management exposes only `GET /livez` and `GET /readyz`. Startup marks readiness
@@ -403,7 +405,7 @@ primitives.
 | `cmd/migrate`, `internal/administration` | Operator-run `migrate`/`status` against one protected target enrollment: target identity checks, an advisory lock, the versioned schema and its history in one transaction, and exact schema inspection. |
 | `internal/application` | Account-list, current-UTC-business-date balance, idempotent policy-registration and whole-file bank-statement validation, posting and archive-recovery use cases plus their storage ports and classified failures. |
 | `internal/postgres`, `internal/objectstore` | sqlc-backed account reads, atomic registration/debit and statement receipt/credit state transitions on the verified PostgreSQL writer pool, plus bounded `payments-import` snapshots and digest-guarded processed-copy/source reconciliation. |
-| `internal/kafka` | TLS registration-topic metadata client and opt-in group worker with stable-progress preflight, strict event decoding and commit-after-storage ordering. |
+| `internal/kafka` | TLS registration-topic metadata client and opt-in group worker with an inactive-group preflight, earliest start, strict event decoding and commit-after-storage ordering. |
 | `internal/importer` | One non-overlapping UTC scheduler that resumes durable postings from processed objects, discovers eligible source keys through the current business date, and emits bounded tick outcomes. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated Payment registration, account projection, request validation, deadlines, size limits, safe status mapping and final-status observation. |
@@ -457,8 +459,8 @@ At startup, composition opens and checks PostgreSQL and MinIO, reads the Kafka C
 either the metadata client or the explicitly enabled registration worker. It also constructs the
 statement scheduler only when explicitly enabled, binds all listeners, starts gRPC, derives the
 same-process client target from the bound address and waits for that channel, PostgreSQL, MinIO,
-Kafka and enabled workers to be ready. Consuming mode starts only after its committed positions
-pass preflight. The enabled statement scheduler runs an immediate tick, then serializes ticks.
+Kafka and enabled workers to be ready. Consuming mode starts only after the topic and inactive
+group pass preflight. The enabled statement scheduler runs an immediate tick, then serializes ticks.
 Each acquired client is registered for cleanup before the next is constructed, so a partial
 startup releases what it already opened. An HTTP account read obtains a bounded HTTP server span,
 uses the generated client across the instrumented connection, obtains client and server spans,

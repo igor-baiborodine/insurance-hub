@@ -423,6 +423,7 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 	if workerSettings.Group != "payment-service" ||
 		workerSettings.ClientID != "payment-service" ||
 		workerSettings.Topic != "policy-registered" || workerSettings.Observe == nil ||
+		workerSettings.Logger == nil ||
 		workerSettings.CommitFailure == nil {
 		t.Fatalf("registration worker settings = %+v", workerSettings)
 	}

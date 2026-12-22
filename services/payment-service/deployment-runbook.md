@@ -30,7 +30,7 @@ port 8081. There is no public Payment ingress or workload token.
 
 Before readiness, the service checks PostgreSQL as `go_payment_writer`, lists at most one key
 in `payments-import`, and verifies Kafka topic metadata. When the registration worker is
-enabled, it also checks the serving group's committed progress before consuming. Deploy one
+enabled, it also checks that the serving group has no active member before consuming. Deploy one
 serving replica. The Deployment uses `Recreate`, so the statement importer and the registration
 worker, the only member of its consumer group, never overlap. Changes to worker flags
 require a new Pod. Deployment verification checks that the running process reported both
@@ -196,9 +196,11 @@ anything else.
 ### Registration progress and held records
 
 For normal service operation, set `EVENT_WORKERS_ENABLED=true` and leave `KAFKA_GROUP` unset
-to select `payment-service`. Preflight requires an inactive group with stable committed
-positions. Missing or out-of-range offsets stop startup. Do not initialize, reset or skip Kafka
-progress to make a check pass.
+to select `payment-service`. Preflight requires the topic and no active group member. The
+group needs no prepared progress: without a committed position, or with one outside the log, the
+worker starts from the earliest retained offset and logs one fixed `kafka offset reset to earliest`
+warning for a reset. Replayed registrations create no second account or debit. Do not initialize,
+reset or skip Kafka progress manually.
 
 A held registration or uncertain Kafka acknowledgement withdraws readiness and terminates the
 serving process. Diagnose it from the fixed `policy registration completed` outcome (`held` or
