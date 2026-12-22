@@ -427,6 +427,34 @@ def test_event_worker_traverses_owned_kafka(tmp_path):
         )
 
 
+def test_event_worker_traverses_owned_kafka_after_out_of_range_commit(tmp_path):
+    binary = Path(os.environ["EVENT_TEST_OUTPUT"])
+    assert binary.is_file(), "build the event integration test before integration"
+    with kafka_server(tmp_path) as (port, ca):
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "DOCUMENT_TEST_KAFKA_BROKERS": f"127.0.0.1:{port}",
+                "DOCUMENT_TEST_KAFKA_TOPIC": "policy-registered",
+                "DOCUMENT_TEST_KAFKA_GROUP": "document-c09-disposable-issue-550",
+                "DOCUMENT_TEST_KAFKA_CA_FILE": str(ca),
+            }
+        )
+        output = run(
+            [
+                str(binary),
+                "-test.v",
+                "-test.run",
+                "^TestEventWorkerIntegration_ResumesAtEarliestAfterOutOfRangeCommit$",
+            ],
+            environment=environment,
+            timeout=120,
+        )
+        assert (
+            "--- PASS: TestEventWorkerIntegration_ResumesAtEarliestAfterOutOfRangeCommit" in output
+        )
+
+
 class ContainerizedMinioCommands(resources.Commands):
     """Run the fixture client from a pinned image without a host mc dependency."""
 

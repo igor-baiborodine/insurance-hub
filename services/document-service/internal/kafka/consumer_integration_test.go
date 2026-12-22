@@ -48,8 +48,8 @@ func TestEventWorkerIntegration_ResumesAfterMalformedRecordWithoutReplay(t *test
 	}
 	t.Cleanup(producer.Close)
 	waitForIntegrationKafka(t, ctx, producer)
+	// The disposable broker has no group or committed progress before the first start.
 	createIntegrationTopic(t, ctx, producer, topic)
-	initializeIntegrationProgress(t, ctx, producer, topic, group)
 
 	renderer := &integrationRenderer{}
 	uploader := &integrationUploader{}
@@ -63,7 +63,7 @@ func TestEventWorkerIntegration_ResumesAfterMalformedRecordWithoutReplay(t *test
 		ClientID: "policy-registered-document-listener", CACert: caCertificate,
 		EventType: "registered",
 	}
-	worker := newIntegrationWorker(t, ctx, settings, generation)
+	worker := newIntegrationWorker(t, ctx, settings, generation, discardIntegrationLogger)
 	workerCtx, cancelWorker := context.WithCancel(ctx)
 	workerResult := make(chan error, 1)
 	go func() { workerResult <- worker.Run(workerCtx) }()
@@ -73,10 +73,10 @@ func TestEventWorkerIntegration_ResumesAfterMalformedRecordWithoutReplay(t *test
 	produceIntegrationRecord(t, ctx, producer, topic, "SYN-363-A", registrationFor("SYN-363-A"))
 	produceIntegrationRecord(t, ctx, producer, topic, "SYN-363-B", registrationFor("SYN-363-B"))
 	waitForIntegrationWrites(t, ctx, metadata.written, 2)
+	waitForIntegrationCommittedOffset(t, ctx, producer, topic, group, 2)
 	stopIntegrationWorker(t, cancelWorker, workerResult, worker)
-	requireIntegrationCommittedOffset(t, ctx, producer, topic, group, 2)
 
-	restarted := newIntegrationWorker(t, ctx, settings, generation)
+	restarted := newIntegrationWorker(t, ctx, settings, generation, discardIntegrationLogger)
 	restartCtx, cancelRestart := context.WithCancel(ctx)
 	restartResult := make(chan error, 1)
 	go func() { restartResult <- restarted.Run(restartCtx) }()
@@ -84,8 +84,8 @@ func TestEventWorkerIntegration_ResumesAfterMalformedRecordWithoutReplay(t *test
 	produceIntegrationRecord(t, ctx, producer, topic, "OTHER", validRegistration)
 	produceIntegrationRecord(t, ctx, producer, topic, "SYN-363-C", registrationFor("SYN-363-C"))
 	waitForIntegrationWrites(t, ctx, metadata.written, 1)
+	waitForIntegrationCommittedOffset(t, ctx, producer, topic, group, 4)
 	stopIntegrationWorker(t, cancelRestart, restartResult, restarted)
-	requireIntegrationCommittedOffset(t, ctx, producer, topic, group, 4)
 
 	// then
 	wantKeys := []string{
@@ -108,6 +108,139 @@ func TestEventWorkerIntegration_ResumesAfterMalformedRecordWithoutReplay(t *test
 	if got := metadata.values(); !slices.Equal(got, wantMetadata) {
 		t.Fatalf("metadata writes = %v", got)
 	}
+}
+
+func TestEventWorkerIntegration_ResumesAtEarliestAfterOutOfRangeCommit(t *testing.T) {
+	// given
+	broker := requiredIntegrationSetting(t, "DOCUMENT_TEST_KAFKA_BROKERS")
+	topic := requiredIntegrationSetting(t, "DOCUMENT_TEST_KAFKA_TOPIC")
+	group := requiredIntegrationSetting(t, "DOCUMENT_TEST_KAFKA_GROUP")
+	caCertificate, err := os.ReadFile(
+		requiredIntegrationSetting(t, "DOCUMENT_TEST_KAFKA_CA_FILE"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	producer, err := kgo.NewClient(integrationTLSOptions(t, broker, caCertificate)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(producer.Close)
+	waitForIntegrationKafka(t, ctx, producer)
+	createIntegrationTopic(t, ctx, producer, topic)
+	renderer := &integrationRenderer{}
+	uploader := &integrationUploader{}
+	metadata := &integrationMetadata{written: make(chan struct{}, 8)}
+	generation, err := application.NewGenerateDocument(renderer, uploader, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := Settings{
+		Brokers: []string{broker}, Group: group, Topic: topic,
+		ClientID: "policy-registered-document-listener", CACert: caCertificate,
+		EventType: "registered",
+	}
+	produceIntegrationRecord(t, ctx, producer, topic, "SYN-550-A", registrationFor("SYN-550-A"))
+	produceIntegrationRecord(t, ctx, producer, topic, "SYN-550-B", registrationFor("SYN-550-B"))
+	runIntegrationWorkerUntil(
+		t, ctx, producer, settings, generation, discardIntegrationLogger, metadata, 2, 2,
+	)
+
+	// when
+	// A commit beyond the log end resumes from the earliest retained offset.
+	commitIntegrationOffset(t, ctx, producer, topic, group, 1002)
+	var beyondEnd lockedBuffer
+	runIntegrationWorkerUntil(
+		t, ctx, producer, settings, generation,
+		slog.New(slog.NewTextHandler(&beyondEnd, nil)), metadata, 2, 2,
+	)
+	// A commit below the log start resumes from the new log start.
+	deleteIntegrationRecordsBefore(t, ctx, producer, topic, 2)
+	produceIntegrationRecord(t, ctx, producer, topic, "SYN-550-C", registrationFor("SYN-550-C"))
+	commitIntegrationOffset(t, ctx, producer, topic, group, 0)
+	var belowStart lockedBuffer
+	runIntegrationWorkerUntil(
+		t, ctx, producer, settings, generation,
+		slog.New(slog.NewTextHandler(&belowStart, nil)), metadata, 1, 3,
+	)
+
+	// then
+	wantKeys := []string{
+		"2026/02/SYN-550-A.pdf",
+		"2026/02/SYN-550-B.pdf",
+		"2026/02/SYN-550-A.pdf",
+		"2026/02/SYN-550-B.pdf",
+		"2026/02/SYN-550-C.pdf",
+	}
+	if renderer.count() != 5 || !slices.Equal(uploader.keys(), wantKeys) {
+		t.Fatalf(
+			"generation effects = renders:%d uploads:%v",
+			renderer.count(),
+			uploader.keys(),
+		)
+	}
+	for name, logs := range map[string]string{
+		"beyond the log end":  beyondEnd.String(),
+		"below the log start": belowStart.String(),
+	} {
+		if strings.Count(logs, "kafka offset reset to earliest") != 1 ||
+			strings.Count(strings.TrimSpace(logs), "\n") != 0 {
+			t.Fatalf("%s reset logs = %q, want one fixed warning", name, logs)
+		}
+		for _, private := range []string{topic, group, "SYN-550", "1002"} {
+			if strings.Contains(logs, private) {
+				t.Fatalf("%s reset warning exposes %q", name, private)
+			}
+		}
+	}
+}
+
+// runIntegrationWorkerUntil starts a worker, waits for the given number of generated documents
+// and for the committed offset, then stops it, so a stop cannot cancel the last commit.
+func runIntegrationWorkerUntil(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	settings Settings,
+	generation *application.GenerateDocument,
+	logger *slog.Logger,
+	metadata *integrationMetadata,
+	writes int,
+	committed int64,
+) {
+	t.Helper()
+	worker := newIntegrationWorker(t, ctx, settings, generation, logger)
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	workerResult := make(chan error, 1)
+	go func() { workerResult <- worker.Run(workerCtx) }()
+	checkIntegrationWorker(t, ctx, worker)
+	waitForIntegrationWrites(t, ctx, metadata.written, writes)
+	waitForIntegrationCommittedOffset(
+		t, ctx, client, settings.Topic, settings.Group, committed,
+	)
+	stopIntegrationWorker(t, cancelWorker, workerResult, worker)
+}
+
+var discardIntegrationLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// lockedBuffer collects franz-go log output written from client goroutines.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (buffer *lockedBuffer) Write(data []byte) (int, error) {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.buffer.Write(data)
+}
+
+func (buffer *lockedBuffer) String() string {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.buffer.String()
 }
 
 func registrationFor(number string) string {
@@ -180,13 +313,13 @@ func TestEventWorkerIntegration_GeneratesRetrievableDocument(t *testing.T) {
 	}
 	t.Cleanup(producer.Close)
 	waitForIntegrationKafka(t, ctx, producer)
+	// The disposable broker has no group or committed progress before the first start.
 	createIntegrationTopic(t, ctx, producer, topic)
-	initializeIntegrationProgress(t, ctx, producer, topic, group)
 	worker := newIntegrationWorker(t, ctx, Settings{
 		Brokers: []string{broker}, Group: group, Topic: topic,
 		ClientID: "policy-registered-document-listener", CACert: caCertificate,
 		EventType: "registered",
-	}, generation)
+	}, generation, discardIntegrationLogger)
 	workerCtx, cancelWorker := context.WithCancel(ctx)
 	workerResult := make(chan error, 1)
 	go func() { workerResult <- worker.Run(workerCtx) }()
@@ -248,13 +381,10 @@ func newIntegrationWorker(
 	ctx context.Context,
 	settings Settings,
 	generation *application.GenerateDocument,
+	logger *slog.Logger,
 ) *Worker {
 	t.Helper()
-	worker, err := NewWorker(
-		settings,
-		generation,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	)
+	worker, err := NewWorker(settings, generation, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,17 +480,19 @@ func createIntegrationTopic(t *testing.T, ctx context.Context, client *kgo.Clien
 	}
 }
 
-func initializeIntegrationProgress(
+// commitIntegrationOffset commits with the default leader epoch (-1), so the broker reports
+// OFFSET_OUT_OF_RANGE instead of a truncation and the client takes its configured reset.
+func commitIntegrationOffset(
 	t *testing.T,
 	ctx context.Context,
 	client *kgo.Client,
 	topic string,
 	group string,
+	offset int64,
 ) {
 	t.Helper()
 	partition := kmsg.NewOffsetCommitRequestTopicPartition()
-	partition.Partition = 0
-	partition.Offset = 0
+	partition.Offset = offset
 	requestTopic := kmsg.NewOffsetCommitRequestTopic()
 	requestTopic.Topic = topic
 	requestTopic.Partitions = append(requestTopic.Partitions, partition)
@@ -372,11 +504,32 @@ func initializeIntegrationProgress(
 	if err != nil || !ok || len(committed.Topics) != 1 ||
 		len(committed.Topics[0].Partitions) != 1 ||
 		committed.Topics[0].Partitions[0].ErrorCode != 0 {
-		t.Fatalf("initialize event progress = (%T, %v)", response, err)
+		t.Fatalf("commit event progress = (%T, %v)", response, err)
 	}
 }
 
-func requireIntegrationCommittedOffset(
+func readIntegrationCommittedOffset(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	topic string,
+	group string,
+) int64 {
+	t.Helper()
+	request := kmsg.NewPtrOffsetFetchRequest()
+	request.Group = group
+	request.Topics = []kmsg.OffsetFetchRequestTopic{{Topic: topic, Partitions: []int32{0}}}
+	response, err := client.Request(ctx, request)
+	fetched, ok := response.(*kmsg.OffsetFetchResponse)
+	if err != nil || !ok || fetched.ErrorCode != 0 || len(fetched.Topics) != 1 ||
+		len(fetched.Topics[0].Partitions) != 1 ||
+		fetched.Topics[0].Partitions[0].ErrorCode != 0 {
+		t.Fatalf("read committed event progress = (%T, %v)", response, err)
+	}
+	return fetched.Topics[0].Partitions[0].Offset
+}
+
+func waitForIntegrationCommittedOffset(
 	t *testing.T,
 	ctx context.Context,
 	client *kgo.Client,
@@ -385,12 +538,39 @@ func requireIntegrationCommittedOffset(
 	want int64,
 ) {
 	t.Helper()
-	committed, err := readCommittedOffsets(ctx, client, topic, group, []int32{0})
-	if err != nil {
-		t.Fatalf("read committed event progress: %v", err)
+	deadline := time.Now().Add(20 * time.Second)
+	got := int64(-1)
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		if got = readIntegrationCommittedOffset(t, ctx, client, topic, group); got == want {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if got := committed[0]; got != want {
-		t.Fatalf("committed event offset = %d, want %d", got, want)
+	t.Fatalf("committed event offset = %d, want %d", got, want)
+}
+
+func deleteIntegrationRecordsBefore(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	topic string,
+	offset int64,
+) {
+	t.Helper()
+	partition := kmsg.NewDeleteRecordsRequestTopicPartition()
+	partition.Offset = offset
+	request := kmsg.NewPtrDeleteRecordsRequest()
+	request.Topics = []kmsg.DeleteRecordsRequestTopic{
+		{Topic: topic, Partitions: []kmsg.DeleteRecordsRequestTopicPartition{partition}},
+	}
+	request.TimeoutMillis = 10000
+	response, err := client.Request(ctx, request)
+	deleted, ok := response.(*kmsg.DeleteRecordsResponse)
+	if err != nil || !ok || len(deleted.Topics) != 1 ||
+		len(deleted.Topics[0].Partitions) != 1 ||
+		deleted.Topics[0].Partitions[0].ErrorCode != 0 ||
+		deleted.Topics[0].Partitions[0].LowWatermark != offset {
+		t.Fatalf("delete disposable records before offset %d: %v", offset, err)
 	}
 }
 

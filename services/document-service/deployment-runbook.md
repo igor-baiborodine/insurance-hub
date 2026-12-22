@@ -231,7 +231,17 @@ make go-svc-deploy-verify SVC_NAME=document
 Recovery must return one ready `local-dev-document-api` Pod with the accepted image/version,
 `EVENT_WORKERS_ENABLED=true` and group `documents-service`; the gateway must stay routed to Go and
 a retired Java workload must remain absent. Do not reset or seed Kafka progress or improvise
-credentials, routes or dependency destinations as recovery actions. A different context,
+credentials, routes or dependency destinations as recovery actions.
+
+The worker needs no prepared group progress. Without a committed position, with one below the log
+start, or with one beyond the log end that carries no leader epoch, it starts from the earliest
+retained offset and logs one fixed `kafka offset reset to earliest` warning; a replay renders and
+uploads each document again under the same object key. A committed position beyond the end of its
+leader epoch means the broker lost data: the worker logs `policy event fetch failed` and resumes
+at the end of that epoch, so records retained below it are not replayed. Escalate it as a
+data-loss incident and compare the retained registrations with the stored documents. A generation
+failure stops the process without a commit, so the restart retries the same record; resolve the
+dependency failure rather than skipping the offset. A different context,
 namespace, image or live inventory is a stop condition; do not mutate shared resources or restore
 Java.
 
