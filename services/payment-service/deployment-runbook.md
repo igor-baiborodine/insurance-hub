@@ -201,17 +201,15 @@ to select `payment-service`. Preflight requires the topic and no active group me
 group needs no prepared progress: without a committed position, with one below the log start, or
 with one beyond the log end that carries no leader epoch, the worker starts from the earliest
 retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset. Replayed
-registrations create no second account or debit. Outside the data-loss recovery below, do not
-initialize, reset or skip Kafka progress manually.
+registrations create no second account or debit. Do not initialize, reset or skip Kafka progress
+manually.
 
-A committed position beyond the end of its leader epoch means the broker lost data, for example
-after an unclean leader election. The worker does not reset or skip past it. It stops with
-`registration worker stopped: run Payment registration consumer: Kafka fetch failed`, and every
-restart stops the same way because nothing is committed. Escalate it as a data-loss incident:
-compare the registrations retained on `policy-registered` with Payment's accounts and debits, and
-record a reviewed decision on the group's position before any offset change. A replay from the
-earliest retained offset is safe, because replayed registrations create no second account or
-debit.
+When the client detects a log truncation, for example after an unclean leader election, it resumes
+where the log diverged and the worker logs one fixed `kafka data loss detected` warning and keeps
+running. Records below that point were already handled; the truncated records cannot be recovered
+from Kafka. Treat the warning as a data-loss incident: compare the policies registered in Policy
+for the affected window with Payment's accounts and debits, and do not reset or skip offsets to
+compensate.
 
 A held registration or uncertain Kafka acknowledgement withdraws readiness and terminates the
 serving process. Diagnose it from the fixed `policy registration completed` outcome (`held` or

@@ -645,6 +645,55 @@ func TestRegistrationWorker_RunFailsClosed(t *testing.T) {
 	})
 }
 
+func TestRegistrationWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	sentinel := "SENTINEL-550"
+	record := &kgo.Record{
+		Topic: topic, Partition: 0, Offset: 7, Key: []byte("SYN-004"),
+		Value: []byte("registration"),
+	}
+	consumer := &fakeConsumer{
+		polls: []pollResult{
+			{errors: []error{&kgo.ErrDataLoss{
+				Topic: sentinel, Partition: 0, ConsumedTo: 1042, ResetTo: 7,
+			}}},
+			{records: []*kgo.Record{record}},
+		},
+		commitHook: cancel,
+	}
+	handler := &fakeRecordHandler{}
+	var output bytes.Buffer
+	worker := &RegistrationWorker{
+		client: consumer, handler: handler, topic: topic,
+		logger: slog.New(slog.NewTextHandler(&output, nil)),
+	}
+
+	// when
+	err := worker.Run(ctx)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handler.callCount() != 1 || consumer.commitCount() != 1 ||
+		consumer.committedRecord(0) != record {
+		t.Fatalf(
+			"after data loss = handled:%d commits:%d, want the next record handled",
+			handler.callCount(),
+			consumer.commitCount(),
+		)
+	}
+	logs := output.String()
+	if strings.Count(logs, "kafka data loss detected") != 1 {
+		t.Fatalf("data loss logs = %q, want one fixed warning", logs)
+	}
+	for _, private := range []string{sentinel, "1042", "SYN-004"} {
+		if strings.Contains(logs, private) {
+			t.Fatalf("data loss warning exposes %q", private)
+		}
+	}
+}
+
 func TestRegistrationWorker_CommitsHandledRecordBeforeContinuing(t *testing.T) {
 	// given
 	ctx, cancel := context.WithCancel(context.Background())

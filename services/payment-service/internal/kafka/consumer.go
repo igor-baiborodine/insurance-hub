@@ -371,7 +371,9 @@ func (worker *RegistrationWorker) Check(ctx context.Context) error {
 	}
 }
 
-// Run handles records in fetch order and acknowledges each durable result synchronously.
+// Run handles records in fetch order and acknowledges each durable result synchronously. A
+// detected log truncation logs one fixed warning and polling continues; any other fetch error
+// stops the worker.
 func (worker *RegistrationWorker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
 		return errors.New("run Payment registration consumer: preflight is required")
@@ -391,13 +393,19 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 			return nil
 		}
 		for _, fetchErr := range result.errors {
-			if errors.Is(fetchErr, context.Canceled) ||
-				errors.Is(fetchErr, context.DeadlineExceeded) {
-				continue
+			var dataLoss *kgo.ErrDataLoss
+			switch {
+			case errors.Is(fetchErr, context.Canceled),
+				errors.Is(fetchErr, context.DeadlineExceeded):
+			case errors.As(fetchErr, &dataLoss):
+				// franz-go already resumes where the log diverged; the truncated records cannot
+				// be recovered from Kafka, so the worker keeps running and reports it once.
+				worker.logger.WarnContext(ctx, "kafka data loss detected")
+			default:
+				worker.client.AllowRebalance()
+				worker.state.Store(workerFailed)
+				return errors.New("run Payment registration consumer: Kafka fetch failed")
 			}
-			worker.client.AllowRebalance()
-			worker.state.Store(workerFailed)
-			return errors.New("run Payment registration consumer: Kafka fetch failed")
 		}
 		for _, record := range result.records {
 			recordCtx := ctx
