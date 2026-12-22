@@ -5,6 +5,7 @@
   - [Migration status](#migration-status)
   - [Implemented Go services](#implemented-go-services)
   - [Current container architecture](#current-container-architecture)
+  - [Go implementation guides](#go-implementation-guides)
   - [Getting started](#getting-started)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -91,9 +92,15 @@ flowchart LR
 
 For a service-by-service view of these connections, see the [C4 container diagram](docs/go-c4-diagrams/container/insurance-hub-container-diagram.puml) and its [container analysis](docs/go-c4-diagrams/container/insurance-hub-container-analysis.md).
 
-An offer uses two synchronous calls. Policy reads the product definition from Product and asks Pricing to calculate the premium from its PostgreSQL tariff catalog. Once a policy is issued, Policy publishes `policy-registered` to Kafka. Document renders the PDF, Payment creates the account and expected debit, and Policy Search and Dashboard update their projections. Policy Search also consumes `policy-terminated`. [Policy](services/policy-service/README.md) · [Document](services/document-service/README.md) · [Payment](services/payment-service/README.md)
+An offer uses two synchronous calls. Policy reads the product definition from Product and asks Pricing to calculate the premium from its PostgreSQL tariff catalog. Once a policy is issued, Policy publishes `policy-registered` to Kafka. Document renders the PDF, Payment creates the account and expected debit, and Policy Search and Dashboard update their projections. Policy Search also consumes `policy-terminated`. [Policy](services/policy-service/README.md) · [Document](services/document-service/README.md) · [Payment](services/payment-service/README.md) · [Kafka messaging](docs/go-implementation/kafka-messaging.md)
 
-The [Kafka messaging guide](docs/go-implementation/kafka-messaging.md) describes the policy event topics, the producer and consumers, and how they handle failures, replays and data loss.
+## Go implementation guides
+
+These cross-service guides describe how the Go services implement a shared capability. Each one links to the service READMEs and runbooks for service-specific steps.
+
+| Guide | Covers |
+| --- | --- |
+| [Kafka messaging](docs/go-implementation/kafka-messaging.md) | The policy event topics, the Policy producer and the four consumers, and how they handle failures, replays and data loss. |
 
 ## Getting started
 
