@@ -6,8 +6,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"math/big"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,6 +18,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
+
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 )
 
 const (
@@ -74,8 +79,8 @@ type consumerClient interface {
 	CloseAllowingRebalance()
 }
 
-type recordHandler interface {
-	Handle(context.Context, []byte, []byte) error
+type registrationOperation interface {
+	RegisterPolicy(context.Context, application.PolicyRegistration) error
 }
 
 type clientFactory interface {
@@ -128,7 +133,7 @@ type Worker struct {
 type RegistrationWorker struct {
 	client        consumerClient
 	preflight     func(context.Context) (consumerClient, error)
-	handler       recordHandler
+	registrations registrationOperation
 	topic         string
 	observe       func(context.Context) (context.Context, func(context.Context, string, error))
 	commitFailure func(context.Context)
@@ -179,26 +184,21 @@ func NewWorker(settings Settings) (*Worker, error) {
 // are verified.
 func NewRegistrationWorker(
 	settings RegistrationSettings,
-	handler *RegistrationHandler,
+	registrations registrationOperation,
 	logger *slog.Logger,
 ) (*RegistrationWorker, error) {
-	if handler == nil {
-		return nil, errors.New(
-			"configure Payment registration consumer: incomplete settings",
-		)
-	}
-	return newRegistrationWorker(settings, handler, logger, franzFactory{})
+	return newRegistrationWorker(settings, registrations, logger, franzFactory{})
 }
 
 func newRegistrationWorker(
 	settings RegistrationSettings,
-	handler recordHandler,
+	registrations registrationOperation,
 	logger *slog.Logger,
 	factory clientFactory,
 ) (*RegistrationWorker, error) {
 	if len(settings.Brokers) == 0 || settings.Group == "" ||
 		settings.Topic != policyRegistrationTopic || settings.ClientID == "" ||
-		handler == nil || logger == nil || factory == nil {
+		registrations == nil || logger == nil || factory == nil {
 		return nil, errors.New(
 			"configure Payment registration consumer: incomplete settings",
 		)
@@ -255,7 +255,7 @@ func newRegistrationWorker(
 		}),
 	)
 	worker := &RegistrationWorker{
-		handler: handler, topic: settings.Topic,
+		registrations: registrations, topic: settings.Topic,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
 		logger: logger, assigned: assigned,
 	}
@@ -425,21 +425,24 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 				return failure
 			}
 			outcome := "success"
-			handleErr := worker.handler.Handle(recordCtx, record.Key, record.Value)
-			if errors.Is(handleErr, errPermanentRegistration) {
+			registration, err := decodeRegistration(record.Key, record.Value)
+			if err != nil {
 				outcome = "malformed"
 				worker.logger.WarnContext(
 					recordCtx,
 					"malformed policy event skipped",
 				)
-			} else if handleErr != nil {
+			} else if err := worker.registrations.RegisterPolicy(
+				recordCtx,
+				registration,
+			); err != nil {
 				worker.client.AllowRebalance()
 				if ctx.Err() != nil {
 					finish(recordCtx, "cancelled", ctx.Err())
 					return nil
 				}
 				worker.state.Store(workerFailed)
-				finish(recordCtx, "held", handleErr)
+				finish(recordCtx, "held", err)
 				return ErrRegistrationHeld
 			}
 			if err := worker.client.CommitRecords(recordCtx, record); err != nil {
@@ -455,7 +458,7 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 				finish(recordCtx, "commit_uncertain", err)
 				return ErrRegistrationCommitUncertain
 			}
-			finish(recordCtx, outcome, handleErr)
+			finish(recordCtx, outcome, err)
 		}
 		worker.client.AllowRebalance()
 	}
@@ -585,4 +588,86 @@ func (adapter resetLogger) Log(_ kgo.LogLevel, message string, _ ...any) {
 	if strings.HasPrefix(message, offsetResetPrefix) {
 		adapter.logger.Warn("kafka offset reset to earliest")
 	}
+}
+
+var (
+	errMalformedRegistration = errors.New("malformed policy registration")
+	errMissingPolicyNumber   = errors.New("missing policy number")
+	errPolicyKeyMismatch     = errors.New("policy registration key mismatch")
+	errInvalidPremium        = errors.New("invalid policy registration premium")
+	errInvalidCoverageStart  = errors.New("invalid policy registration coverage start")
+	numeric19Scale2Limit     = new(big.Int).Exp(big.NewInt(10), big.NewInt(19), nil)
+)
+
+type registrationEnvelope struct {
+	Policy *registrationPolicy `json:"policy"`
+}
+
+type registrationPolicy struct {
+	Number       string      `json:"number"`
+	From         []int       `json:"from"`
+	TotalPremium json.Number `json:"totalPremium"`
+}
+
+// decodeRegistration validates Policy's keyed registration contract. Its errors never contain
+// the record contents, and every one is permanent: redelivery cannot change the record.
+func decodeRegistration(key, value []byte) (application.PolicyRegistration, error) {
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	decoder.UseNumber()
+	var envelope registrationEnvelope
+	if err := decoder.Decode(&envelope); err != nil || envelope.Policy == nil {
+		return application.PolicyRegistration{}, errMalformedRegistration
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return application.PolicyRegistration{}, errMalformedRegistration
+	}
+
+	policy := envelope.Policy
+	if strings.TrimSpace(policy.Number) == "" {
+		return application.PolicyRegistration{}, errMissingPolicyNumber
+	}
+	if string(key) != policy.Number {
+		return application.PolicyRegistration{}, errPolicyKeyMismatch
+	}
+	premium, err := exactNumeric19Scale2(policy.TotalPremium)
+	if err != nil {
+		return application.PolicyRegistration{}, err
+	}
+	coverageStart, err := calendarDate(policy.From)
+	if err != nil {
+		return application.PolicyRegistration{}, err
+	}
+	return application.PolicyRegistration{
+		PolicyNumber: policy.Number, Premium: premium, CoverageStart: coverageStart,
+	}, nil
+}
+
+func exactNumeric19Scale2(number json.Number) (string, error) {
+	text := number.String()
+	value, ok := new(big.Rat).SetString(text)
+	if !ok {
+		return "", errInvalidPremium
+	}
+	scaled := new(big.Rat).Mul(value, big.NewRat(100, 1))
+	if scaled.Denom().Cmp(big.NewInt(1)) != 0 {
+		return "", errInvalidPremium
+	}
+	absCents := new(big.Int).Abs(scaled.Num())
+	if absCents.Cmp(numeric19Scale2Limit) >= 0 {
+		return "", errInvalidPremium
+	}
+	return text, nil
+}
+
+func calendarDate(parts []int) (time.Time, error) {
+	if len(parts) != 3 || parts[0] < 1 {
+		return time.Time{}, errInvalidCoverageStart
+	}
+	year, month, day := parts[0], time.Month(parts[1]), parts[2]
+	date := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	if date.Year() != year || date.Month() != month || date.Day() != day {
+		return time.Time{}, errInvalidCoverageStart
+	}
+	return date, nil
 }

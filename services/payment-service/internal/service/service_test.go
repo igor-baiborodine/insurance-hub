@@ -244,7 +244,7 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	var workerSettings paymentkafka.RegistrationSettings
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
-		_ *paymentkafka.RegistrationHandler,
+		_ *application.PolicyRegistrations,
 		_ *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
@@ -376,13 +376,13 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 	}
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
-		handler *paymentkafka.RegistrationHandler,
+		registrations *application.PolicyRegistrations,
 		logger *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
 		workerLogger = logger
-		if handler == nil {
-			t.Fatal("consuming mode omitted the registration handler")
+		if registrations == nil {
+			t.Fatal("consuming mode omitted the registration use case")
 		}
 		return worker, nil
 	}
@@ -447,7 +447,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 	deps := testDependencies()
 	deps.newRegistrationWorker = func(
 		paymentkafka.RegistrationSettings,
-		*paymentkafka.RegistrationHandler,
+		*application.PolicyRegistrations,
 		*slog.Logger,
 	) (eventWorker, error) {
 		return worker, nil
@@ -1295,7 +1295,7 @@ func testDependencies() dependencies {
 	}
 	deps.newRegistrationWorker = func(
 		paymentkafka.RegistrationSettings,
-		*paymentkafka.RegistrationHandler,
+		*application.PolicyRegistrations,
 		*slog.Logger,
 	) (eventWorker, error) {
 		return &fakeEventWorker{}, nil
