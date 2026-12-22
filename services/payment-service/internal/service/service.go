@@ -589,8 +589,11 @@ func (runtime *runningService) configureWorker(
 	}
 	runtime.worker, err = deps.newRegistrationWorker(
 		paymentkafka.RegistrationSettings{
-			Settings: trusted, Group: settings.Group,
-			Observe: observer.Start, CommitFailure: observer.RecordCommitFailure,
+			Settings:      trusted,
+			Group:         settings.Group,
+			Propagator:    provider.HTTPPropagator(),
+			Observe:       observer.Start,
+			CommitFailure: observer.RecordCommitFailure,
 		},
 		registrations,
 		logger,

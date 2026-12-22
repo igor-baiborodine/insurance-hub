@@ -211,6 +211,10 @@ from Kafka. Treat the warning as a data-loss incident: compare the policies regi
 for the affected window with Payment's accounts and debits, and do not reset or skip offsets to
 compensate.
 
+A fetch error other than data loss logs one fixed `policy event fetch failed` error, and polling
+continues; offsets advance only after a record is handled. Readiness pings the broker, so a broker
+outage withdraws readiness with the fixed `kafka_unavailable` reason without stopping the worker.
+
 A registration that cannot be decoded or validated, such as invalid JSON, a missing or null
 `policy`, a missing policy number, a key mismatch or an invalid premium or date, is skipped with
 the `malformed` outcome and one fixed `malformed policy event skipped` warning, then committed.
@@ -218,8 +222,8 @@ Redelivery cannot change such a record, so it is not held. Only a failure of the
 holds the record.
 
 A held registration or uncertain Kafka acknowledgement withdraws readiness and terminates the
-serving process. Diagnose it from the fixed `policy registration completed` outcome (`held` or
-`commit_uncertain`), `policy registration offset commit failed`, the three bounded registration
+serving process. Diagnose it from the fixed `policy registration completed` outcome `error`,
+`policy event offset commit failed`, the three bounded registration
 metrics documented in the service README, the group's committed next offset and the corresponding
 Payment database state. Diagnostics intentionally contain no event body, policy/account identifier,
 premium, broker detail or underlying error. Do not print the record, credentials or database URL;

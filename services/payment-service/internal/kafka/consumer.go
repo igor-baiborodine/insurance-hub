@@ -18,6 +18,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 )
@@ -58,6 +59,7 @@ type Settings struct {
 type RegistrationSettings struct {
 	Settings
 	Group         string
+	Propagator    propagation.TextMapPropagator
 	Observe       func(context.Context) (context.Context, func(context.Context, string, error))
 	CommitFailure func(context.Context)
 }
@@ -74,6 +76,7 @@ type pollResult struct {
 
 type consumerClient interface {
 	Poll(context.Context, int) pollResult
+	Ping(context.Context) error
 	CommitRecords(context.Context, ...*kgo.Record) error
 	AllowRebalance()
 	CloseAllowingRebalance()
@@ -113,6 +116,8 @@ func (client franzConsumer) Poll(ctx context.Context, limit int) pollResult {
 	return result
 }
 
+func (client franzConsumer) Ping(ctx context.Context) error { return client.client.Ping(ctx) }
+
 func (client franzConsumer) CommitRecords(ctx context.Context, records ...*kgo.Record) error {
 	return client.client.CommitRecords(ctx, records...)
 }
@@ -135,6 +140,7 @@ type RegistrationWorker struct {
 	preflight     func(context.Context) (consumerClient, error)
 	registrations registrationOperation
 	topic         string
+	propagator    propagation.TextMapPropagator
 	observe       func(context.Context) (context.Context, func(context.Context, string, error))
 	commitFailure func(context.Context)
 	logger        *slog.Logger
@@ -255,9 +261,13 @@ func newRegistrationWorker(
 		}),
 	)
 	worker := &RegistrationWorker{
-		registrations: registrations, topic: settings.Topic,
-		observe: settings.Observe, commitFailure: settings.CommitFailure,
-		logger: logger, assigned: assigned,
+		registrations: registrations,
+		topic:         settings.Topic,
+		propagator:    settings.Propagator,
+		observe:       settings.Observe,
+		commitFailure: settings.CommitFailure,
+		logger:        logger,
+		assigned:      assigned,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := factory.newInspector(baseOptions...)
@@ -332,8 +342,8 @@ func (worker *RegistrationWorker) Preflight(ctx context.Context) error {
 	return nil
 }
 
-// Check reports whether the consuming worker can accept or is processing registrations, and
-// waits for a stable group assignment.
+// Check reports whether the consuming worker can accept or is processing registrations, verifies
+// broker reachability and waits for a stable group assignment.
 func (worker *RegistrationWorker) Check(ctx context.Context) error {
 	if worker == nil {
 		return errors.New("check Payment registration consumer: worker is required")
@@ -342,6 +352,15 @@ func (worker *RegistrationWorker) Check(ctx context.Context) error {
 	case workerReady, workerRunning:
 	default:
 		return errors.New("check Payment registration consumer: worker is unavailable")
+	}
+	if err := worker.client.Ping(ctx); err != nil {
+		worker.logger.ErrorContext(
+			ctx,
+			"policy event worker readiness failed",
+			slog.String("event_type", "registered"),
+			slog.String("reason", "kafka_unavailable"),
+		)
+		return errors.New("check Payment registration consumer: Kafka unavailable")
 	}
 	stableSince := time.Time{}
 	for {
@@ -374,8 +393,8 @@ func (worker *RegistrationWorker) Check(ctx context.Context) error {
 // Run handles records in fetch order and acknowledges each durable result synchronously. It
 // commits each record only after it is handled or skipped as permanently malformed. An operation
 // failure holds the worker without a commit, so the record is redelivered after a restart. A
-// detected log truncation logs one fixed warning and polling continues; any other fetch error
-// stops the worker.
+// detected log truncation logs one fixed warning, any other fetch error logs one fixed error, and
+// polling continues.
 func (worker *RegistrationWorker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
 		return errors.New("run Payment registration consumer: preflight is required")
@@ -404,24 +423,26 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 				// be recovered from Kafka, so the worker keeps running and reports it once.
 				worker.logger.WarnContext(ctx, "kafka data loss detected")
 			default:
-				worker.client.AllowRebalance()
-				worker.state.Store(workerFailed)
-				return errors.New(
-					"run Payment registration consumer: Kafka fetch failed",
-				)
+				worker.logger.ErrorContext(ctx, "policy event fetch failed")
 			}
 		}
 		for _, record := range result.records {
 			recordCtx := ctx
+			if worker.propagator != nil {
+				recordCtx = worker.propagator.Extract(
+					ctx,
+					kafkaHeaderCarrier(record.Headers),
+				)
+			}
 			finish := func(context.Context, string, error) {}
 			if worker.observe != nil {
-				recordCtx, finish = worker.observe(ctx)
+				recordCtx, finish = worker.observe(recordCtx)
 			}
 			if record.Topic != worker.topic {
 				worker.client.AllowRebalance()
 				worker.state.Store(workerFailed)
 				failure := ErrRegistrationHeld
-				finish(recordCtx, "held", failure)
+				finish(recordCtx, "error", failure)
 				return failure
 			}
 			outcome := "success"
@@ -442,7 +463,7 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 					return nil
 				}
 				worker.state.Store(workerFailed)
-				finish(recordCtx, "held", err)
+				finish(recordCtx, "error", err)
 				return ErrRegistrationHeld
 			}
 			if err := worker.client.CommitRecords(recordCtx, record); err != nil {
@@ -455,7 +476,7 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 				if worker.commitFailure != nil {
 					worker.commitFailure(recordCtx)
 				}
-				finish(recordCtx, "commit_uncertain", err)
+				finish(recordCtx, "error", err)
 				return ErrRegistrationCommitUncertain
 			}
 			finish(recordCtx, outcome, err)
@@ -574,6 +595,34 @@ func describeInactiveGroup(ctx context.Context, client requestClient, group stri
 		)
 	}
 	return nil
+}
+
+type kafkaHeaderCarrier []kgo.RecordHeader
+
+func (carrier kafkaHeaderCarrier) Get(key string) string {
+	for _, header := range carrier {
+		if header.Key == key {
+			return string(header.Value)
+		}
+	}
+	return ""
+}
+
+func (carrier kafkaHeaderCarrier) Set(key, value string) {
+	for index := range carrier {
+		if carrier[index].Key == key {
+			carrier[index].Value = []byte(value)
+			return
+		}
+	}
+}
+
+func (carrier kafkaHeaderCarrier) Keys() []string {
+	keys := make([]string, 0, len(carrier))
+	for _, header := range carrier {
+		keys = append(keys, header.Key)
+	}
+	return keys
 }
 
 // resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go

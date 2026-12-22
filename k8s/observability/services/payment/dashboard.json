@@ -66,7 +66,7 @@
       "targets": [
         {"expr": "sum by (insurance_hub_payment_event_type, insurance_hub_payment_outcome) (rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "A"},
         {"expr": "sum(increase(insurance_hub_payment_event_commit_failures_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "B"},
-        {"expr": "sum(rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_outcome=~\"held|commit_uncertain\"}[$__rate_interval]))", "refId": "C"}
+        {"expr": "sum(rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_outcome=\"error\"}[$__rate_interval]))", "refId": "C"}
       ],
       "title": "Registration outcomes and commit failures",
       "type": "timeseries"
@@ -183,7 +183,7 @@
       "gridPos": {"h": 10, "w": 12, "x": 0, "y": 48},
       "id": 16,
       "targets": [
-        {"expr": "{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|held|commit_uncertain|review|posted_awaiting_archive|dependency_failure\"", "queryType": "range", "refId": "A"}
+        {"expr": "{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|error|review|posted_awaiting_archive|dependency_failure\"", "queryType": "range", "refId": "A"}
       ],
       "title": "Failed request and worker investigation logs",
       "type": "logs"
@@ -202,7 +202,7 @@
       "gridPos": {"h": 8, "w": 24, "x": 0, "y": 58},
       "id": 18,
       "options": {
-        "content": "Use `trace_id` from a Payment completion log to open the connected HTTP-to-gRPC trace. Request panels count only `insurance_hub_payment_transport=\"http\"`. Database and object-store readiness identify reached dependency checks; a short-circuited readiness pass can leave later values stale, so confirm the probe and bounded dependency query before acting. Registration `held` preserves progress, while `commit_uncertain` requires read-only broker/database comparison. Statement `review`, `posted_awaiting_archive` and `dependency_failure` require distinct runbook actions. Disabled workers report zero and must not page. A completed `idle` tick is healthy. An available deployment without Go runtime samples is missing telemetry. Delivery failures belong to the shared Alloy pipeline rather than Payment. Labels and annotations remain bounded and omit account identifiers, amounts, rows, object keys, payloads and credentials.",
+        "content": "Use `trace_id` from a Payment completion log to open the connected HTTP-to-gRPC trace. Request panels count only `insurance_hub_payment_transport=\"http\"`. Database and object-store readiness identify reached dependency checks; a short-circuited readiness pass can leave later values stale, so confirm the probe and bounded dependency query before acting. A registration `error` holds the record without a commit, and a commit failure, counted separately, requires read-only broker/database comparison. Statement `review`, `posted_awaiting_archive` and `dependency_failure` require distinct runbook actions. Disabled workers report zero and must not page. A completed `idle` tick is healthy. An available deployment without Go runtime samples is missing telemetry. Delivery failures belong to the shared Alloy pipeline rather than Payment. Labels and annotations remain bounded and omit account identifiers, amounts, rows, object keys, payloads and credentials.",
         "mode": "markdown"
       },
       "title": "Investigation workflow",

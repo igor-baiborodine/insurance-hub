@@ -177,7 +177,7 @@ tests:
   - name: Registration intervention alerts fire and recover
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="held"}'
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="error"}'
         values: '0+1x4 4+0x20'
       - series: 'insurance_hub_payment_event_commit_failures_total{service_name="payment-service"}'
         values: '0+1x4 4+0x20'
@@ -309,7 +309,7 @@ tests:
   - name: Wrong service selectors do not fire Payment worker alerts
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_events_total{service_name="other-service",insurance_hub_payment_outcome="held"}'
+      - series: 'insurance_hub_payment_events_total{service_name="other-service",insurance_hub_payment_outcome="error"}'
         values: '0+1x20'
       - series: 'insurance_hub_payment_statement_imports_total{service_name="other-service",insurance_hub_payment_statement_outcome="dependency_failure"}'
         values: '0+1x20'
