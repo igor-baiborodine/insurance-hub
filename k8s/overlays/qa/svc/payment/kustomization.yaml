@@ -12,8 +12,8 @@ resources:
 images:
   - name: insurance-hub-payment-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/payment-api
-    newTag: 1.7.3
-    digest: sha256:8bd877299ecbe9b7ec94b87406488961b0172e4e06798663446708319f02f807
+    newTag: 1.7.4
+    digest: sha256:10bd31b6d50fdc5a37143b3a1ce2944e33f0c193ab870c29e817efc26cb11eab
 configMapGenerator:
   - name: payment-config
     behavior: merge
@@ -21,7 +21,7 @@ configMapGenerator:
       - OTEL_ENABLED=true
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - DEPLOYMENT_ENVIRONMENT=qa
-      - SERVICE_VERSION=git-e76976ba3943
+      - SERVICE_VERSION=git-e8ef2ccd94a0
       - MINIO_CA_FILE=/etc/payment-service/minio/ca.crt
       - EVENT_WORKERS_ENABLED=true
       - STATEMENT_IMPORTS_ENABLED=true
