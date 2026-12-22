@@ -356,7 +356,8 @@ func TestRun_EnabledWorkersStartReadinessAndBoundedShutdown(t *testing.T) {
 		workerSettings[1].ClientID != "policy-terminated-listener" ||
 		workerSettings[1].EventType != "terminated" ||
 		workerSettings[1].Topic != settings.Events.TerminatedTopic ||
-		workerSettings[0].Propagator == nil || workerSettings[0].Observe == nil {
+		workerSettings[0].Propagator == nil || workerSettings[0].Observe == nil ||
+		workerSettings[0].CommitFailure == nil || workerSettings[1].CommitFailure == nil {
 		t.Fatalf("worker settings = %+v", workerSettings)
 	}
 	for _, worker := range workers {

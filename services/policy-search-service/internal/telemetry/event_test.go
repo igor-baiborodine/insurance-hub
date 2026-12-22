@@ -135,6 +135,54 @@ type workerMetricValue struct {
 	age     float64
 }
 
+func TestEventObserver_RecordsBoundedCommitFailures(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = meterProvider.Shutdown(context.Background()) })
+	var logs bytes.Buffer
+	observer, err := NewEventObserver(
+		slog.New(slog.NewJSONHandler(&logs, nil)),
+		meterProvider,
+		sdktrace.NewTracerProvider(),
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	observer.RecordCommitFailure(context.Background(), "terminated")
+	observer.RecordCommitFailure(context.Background(), "SYN-230-private-topic")
+
+	// then
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, item := range scope.Metrics {
+			if item.Name != "insurance_hub.policy_search.event.commit.failures" {
+				continue
+			}
+			for _, point := range item.Data.(metricdata.Sum[int64]).DataPoints {
+				value, _ := point.Attributes.Value(
+					"insurance_hub.policy_search.event.type",
+				)
+				counts[value.AsString()] += point.Value
+			}
+		}
+	}
+	if len(counts) != 2 || counts["terminated"] != 1 || counts["unknown"] != 1 {
+		t.Fatalf("commit failure counts = %v", counts)
+	}
+	if strings.Count(logs.String(), "policy event offset commit failed") != 2 ||
+		strings.Contains(logs.String(), "SYN-230-private-topic") {
+		t.Fatalf("commit failure logs = %q", logs.String())
+	}
+}
+
 func newEventWorkerMetricFixture(
 	t *testing.T,
 	enabled bool,

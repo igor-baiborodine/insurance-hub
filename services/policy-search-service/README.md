@@ -305,7 +305,8 @@ the HTTP server, gRPC client and gRPC server trace. Service identity stays on th
 the bounded `search` or `replace` operation, and bounded outcomes. The request, dependency and
 event duration histograms use explicit seconds-scale buckets from 5 ms through 10 s. The event counter and duration
 histogram record only `registered` or `terminated` plus `success`, `malformed`, `error` or
-`cancelled`. Workers extract W3C trace context from Kafka headers before projection. Query text,
+`cancelled`. `insurance_hub.policy_search.event.commit.failures` counts offset commit failures by
+the same fixed event type. Workers extract W3C trace context from Kafka headers before projection. Query text,
 event bodies, policy/customer identities, topics, groups and raw dependency errors are omitted.
 
 `insurance_hub.policy_search.event.worker.enabled` reports `0` in disabled mode and `1` for both

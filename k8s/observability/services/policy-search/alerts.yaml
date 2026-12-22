@@ -81,6 +81,16 @@ groups:
         labels:
           service: policy-search-service
           severity: warning
+      - alert: PolicySearchEventCommitFailure
+        annotations:
+          description: A registered or terminated event worker reported an offset commit failure during the last five minutes.
+          runbook_action: Inspect bounded commit diagnostics and broker readiness, then preserve offset and policy view evidence before restart or rollback.
+          summary: Policy Search event offset commit failed
+        expr: >-
+          sum(increase(insurance_hub_policy_search_event_commit_failures_total{service_name="policy-search-service"}[5m])) > 0
+        labels:
+          service: policy-search-service
+          severity: warning
       - alert: PolicySearchResourcePressure
         annotations:
           description: Policy Search memory exceeded 80% of 256MiB or CPU exceeded 80% of 300m for five minutes.

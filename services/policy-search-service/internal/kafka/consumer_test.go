@@ -130,6 +130,10 @@ func TestWorker_CommitFailureStopsWithUncertainCommit(t *testing.T) {
 	projection := &fakeProjection{}
 	var logs bytes.Buffer
 	worker := newWorker(consumer, projection, slog.New(slog.NewTextHandler(&logs, nil)))
+	commitFailures := make(chan string, 1)
+	worker.commitFailure = func(_ context.Context, eventType string) {
+		commitFailures <- eventType
+	}
 
 	// when
 	err := worker.Run(context.Background())
@@ -141,8 +145,15 @@ func TestWorker_CommitFailureStopsWithUncertainCommit(t *testing.T) {
 	if got := projection.events(); len(got) != 1 || got[0].Number != "SYN-230-003" {
 		t.Fatalf("projected events = %+v", got)
 	}
-	if !strings.Contains(logs.String(), "policy event offset commit failed") ||
-		strings.Contains(logs.String(), "synthetic commit failure") {
+	select {
+	case eventType := <-commitFailures:
+		if eventType != "registered" {
+			t.Fatalf("commit failure event type = %q", eventType)
+		}
+	default:
+		t.Fatal("commit failure was not recorded")
+	}
+	if strings.Contains(logs.String(), "synthetic commit failure") {
 		t.Fatalf("commit failure logs = %q", logs.String())
 	}
 }

@@ -43,6 +43,8 @@ type Settings struct {
 	EventType  string
 	Propagator propagation.TextMapPropagator
 	Observe    func(context.Context, string) (context.Context, func(context.Context, string, error))
+	// CommitFailure records a fixed offset commit failure; nil logs it instead.
+	CommitFailure func(context.Context, string)
 }
 
 type projection interface {
@@ -82,13 +84,14 @@ func (client franzClient) CloseAllowingRebalance() { client.client.CloseAllowing
 
 // Worker synchronously projects one record at a time and commits only handled records.
 type Worker struct {
-	client     consumerClient
-	projection projection
-	logger     *slog.Logger
-	assigned   *atomic.Bool
-	eventType  string
-	propagator propagation.TextMapPropagator
-	observe    func(context.Context, string) (context.Context, func(context.Context, string, error))
+	client        consumerClient
+	projection    projection
+	logger        *slog.Logger
+	assigned      *atomic.Bool
+	eventType     string
+	propagator    propagation.TextMapPropagator
+	observe       func(context.Context, string) (context.Context, func(context.Context, string, error))
+	commitFailure func(context.Context, string)
 }
 
 // NewWorker creates one independently owned topic consumer.
@@ -148,7 +151,7 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 		client: franzClient{client: consumer}, projection: projection,
 		logger: logger, assigned: assigned,
 		eventType: settings.EventType, propagator: settings.Propagator,
-		observe: settings.Observe,
+		observe: settings.Observe, commitFailure: settings.CommitFailure,
 	}, nil
 }
 
@@ -266,7 +269,11 @@ func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
 			finish(recordCtx, "cancelled", ctx.Err())
 			return ErrPolicyEventCommitUncertain
 		}
-		worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx, worker.eventType)
+		} else {
+			worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
+		}
 		finish(recordCtx, "error", err)
 		return ErrPolicyEventCommitUncertain
 	}

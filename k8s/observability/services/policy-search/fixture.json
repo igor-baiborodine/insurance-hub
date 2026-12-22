@@ -436,6 +436,14 @@
     },
     {
       "labels": {
+        "insurance_hub_policy_search_event_type": "registered"
+      },
+      "name": "insurance_hub_policy_search_event_commit_failures_total",
+      "use_common_labels": true,
+      "value": 0
+    },
+    {
+      "labels": {
         "insurance_hub_policy_search_event_type": "terminated",
         "insurance_hub_policy_search_outcome": "success"
       },
@@ -563,6 +571,14 @@
         "insurance_hub_policy_search_event_type": "terminated"
       },
       "name": "insurance_hub_policy_search_event_worker_in_flight_age_seconds",
+      "use_common_labels": true,
+      "value": 0
+    },
+    {
+      "labels": {
+        "insurance_hub_policy_search_event_type": "terminated"
+      },
+      "name": "insurance_hub_policy_search_event_commit_failures_total",
       "use_common_labels": true,
       "value": 0
     },

@@ -416,6 +416,7 @@ func (runtime *runningService) configureWorkers(
 		{Brokers: settings.Brokers, Group: settings.Group, Topic: settings.TerminatedTopic, ClientID: "policy-terminated-listener", CACert: caCertificate, EventType: "terminated"},
 	} {
 		workerSettings.Propagator = propagator
+		workerSettings.CommitFailure = eventObserver.RecordCommitFailure
 		workerSettings.Observe = func(ctx context.Context, eventType string) (context.Context, func(context.Context, string, error)) {
 			observedCtx, observation := eventObserver.Start(ctx, eventType)
 			return observedCtx, observation.Finish

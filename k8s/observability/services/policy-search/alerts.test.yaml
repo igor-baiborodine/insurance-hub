@@ -232,6 +232,22 @@ tests:
           - labels: '{}'
             value: 0
 
+  - name: event commit failure fires immediately and recovers
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_policy_search_event_commit_failures_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="terminated"}'
+        values: '0+1x2 2+0x20'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PolicySearchEventCommitFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PolicySearchEventCommitFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 0
   - name: resource pressure fires and recovers
     interval: 30s
     input_series:

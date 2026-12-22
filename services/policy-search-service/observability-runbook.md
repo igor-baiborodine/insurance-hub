@@ -50,7 +50,9 @@ Workers disabled means both enabled gauges are zero, the service owns no Kafka c
 alerts stay suppressed. Workers enabled and idle means enabled is one, in-flight age is zero and
 event rate may be zero. The fixed `registered` and `terminated` enabled and in-flight-age gauges
 identify an enabled worker whose age remains above 30 seconds for two minutes as a stalled
-in-flight record. Completion resets age to zero. No reliable bounded consumer-group lag series
+in-flight record. Completion resets age to zero. The fixed
+`insurance_hub.policy_search.event.commit.failures` counter records each offset commit failure by
+event type; the commit alert fires on any increase in five minutes. No reliable bounded consumer-group lag series
 exists, so this runbook makes no Kafka lag claim and there is no Kafka lag alert.
 
 ## Configuration and identity
@@ -265,6 +267,12 @@ insurance_hub_policy_search_event_worker_in_flight_age_seconds{
 ```
 
 ```promql
+sum(increase(insurance_hub_policy_search_event_commit_failures_total{
+  service_name="policy-search-service",deployment_environment_name="qa"
+}[5m]))
+```
+
+```promql
 sum by (insurance_hub_policy_search_event_type,insurance_hub_policy_search_outcome) (
   rate(insurance_hub_policy_search_events_total{
     service_name="policy-search-service",deployment_environment_name="qa"
@@ -312,7 +320,9 @@ matching configuration and zero in-flight age. Missing request samples alone can
 An available replica without `go_goroutine_count` for the alert window is missing telemetry.
 Rising shared exporter failures, drops, pending age or queue utilization is collection failure.
 Worker enabled with age above 30 seconds is an in-flight stall; disabled workers or enabled workers
-with age zero suppress the stall rule.
+with age zero suppress the stall rule. A commit failure stops the worker without a further commit,
+so the service exits and the restart redelivers the record; inspect broker readiness and preserve
+offset and policy view evidence before any restart or rollback.
 
 For request error or latency alerts, verify the minimum 20-request gate, split outcome/transport,
 then follow a trace into Elasticsearch. For Elasticsearch failure or latency, check dependency
