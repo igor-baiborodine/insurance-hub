@@ -320,8 +320,38 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		}
 	})
 
+	t.Run("progress below the log start resumes from the earliest offset", func(t *testing.T) {
+		// given
+		// Offsets 0-5 hold the registrations produced above. Deleting them moves the log start to
+		// 6, so a commit at 0 is below the log start.
+		waitForInactiveGroup(t, ctx, kafka.client)
+		deleteRecordsBefore(t, ctx, kafka.client, 6)
+		belowStart := changedPolicyNumber(registration, "SYN-550-BELOW-START")
+		produce(t, ctx, kafka.client, belowStart)
+		commitOffset(t, ctx, kafka.client, 0)
+		kafka.logs.Reset()
+		worker := qualificationWorker(t, kafka, registrations, observer)
+
+		// when
+		runWorkerUntilOffset(t, ctx, worker, kafka.client, 7)
+
+		// then
+		assertRegistrationCounts(t, ctx, database, belowStart.Key, 1, 1)
+		logs := kafka.logs.String()
+		if strings.Count(logs, "kafka offset reset to earliest") != 1 ||
+			strings.Count(strings.TrimSpace(logs), "\n") != 0 {
+			t.Fatalf("reset logs = %q, want one fixed warning", logs)
+		}
+		for _, private := range []string{kafkaTopic, kafkaGroup, belowStart.Key} {
+			if strings.Contains(logs, private) {
+				t.Fatalf("reset warning exposes %q", private)
+			}
+		}
+	})
+
 	for _, private := range []string{
 		registration.Key,
+		"SYN-550-BELOW-START",
 		"SYN-442-ROLLBACK",
 		"SYN-442-INTERRUPTED",
 		"SYN-442-LATER",
@@ -574,6 +604,28 @@ func commitOffset(t *testing.T, ctx context.Context, client *kgo.Client, offset 
 		len(committed.Topics[0].Partitions) != 1 ||
 		committed.Topics[0].Partitions[0].ErrorCode != 0 {
 		t.Fatalf("commit disposable group progress: %v", err)
+	}
+}
+
+func deleteRecordsBefore(t *testing.T, ctx context.Context, client *kgo.Client, offset int64) {
+	t.Helper()
+	partition := kmsg.NewDeleteRecordsRequestTopicPartition()
+	partition.Offset = offset
+	request := kmsg.NewPtrDeleteRecordsRequest()
+	request.Topics = []kmsg.DeleteRecordsRequestTopic{
+		{
+			Topic:      kafkaTopic,
+			Partitions: []kmsg.DeleteRecordsRequestTopicPartition{partition},
+		},
+	}
+	request.TimeoutMillis = 10000
+	response, err := client.Request(ctx, request)
+	deleted, ok := response.(*kmsg.DeleteRecordsResponse)
+	if err != nil || !ok || len(deleted.Topics) != 1 ||
+		len(deleted.Topics[0].Partitions) != 1 ||
+		deleted.Topics[0].Partitions[0].ErrorCode != 0 ||
+		deleted.Topics[0].Partitions[0].LowWatermark != offset {
+		t.Fatalf("delete disposable records before offset %d: %v", offset, err)
 	}
 }
 
