@@ -180,6 +180,31 @@ func TestEventObserver_ReportsDisabledIdleActiveAndRecoveredState(t *testing.T) 
 	assertEventWorkerMetrics(t, reader, 1, 0)
 }
 
+func TestEventObserver_RecordCommitFailure_LogsSharedFixedError(t *testing.T) {
+	// given
+	var logs bytes.Buffer
+	observer, err := NewEventObserver(
+		slog.New(slog.NewTextHandler(&logs, nil)),
+		sdkmetric.NewMeterProvider(),
+		sdktrace.NewTracerProvider(),
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	observer.RecordCommitFailure(t.Context())
+
+	// then
+	output := logs.String()
+	if strings.Count(output, `msg="policy event offset commit failed"`) != 1 ||
+		!strings.Contains(output, "level=ERROR") ||
+		strings.Contains(output, "policy registration offset commit failed") {
+		t.Fatalf("commit failure log = %q, want the shared fixed error", output)
+	}
+}
+
 func TestEventObserver_StartsCommitFailuresFromZeroBaseline(t *testing.T) {
 	// given
 	observer, reader, cleanup := newEventWorkerMetricFixture(t, true, time.Now)

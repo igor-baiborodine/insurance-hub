@@ -187,7 +187,7 @@ func (observer *EventObserver) RecordCommitFailure(ctx context.Context) {
 	observer.commitErrors.Add(ctx, 1, attributes)
 	observer.logger.ErrorContext(
 		ctx,
-		"policy registration offset commit failed",
+		"policy event offset commit failed",
 		slog.String("event_type", registrationEventType),
 	)
 }

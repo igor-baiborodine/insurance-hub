@@ -223,7 +223,7 @@ holds the record.
 
 A held registration or uncertain Kafka acknowledgement withdraws readiness and terminates the
 serving process. Diagnose it from the fixed `policy registration completed` outcome `error`,
-`policy registration offset commit failed`, the three bounded registration
+`policy event offset commit failed`, the three bounded registration
 metrics documented in the service README, the group's committed next offset and the corresponding
 Payment database state. Diagnostics intentionally contain no event body, policy/account identifier,
 premium, broker detail or underlying error. Do not print the record, credentials or database URL;
