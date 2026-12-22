@@ -339,7 +339,8 @@ type policy struct {
 
 func decode(value []byte) (application.PolicyEvent, error) {
 	var input envelope
-	if err := json.Unmarshal(value, &input); err != nil || input.Policy == nil {
+	if err := json.Unmarshal(value, &input); err != nil || input.Policy == nil ||
+		input.Policy.Number == "" {
 		return application.PolicyEvent{}, errors.New(
 			"decode policy event: invalid envelope",
 		)

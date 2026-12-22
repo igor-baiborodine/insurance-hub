@@ -266,11 +266,11 @@ Safe worker messages are `policy event completed`, `malformed policy event skipp
 queries, policy/customer values, credentials, Secret data or arbitrary raw errors.
 
 Each worker commits a record only after it is projected, or after it is skipped as a record that
-cannot be decoded, such as invalid JSON, a missing policy or an invalid date. A projection failure
-or an uncertain offset commit stops the process without a commit, so the restart redelivers the
-same record; replacement under the policy-number document ID makes the redelivery safe. Resolve
-the Elasticsearch or Kafka condition rather than skipping the offset. Skipped records are not kept
-elsewhere; repair a skipped policy from Policy, the system of record.
+cannot be decoded, such as invalid JSON, a missing policy or policy number, or an invalid date.
+A projection failure or an uncertain offset commit stops the process without a commit, so the
+restart redelivers the same record; replacement under the policy-number document ID makes the
+redelivery safe. Resolve the Elasticsearch or Kafka condition rather than skipping the offset.
+Skipped records are not kept elsewhere; repair a skipped policy from Policy, the system of record.
 
 When the client detects a log truncation, for example after an unclean leader election, it resumes
 where the log diverged and the worker logs one fixed `kafka data loss detected` warning and keeps

@@ -65,6 +65,9 @@ func TestWorker_SkipsAndCommitsPermanentlyMalformedEvents(t *testing.T) {
 		"invalid envelope": `{"policy":`,
 		"missing policy":   `{}`,
 		"null policy":      `{"policy":null}`,
+		"missing number":   `{"policy":{"from":"2026-01-01","policyHolder":"SYN-230-BAD"}}`,
+		"null number":      `{"policy":{"number":null,"policyHolder":"SYN-230-BAD"}}`,
+		"empty number":     `{"policy":{"number":"","policyHolder":"SYN-230-BAD"}}`,
 		"invalid date":     `{"policy":{"number":"SYN-230-BAD","from":"06/30/2026"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -339,7 +342,9 @@ func TestDecode_PreservesOptionalDatesAndRejectsInvalidDate(t *testing.T) {
 		t.Fatalf("decoded event = %+v, error = %v", got, err)
 	}
 	for _, value := range []string{`"06/30/2026"`, `[2026,1]`, `[0,1,1]`, `[2026,13,1]`, `{}`} {
-		if _, err := decode([]byte(`{"policy":{"from":` + value + `}}`)); err == nil {
+		if _, err := decode(
+			[]byte(`{"policy":{"number":"P1","from":` + value + `}}`),
+		); err == nil {
 			t.Fatalf("invalid date %s accepted", value)
 		}
 	}

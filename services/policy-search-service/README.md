@@ -493,10 +493,10 @@ assignment budget and broker-only TCP 9093 egress. QA changes remain Git/Flux ow
 When enabled, each worker extracts incoming W3C trace headers, records a fixed event-type span,
 decodes the existing envelope and synchronously replaces the number-keyed Elasticsearch document.
 Each record is committed only after it is projected. Input that cannot be decoded, including an
-envelope without a policy, is skipped and committed with the `malformed` outcome. A projection
-failure or an uncertain commit stops the worker without a commit, so the service exits and the
-restart redelivers the record; a detected log truncation logs one fixed `kafka data loss detected`
-warning and the worker keeps running. Readiness verifies the writer's own
+envelope without a policy or policy number, is skipped and committed with the `malformed`
+outcome. A projection failure or an uncertain commit stops the worker without a commit, so the
+service exits and the restart redelivers the record; a detected log truncation logs one fixed
+`kafka data loss detected` warning and the worker keeps running. Readiness verifies the writer's own
 single-index `index` privilege through Elasticsearch's non-mutating self-check and requires both
 consumers to hold assignments. Logs and metric labels never contain an event body, topic, group,
 policy number, customer value, credential or raw error.
