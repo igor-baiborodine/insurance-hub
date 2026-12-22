@@ -93,6 +93,8 @@ For a service-by-service view of these connections, see the [C4 container diagra
 
 An offer uses two synchronous calls. Policy reads the product definition from Product and asks Pricing to calculate the premium from its PostgreSQL tariff catalog. Once a policy is issued, Policy publishes `policy-registered` to Kafka. Document renders the PDF, Payment creates the account and expected debit, and Policy Search and Dashboard update their projections. Policy Search also consumes `policy-terminated`. [Policy](services/policy-service/README.md) · [Document](services/document-service/README.md) · [Payment](services/payment-service/README.md)
 
+The [Kafka messaging guide](docs/go-implementation/kafka-messaging.md) describes the policy event topics, the producer and consumers, and how they handle failures, replays and data loss.
+
 ## Getting started
 
 1. Follow [CONTRIBUTING](CONTRIBUTING.md#getting-started) to set up the pinned Go and Python toolchains and Docker. Each Go service has its own module and Makefile.
