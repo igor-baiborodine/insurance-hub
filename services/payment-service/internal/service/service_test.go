@@ -245,6 +245,7 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
 		_ *paymentkafka.RegistrationHandler,
+		_ *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
 		return registrationWorker, nil
@@ -368,6 +369,7 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 		return pool, nil
 	}
 	var workerSettings paymentkafka.RegistrationSettings
+	var workerLogger *slog.Logger
 	deps.newWorker = func(paymentkafka.Settings) (kafkaDependency, error) {
 		t.Fatal("consuming mode constructed the metadata-only worker")
 		return nil, nil
@@ -375,8 +377,10 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
 		handler *paymentkafka.RegistrationHandler,
+		logger *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
+		workerLogger = logger
 		if handler == nil {
 			t.Fatal("consuming mode omitted the registration handler")
 		}
@@ -423,9 +427,12 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 	if workerSettings.Group != "payment-service" ||
 		workerSettings.ClientID != "payment-service" ||
 		workerSettings.Topic != "policy-registered" || workerSettings.Observe == nil ||
-		workerSettings.Logger == nil ||
-		workerSettings.CommitFailure == nil {
-		t.Fatalf("registration worker settings = %+v", workerSettings)
+		workerSettings.CommitFailure == nil || workerLogger == nil {
+		t.Fatalf(
+			"registration worker settings = %+v, logger = %v",
+			workerSettings,
+			workerLogger,
+		)
 	}
 }
 
@@ -1236,6 +1243,7 @@ func testDependencies() dependencies {
 	deps.newRegistrationWorker = func(
 		paymentkafka.RegistrationSettings,
 		*paymentkafka.RegistrationHandler,
+		*slog.Logger,
 	) (eventWorker, error) {
 		return &fakeEventWorker{}, nil
 	}

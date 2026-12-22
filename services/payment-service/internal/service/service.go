@@ -109,6 +109,7 @@ type dependencies struct {
 	newRegistrationWorker func(
 		paymentkafka.RegistrationSettings,
 		*paymentkafka.RegistrationHandler,
+		*slog.Logger,
 	) (eventWorker, error)
 	newStatementWorker func(
 		importer.Settings,
@@ -142,8 +143,9 @@ func productionDependencies() dependencies {
 		newRegistrationWorker: func(
 			settings paymentkafka.RegistrationSettings,
 			handler *paymentkafka.RegistrationHandler,
+			logger *slog.Logger,
 		) (eventWorker, error) {
-			return paymentkafka.NewRegistrationWorker(settings, handler)
+			return paymentkafka.NewRegistrationWorker(settings, handler, logger)
 		},
 		newStatementWorker: func(
 			settings importer.Settings,
@@ -590,10 +592,11 @@ func (runtime *runningService) configureWorker(
 	}
 	runtime.worker, err = deps.newRegistrationWorker(
 		paymentkafka.RegistrationSettings{
-			Settings: trusted, Group: settings.Group, Logger: logger,
+			Settings: trusted, Group: settings.Group,
 			Observe: observer.Start, CommitFailure: observer.RecordCommitFailure,
 		},
 		handler,
+		logger,
 	)
 	if err == nil {
 		runtime.kafka = runtime.worker

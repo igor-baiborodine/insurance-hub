@@ -392,6 +392,7 @@ func TestRegistrationWorker_PreflightConstructsConsumerOnlyAfterGuard(t *testing
 	worker, err := newRegistrationWorker(
 		registrationSettings(t),
 		&fakeRecordHandler{},
+		discardLogger,
 		factory,
 	)
 	if err != nil {
@@ -417,24 +418,41 @@ func TestRegistrationWorker_PreflightConstructsConsumerOnlyAfterGuard(t *testing
 	}
 }
 
-func TestNewRegistrationWorker_RequiresFixedTopicAndHandler(t *testing.T) {
+func TestNewRegistrationWorker_RequiresFixedTopicHandlerAndLogger(t *testing.T) {
 	// given
 	settings := registrationSettings(t)
 	settings.Topic = "other-topic"
 
 	// when
-	wrongTopic, wrongTopicErr := NewRegistrationWorker(settings, &RegistrationHandler{})
-	missingHandler, missingHandlerErr := NewRegistrationWorker(registrationSettings(t), nil)
+	wrongTopic, wrongTopicErr := NewRegistrationWorker(
+		settings,
+		&RegistrationHandler{},
+		discardLogger,
+	)
+	missingHandler, missingHandlerErr := NewRegistrationWorker(
+		registrationSettings(t),
+		nil,
+		discardLogger,
+	)
+	missingLogger, missingLoggerErr := newRegistrationWorker(
+		registrationSettings(t),
+		&fakeRecordHandler{},
+		nil,
+		&fakeClientFactory{},
+	)
 
 	// then
 	if wrongTopic != nil || wrongTopicErr == nil || missingHandler != nil ||
-		missingHandlerErr == nil {
+		missingHandlerErr == nil || missingLogger != nil || missingLoggerErr == nil {
 		t.Fatalf(
-			"invalid constructors = wrong topic:(%v, %v) missing handler:(%v, %v)",
+			"invalid constructors = wrong topic:(%v, %v) missing handler:(%v, %v) "+
+				"missing logger:(%v, %v)",
 			wrongTopic,
 			wrongTopicErr,
 			missingHandler,
 			missingHandlerErr,
+			missingLogger,
+			missingLoggerErr,
 		)
 	}
 }
@@ -471,6 +489,7 @@ func TestRegistrationWorker_PreflightNeverConstructsConsumerWhenGuardFails(t *te
 			worker, err := newRegistrationWorker(
 				registrationSettings(t),
 				&fakeRecordHandler{},
+				discardLogger,
 				factory,
 			)
 			if err != nil {
@@ -536,6 +555,7 @@ func TestRegistrationWorker_PreflightFailsClosedWithoutUsableClients(t *testing.
 			worker, err := newRegistrationWorker(
 				registrationSettings(t),
 				&fakeRecordHandler{},
+				discardLogger,
 				test.factory,
 			)
 			if err != nil {
@@ -985,10 +1005,11 @@ func registrationSettings(t *testing.T) RegistrationSettings {
 			Topic:   topic, ClientID: "payment-registration-consumer",
 			CACert: testCertificate(t),
 		},
-		Group:  "payment-qualification",
-		Logger: slog.New(slog.DiscardHandler),
+		Group: "payment-qualification",
 	}
 }
+
+var discardLogger = slog.New(slog.DiscardHandler)
 
 type recordingRequestClient struct {
 	requests []kmsg.Request

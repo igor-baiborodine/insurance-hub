@@ -412,11 +412,11 @@ func newQualificationWorker(
 				ClientID: "payment-registration-qualification",
 				CACert:   kafka.CACert,
 			},
-			Group:   kafkaGroup,
-			Logger:  slog.New(slog.NewTextHandler(&kafka.logs, nil)),
-			Observe: observer.Start, CommitFailure: observer.RecordCommitFailure,
+			Group: kafkaGroup, Observe: observer.Start,
+			CommitFailure: observer.RecordCommitFailure,
 		},
 		handler,
+		slog.New(slog.NewTextHandler(&kafka.logs, nil)),
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -52,7 +52,6 @@ type Settings struct {
 type RegistrationSettings struct {
 	Settings
 	Group         string
-	Logger        *slog.Logger
 	Observe       func(context.Context) (context.Context, func(context.Context, string, error))
 	CommitFailure func(context.Context)
 }
@@ -178,23 +177,25 @@ func NewWorker(settings Settings) (*Worker, error) {
 func NewRegistrationWorker(
 	settings RegistrationSettings,
 	handler *RegistrationHandler,
+	logger *slog.Logger,
 ) (*RegistrationWorker, error) {
 	if handler == nil {
 		return nil, errors.New(
 			"configure Payment registration consumer: incomplete settings",
 		)
 	}
-	return newRegistrationWorker(settings, handler, franzFactory{})
+	return newRegistrationWorker(settings, handler, logger, franzFactory{})
 }
 
 func newRegistrationWorker(
 	settings RegistrationSettings,
 	handler recordHandler,
+	logger *slog.Logger,
 	factory clientFactory,
 ) (*RegistrationWorker, error) {
 	if len(settings.Brokers) == 0 || settings.Group == "" ||
 		settings.Topic != policyRegistrationTopic || settings.ClientID == "" ||
-		settings.Logger == nil || handler == nil || factory == nil {
+		handler == nil || logger == nil || factory == nil {
 		return nil, errors.New(
 			"configure Payment registration consumer: incomplete settings",
 		)
@@ -236,7 +237,7 @@ func newRegistrationWorker(
 		kgo.DialTLSConfig(tlsSettings),
 		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		kgo.WithLogger(resetLogger{logger: settings.Logger}),
+		kgo.WithLogger(resetLogger{logger: logger}),
 	}
 	worker := &RegistrationWorker{
 		handler: handler, topic: settings.Topic,
