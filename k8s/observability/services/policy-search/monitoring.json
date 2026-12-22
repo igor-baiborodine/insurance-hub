@@ -31,6 +31,11 @@
         "> 30",
         "insurance_hub_policy_search_event_worker_enabled"
       ],
+      "PolicySearchEventCommitFailure": [
+        "insurance_hub_policy_search_event_commit_failures_total",
+        "> 0",
+        "[5m]"
+      ],
       "PolicySearchResourcePressure": [
         "> 214748364.8",
         "> 0.24"
@@ -68,6 +73,7 @@
       "PolicySearchElasticsearchHighLatency": "5m",
       "PolicySearchEventFailure": "2m",
       "PolicySearchEventStalled": "2m",
+      "PolicySearchEventCommitFailure": null,
       "PolicySearchResourcePressure": "5m",
       "PolicySearchUnavailable": "2m",
       "PolicySearchTelemetryMissing": "1m",
@@ -101,7 +107,8 @@
       "workers": {
         "events": [
           "PolicySearchEventFailure",
-          "PolicySearchEventStalled"
+          "PolicySearchEventStalled",
+          "PolicySearchEventCommitFailure"
         ]
       }
     },

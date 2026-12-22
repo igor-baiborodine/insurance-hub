@@ -261,8 +261,23 @@ kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_DATA_NS" \
 ```
 
 Safe worker messages are `policy event completed`, `malformed policy event skipped`,
-`policy event projection failed` and `policy event fetch failed`. Do not record payloads,
+`policy event projection failed`, `policy event offset commit failed`,
+`policy event fetch failed` and `kafka data loss detected`. Do not record payloads,
 queries, policy/customer values, credentials, Secret data or arbitrary raw errors.
+
+Each worker commits a record only after it is projected, or after it is skipped as a record that
+cannot be decoded, such as invalid JSON, a missing policy or policy number, or an invalid date.
+A projection failure or an uncertain offset commit stops the process without a commit, so the
+restart redelivers the same record; replacement under the policy-number document ID makes the
+redelivery safe. Resolve the Elasticsearch or Kafka condition rather than skipping the offset.
+Skipped records are not kept elsewhere; repair a skipped policy from Policy, the system of record.
+
+When the client detects a log truncation, for example after an unclean leader election, it resumes
+where the log diverged and the worker logs one fixed `kafka data loss detected` warning and keeps
+running. Records below that point were already projected; the truncated records cannot be
+recovered from Kafka. Treat the warning as a data-loss incident: compare the policies registered
+and terminated in Policy for the affected window with the `policy-views` documents, and do not
+reset or skip offsets to compensate.
 
 Stop when source, image, Pod, dependency, Secret/trust, selector or exposure
 differs from the reviewed state. In QA, also stop on digest or Flux drift. In local-dev, stop when

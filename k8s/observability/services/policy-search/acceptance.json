@@ -124,6 +124,18 @@
       "recovery": "Completion or cancellation resets in-flight age to zero.",
       "response": "Identify the fixed event type, inspect writer/Kafka readiness and a correlated trace, then restart or roll back only after preserving offsets."
     },
+    "PolicySearchEventCommitFailure": {
+      "threshold": 0,
+      "comparison": ">",
+      "window": "5m",
+      "for": null,
+      "severity": "warning",
+      "just_below": 0,
+      "just_above": 1,
+      "suppression": "No event offset commit failure occurred in five minutes.",
+      "recovery": "The last commit failure ages out of the five-minute window.",
+      "response": "Inspect bounded commit diagnostics and broker readiness while preserving offset and policy view evidence."
+    },
     "PolicySearchResourcePressure": {
       "cpu_threshold_cores": 0.24,
       "memory_threshold_bytes": 214748364.8,

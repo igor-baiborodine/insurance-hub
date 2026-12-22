@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,16 +18,17 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/application"
 )
 
-func TestWorker_SkipsMalformedAndStopsFailedFetchedBatch(t *testing.T) {
+func TestWorker_HoldsFailedProjectionWithoutCommit(t *testing.T) {
 	// given
 	consumer := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
-		{Value: []byte(`{"policy":`)},
+		{Offset: 0, Value: []byte(`{"policy":`)},
 		{
+			Offset: 1,
 			Value: []byte(
 				`{"policy":{"number":"SYN-230-001","from":"2026-01-01","to":"2026-12-31","policyHolder":"Synthetic Holder A"}}`,
 			),
 		},
-		{Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
+		{Offset: 2, Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
 	}}}}
 	projection := &fakeProjection{err: errors.New("writer unavailable")}
 	var logs bytes.Buffer
@@ -35,20 +37,19 @@ func TestWorker_SkipsMalformedAndStopsFailedFetchedBatch(t *testing.T) {
 		projection,
 		slog.New(slog.NewTextHandler(&logs, nil)),
 	)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
 
 	// when
-	go func() { done <- worker.Run(ctx) }()
-	waitForCalls(t, projection, 1)
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	err := worker.Run(context.Background())
 
 	// then
+	if !errors.Is(err, ErrPolicyEventHeld) {
+		t.Fatalf("Run() error = %v, want %v", err, ErrPolicyEventHeld)
+	}
 	if got := projection.events(); len(got) != 1 || got[0].Number != "SYN-230-001" {
 		t.Fatalf("projected events = %+v", got)
+	}
+	if got := consumer.committedOffsets(); !slices.Equal(got, []int64{0}) {
+		t.Fatalf("committed offsets = %v, want only the skipped malformed record", got)
 	}
 	if consumer.allowCount() == 0 {
 		t.Fatal("worker did not release a blocked rebalance")
@@ -59,19 +60,33 @@ func TestWorker_SkipsMalformedAndStopsFailedFetchedBatch(t *testing.T) {
 	}
 }
 
-func TestWorker_MissingPolicyStopsFetchedBatch(t *testing.T) {
+func TestWorker_SkipsAndCommitsPermanentlyMalformedEvents(t *testing.T) {
 	for name, payload := range map[string]string{
-		"missing": `{}`,
-		"null":    `{"policy":null}`,
+		"invalid envelope": `{"policy":`,
+		"missing policy":   `{}`,
+		"null policy":      `{"policy":null}`,
+		"missing number":   `{"policy":{"from":"2026-01-01","policyHolder":"SYN-230-BAD"}}`,
+		"null number":      `{"policy":{"number":null,"policyHolder":"SYN-230-BAD"}}`,
+		"empty number":     `{"policy":{"number":"","policyHolder":"SYN-230-BAD"}}`,
+		"invalid date":     `{"policy":{"number":"SYN-230-BAD","from":"06/30/2026"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			// given
 			consumer := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
-				{Value: []byte(payload)},
-				{Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
+				{Offset: 0, Value: []byte(payload)},
+				{Offset: 1, Value: []byte(`{"policy":{"number":"SYN-230-002"}}`)},
 			}}}}
 			projection := &fakeProjection{}
-			worker := newWorker(consumer, projection, slog.Default())
+			var logs bytes.Buffer
+			worker := newWorker(
+				consumer,
+				projection,
+				slog.New(slog.NewTextHandler(&logs, nil)),
+			)
+			outcomes := make(chan string, 2)
+			worker.observe = func(ctx context.Context, _ string) (context.Context, func(context.Context, string, error)) {
+				return ctx, func(_ context.Context, outcome string, _ error) { outcomes <- outcome }
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan error, 1)
 
@@ -84,14 +99,118 @@ func TestWorker_MissingPolicyStopsFetchedBatch(t *testing.T) {
 			}
 
 			// then
-			if got := projection.events(); len(got) != 0 {
+			if got := projection.events(); len(got) != 1 ||
+				got[0].Number != "SYN-230-002" {
 				t.Fatalf("projected events = %+v", got)
+			}
+			if got := consumer.committedOffsets(); !slices.Equal(got, []int64{0, 1}) {
+				t.Fatalf("committed offsets = %v, want [0 1]", got)
+			}
+			if first, second := <-outcomes, <-outcomes; first != "malformed" ||
+				second != "success" {
+				t.Fatalf("outcomes = %q, %q", first, second)
+			}
+			if strings.Count(logs.String(), "malformed policy event skipped") != 1 ||
+				strings.Contains(logs.String(), "SYN-230-BAD") {
+				t.Fatalf(
+					"malformed logs = %q, want one fixed warning",
+					logs.String(),
+				)
 			}
 		})
 	}
 }
 
-func TestWorker_ShutdownCommitsThenCloses(t *testing.T) {
+func TestWorker_CommitFailureStopsWithUncertainCommit(t *testing.T) {
+	// given
+	consumer := &fakeClient{
+		polls: []pollResult{{records: []*kgo.Record{
+			{Offset: 0, Value: []byte(`{"policy":{"number":"SYN-230-003"}}`)},
+			{Offset: 1, Value: []byte(`{"policy":{"number":"must-not-run"}}`)},
+		}}},
+		commitErr: errors.New("synthetic commit failure"),
+	}
+	projection := &fakeProjection{}
+	var logs bytes.Buffer
+	worker := newWorker(consumer, projection, slog.New(slog.NewTextHandler(&logs, nil)))
+	commitFailures := make(chan string, 1)
+	worker.commitFailure = func(_ context.Context, eventType string) {
+		commitFailures <- eventType
+	}
+
+	// when
+	err := worker.Run(context.Background())
+
+	// then
+	if !errors.Is(err, ErrPolicyEventCommitUncertain) {
+		t.Fatalf("Run() error = %v, want %v", err, ErrPolicyEventCommitUncertain)
+	}
+	if got := projection.events(); len(got) != 1 || got[0].Number != "SYN-230-003" {
+		t.Fatalf("projected events = %+v", got)
+	}
+	select {
+	case eventType := <-commitFailures:
+		if eventType != "registered" {
+			t.Fatalf("commit failure event type = %q", eventType)
+		}
+	default:
+		t.Fatal("commit failure was not recorded")
+	}
+	if strings.Contains(logs.String(), "synthetic commit failure") {
+		t.Fatalf("commit failure logs = %q", logs.String())
+	}
+}
+
+func TestWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	sentinel := "SENTINEL-550"
+	consumer := &fakeClient{polls: []pollResult{
+		{errors: []error{&kgo.ErrDataLoss{
+			Topic: sentinel, Partition: 0, ConsumedTo: 1042, ResetTo: 7,
+		}}},
+		{records: []*kgo.Record{
+			{Offset: 7, Value: []byte(`{"policy":{"number":"SYN-230-004"}}`)},
+		}},
+	}}
+	projected := 0
+	var output bytes.Buffer
+	worker := newWorker(
+		consumer,
+		projectionFunc(func(context.Context, application.PolicyEvent) error {
+			projected++
+			cancel()
+			return nil
+		}),
+		slog.New(slog.NewTextHandler(&output, nil)),
+	)
+
+	// when
+	err := worker.Run(ctx)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := consumer.committedOffsets(); projected != 1 || !slices.Equal(got, []int64{7}) {
+		t.Fatalf(
+			"after data loss = projected:%d commits:%v, want the next record handled",
+			projected,
+			got,
+		)
+	}
+	logs := output.String()
+	if strings.Count(logs, "kafka data loss detected") != 1 ||
+		strings.Contains(logs, "policy event fetch failed") {
+		t.Fatalf("data loss logs = %q, want one fixed warning", logs)
+	}
+	for _, private := range []string{sentinel, "1042", "SYN-230-004"} {
+		if strings.Contains(logs, private) {
+			t.Fatalf("data loss warning exposes %q", private)
+		}
+	}
+}
+
+func TestWorker_ShutdownClosesWithoutCommit(t *testing.T) {
 	// given
 	consumer := &fakeClient{}
 	worker := newWorker(consumer, &fakeProjection{}, slog.Default())
@@ -106,10 +225,10 @@ func TestWorker_ShutdownCommitsThenCloses(t *testing.T) {
 	}
 	consumer.mu.Lock()
 	defer consumer.mu.Unlock()
-	if !consumer.committed || !consumer.closed || consumer.allowed == 0 {
+	if len(consumer.commits) != 0 || !consumer.closed || consumer.allowed == 0 {
 		t.Fatalf(
-			"shutdown state = committed:%t allowed:%d closed:%t",
-			consumer.committed,
+			"shutdown state = commits:%d allowed:%d closed:%t",
+			len(consumer.commits),
 			consumer.allowed,
 			consumer.closed,
 		)
@@ -223,7 +342,9 @@ func TestDecode_PreservesOptionalDatesAndRejectsInvalidDate(t *testing.T) {
 		t.Fatalf("decoded event = %+v, error = %v", got, err)
 	}
 	for _, value := range []string{`"06/30/2026"`, `[2026,1]`, `[0,1,1]`, `[2026,13,1]`, `{}`} {
-		if _, err := decode([]byte(`{"policy":{"from":` + value + `}}`)); err == nil {
+		if _, err := decode(
+			[]byte(`{"policy":{"number":"P1","from":` + value + `}}`),
+		); err == nil {
 			t.Fatalf("invalid date %s accepted", value)
 		}
 	}
@@ -233,7 +354,8 @@ type fakeClient struct {
 	mu        sync.Mutex
 	polls     []pollResult
 	allowed   int
-	committed bool
+	commits   []*kgo.Record
+	commitErr error
 	closed    bool
 }
 
@@ -257,11 +379,21 @@ func (client *fakeClient) AllowRebalance() {
 	client.mu.Unlock()
 }
 
-func (client *fakeClient) CommitUncommittedOffsets(context.Context) error {
+func (client *fakeClient) CommitRecords(_ context.Context, records ...*kgo.Record) error {
 	client.mu.Lock()
-	client.committed = true
+	client.commits = append(client.commits, records...)
 	client.mu.Unlock()
-	return nil
+	return client.commitErr
+}
+
+func (client *fakeClient) committedOffsets() []int64 {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	offsets := make([]int64, 0, len(client.commits))
+	for _, record := range client.commits {
+		offsets = append(offsets, record.Offset)
+	}
+	return offsets
 }
 
 func (client *fakeClient) CloseAllowingRebalance() {
@@ -317,16 +449,4 @@ func (projection *fakeProjection) events() []application.PolicyEvent {
 	projection.mu.Lock()
 	defer projection.mu.Unlock()
 	return append([]application.PolicyEvent(nil), projection.projected...)
-}
-
-func waitForCalls(t *testing.T, projection *fakeProjection, count int) {
-	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if len(projection.events()) >= count {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("projection calls = %d, want %d", len(projection.events()), count)
 }

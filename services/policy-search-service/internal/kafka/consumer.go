@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
-	"github.com/twmb/franz-go/pkg/kmsg"
 	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/application"
@@ -27,9 +26,14 @@ const (
 	assignmentStability = 250 * time.Millisecond
 )
 
-var errMissingPolicy = errors.New("project policy event: missing policy")
+var (
+	// ErrPolicyEventHeld reports a record that cannot safely advance Kafka progress.
+	ErrPolicyEventHeld = errors.New("policy search event held")
+	// ErrPolicyEventCommitUncertain reports that a projected record could not be acknowledged.
+	ErrPolicyEventCommitUncertain = errors.New("policy search event commit uncertain")
+)
 
-// Settings captures the explicit Java-compatible client behavior selected for issue 230.
+// Settings configures one policy event worker.
 type Settings struct {
 	Brokers    []string
 	Group      string
@@ -39,6 +43,8 @@ type Settings struct {
 	EventType  string
 	Propagator propagation.TextMapPropagator
 	Observe    func(context.Context, string) (context.Context, func(context.Context, string, error))
+	// CommitFailure records a fixed offset commit failure; nil logs it instead.
+	CommitFailure func(context.Context, string)
 }
 
 type projection interface {
@@ -54,7 +60,7 @@ type consumerClient interface {
 	Poll(context.Context, int) pollResult
 	Ping(context.Context) error
 	AllowRebalance()
-	CommitUncommittedOffsets(context.Context) error
+	CommitRecords(context.Context, ...*kgo.Record) error
 	CloseAllowingRebalance()
 }
 
@@ -71,20 +77,21 @@ func (client franzClient) Poll(ctx context.Context, limit int) pollResult {
 
 func (client franzClient) Ping(ctx context.Context) error { return client.client.Ping(ctx) }
 func (client franzClient) AllowRebalance()                { client.client.AllowRebalance() }
-func (client franzClient) CommitUncommittedOffsets(ctx context.Context) error {
-	return client.client.CommitUncommittedOffsets(ctx)
+func (client franzClient) CommitRecords(ctx context.Context, records ...*kgo.Record) error {
+	return client.client.CommitRecords(ctx, records...)
 }
 func (client franzClient) CloseAllowingRebalance() { client.client.CloseAllowingRebalance() }
 
-// Worker synchronously projects one topic while preserving the selected weak auto-commit model.
+// Worker synchronously projects one record at a time and commits only handled records.
 type Worker struct {
-	client     consumerClient
-	projection projection
-	logger     *slog.Logger
-	assigned   *atomic.Bool
-	eventType  string
-	propagator propagation.TextMapPropagator
-	observe    func(context.Context, string) (context.Context, func(context.Context, string, error))
+	client        consumerClient
+	projection    projection
+	logger        *slog.Logger
+	assigned      *atomic.Bool
+	eventType     string
+	propagator    propagation.TextMapPropagator
+	observe       func(context.Context, string) (context.Context, func(context.Context, string, error))
+	commitFailure func(context.Context, string)
 }
 
 // NewWorker creates one independently owned topic consumer.
@@ -103,23 +110,13 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 		kgo.ConsumeTopics(settings.Topic),
 		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		kgo.AutoCommitInterval(5 * time.Second),
+		kgo.DisableAutoCommit(),
 		kgo.SessionTimeout(10 * time.Second),
 		kgo.HeartbeatInterval(3 * time.Second),
 		kgo.RebalanceTimeout(5 * time.Minute),
 		kgo.Balancers(kgo.RangeBalancer()),
 		kgo.FetchMaxWait(500 * time.Millisecond),
 		kgo.BlockRebalanceOnPoll(),
-		kgo.AutoCommitCallback(func(
-			_ *kgo.Client,
-			_ *kmsg.OffsetCommitRequest,
-			_ *kmsg.OffsetCommitResponse,
-			err error,
-		) {
-			if err != nil {
-				logger.Error("policy event offset commit failed")
-			}
-		}),
 	}
 	assigned := &atomic.Bool{}
 	options = append(options,
@@ -154,7 +151,7 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 		client: franzClient{client: consumer}, projection: projection,
 		logger: logger, assigned: assigned,
 		eventType: settings.EventType, propagator: settings.Propagator,
-		observe: settings.Observe,
+		observe: settings.Observe, commitFailure: settings.CommitFailure,
 	}, nil
 }
 
@@ -204,8 +201,10 @@ func (worker *Worker) Check(ctx context.Context) error {
 	}
 }
 
-// Run polls and processes records until cancellation. Malformed envelopes are skipped, while an
-// envelope without a policy follows the legacy handler-failure path and stops the fetched batch.
+// Run polls and processes records until cancellation. It commits each record only after it is
+// projected or skipped as permanently malformed. A projection failure holds the worker without a
+// commit, so the record is redelivered after a restart. A detected log truncation logs one fixed
+// warning and polling continues.
 func (worker *Worker) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
@@ -216,57 +215,69 @@ func (worker *Worker) Run(ctx context.Context) error {
 			return nil
 		}
 		for _, fetchErr := range result.errors {
-			if !errors.Is(fetchErr, context.DeadlineExceeded) &&
-				!errors.Is(fetchErr, context.Canceled) {
+			var dataLoss *kgo.ErrDataLoss
+			switch {
+			case errors.Is(fetchErr, context.DeadlineExceeded),
+				errors.Is(fetchErr, context.Canceled):
+			case errors.As(fetchErr, &dataLoss):
+				// franz-go already resumes where the log diverged; the truncated records cannot
+				// be recovered from Kafka, so the worker keeps running and reports it once.
+				worker.logger.WarnContext(ctx, "kafka data loss detected")
+			default:
 				worker.logger.ErrorContext(ctx, "policy event fetch failed")
 			}
 		}
 		for _, record := range result.records {
-			recordCtx := ctx
-			if worker.propagator != nil {
-				recordCtx = worker.propagator.Extract(
-					ctx,
-					kafkaHeaderCarrier(record.Headers),
-				)
-			}
-			finish := func(context.Context, string, error) {}
-			if worker.observe != nil {
-				recordCtx, finish = worker.observe(recordCtx, worker.eventType)
-			}
-			event, err := decode(record.Value)
-			if errors.Is(err, errMissingPolicy) {
-				finish(recordCtx, "error", err)
-				worker.logger.ErrorContext(
-					recordCtx,
-					"policy event projection failed",
-				)
-				break
-			}
-			if err != nil {
-				finish(recordCtx, "malformed", err)
-				worker.logger.WarnContext(
-					recordCtx,
-					"malformed policy event skipped",
-				)
-				continue
-			}
-			if err := worker.projection.ProjectPolicy(recordCtx, event); err != nil {
-				outcome := "error"
-				if errors.Is(err, context.Canceled) ||
-					errors.Is(err, context.DeadlineExceeded) {
-					outcome = "cancelled"
+			if err := worker.handle(ctx, record); err != nil {
+				worker.client.AllowRebalance()
+				if ctx.Err() != nil {
+					return nil
 				}
-				finish(recordCtx, outcome, err)
-				worker.logger.ErrorContext(
-					recordCtx,
-					"policy event projection failed",
-				)
-				break
+				return err
 			}
-			finish(recordCtx, "success", nil)
 		}
 		worker.client.AllowRebalance()
 	}
+	return nil
+}
+
+func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
+	recordCtx := ctx
+	if worker.propagator != nil {
+		recordCtx = worker.propagator.Extract(ctx, kafkaHeaderCarrier(record.Headers))
+	}
+	finish := func(context.Context, string, error) {}
+	if worker.observe != nil {
+		recordCtx, finish = worker.observe(recordCtx, worker.eventType)
+	}
+	outcome := "success"
+	event, err := decode(record.Value)
+	if err != nil {
+		outcome = "malformed"
+		worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
+	} else if err := worker.projection.ProjectPolicy(recordCtx, event); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			finish(recordCtx, "cancelled", err)
+			return ErrPolicyEventHeld
+		}
+		finish(recordCtx, "error", err)
+		worker.logger.ErrorContext(recordCtx, "policy event projection failed")
+		return ErrPolicyEventHeld
+	}
+	if err := worker.client.CommitRecords(recordCtx, record); err != nil {
+		if ctx.Err() != nil {
+			finish(recordCtx, "cancelled", ctx.Err())
+			return ErrPolicyEventCommitUncertain
+		}
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx, worker.eventType)
+		} else {
+			worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
+		}
+		finish(recordCtx, "error", err)
+		return ErrPolicyEventCommitUncertain
+	}
+	finish(recordCtx, outcome, err)
 	return nil
 }
 
@@ -298,9 +309,9 @@ func (carrier kafkaHeaderCarrier) Keys() []string {
 	return keys
 }
 
-// Shutdown commits the current consumed position, releases rebalances and closes the client.
+// Shutdown releases rebalances and closes the client. Every handled record is already committed,
+// so it commits nothing.
 func (worker *Worker) Shutdown(ctx context.Context) error {
-	commitErr := worker.client.CommitUncommittedOffsets(ctx)
 	worker.client.AllowRebalance()
 	closed := make(chan struct{})
 	go func() {
@@ -309,10 +320,10 @@ func (worker *Worker) Shutdown(ctx context.Context) error {
 	}()
 	select {
 	case <-closed:
+		return nil
 	case <-ctx.Done():
-		return errors.Join(commitErr, ctx.Err())
+		return ctx.Err()
 	}
-	return commitErr
 }
 
 type envelope struct {
@@ -328,13 +339,11 @@ type policy struct {
 
 func decode(value []byte) (application.PolicyEvent, error) {
 	var input envelope
-	if err := json.Unmarshal(value, &input); err != nil {
+	if err := json.Unmarshal(value, &input); err != nil || input.Policy == nil ||
+		input.Policy.Number == "" {
 		return application.PolicyEvent{}, errors.New(
 			"decode policy event: invalid envelope",
 		)
-	}
-	if input.Policy == nil {
-		return application.PolicyEvent{}, errMissingPolicy
 	}
 	from, err := parseDate(input.Policy.From)
 	if err != nil {

@@ -305,7 +305,8 @@ the HTTP server, gRPC client and gRPC server trace. Service identity stays on th
 the bounded `search` or `replace` operation, and bounded outcomes. The request, dependency and
 event duration histograms use explicit seconds-scale buckets from 5 ms through 10 s. The event counter and duration
 histogram record only `registered` or `terminated` plus `success`, `malformed`, `error` or
-`cancelled`. Workers extract W3C trace context from Kafka headers before projection. Query text,
+`cancelled`. `insurance_hub.policy_search.event.commit.failures` counts offset commit failures by
+the same fixed event type, starting from zero for each type. Workers extract W3C trace context from Kafka headers before projection. Query text,
 event bodies, policy/customer identities, topics, groups and raw dependency errors are omitted.
 
 `insurance_hub.policy_search.event.worker.enabled` reports `0` in disabled mode and `1` for both
@@ -427,7 +428,7 @@ source improvements through its own reviewed changes.
 | `internal/domain` | Policy and strict calendar-date values without transport or datastore types. |
 | `internal/application` | Search and policy-view writer ports, descending `dateFrom` ordering of the already selected hit window, and event-to-read-model projection with received date presence preserved. |
 | `internal/elasticsearch` | Official Elasticsearch 8.19 client configuration, the query adapter, and whole-document number-keyed replacement for the `policy-views` index. |
-| `internal/kafka` | Two franz-go clients with explicit legacy group/reset/commit/timing settings; decode the existing envelope, skip malformed records without payload logs, invoke projection synchronously, and perform bounded final-position commit and close. |
+| `internal/kafka` | Two franz-go clients with explicit group/reset/timing settings; decode the existing envelope, skip and commit malformed records without payload logs, invoke projection synchronously, commit each record only after it is handled, report data loss with one fixed warning, and close within the shutdown bound. |
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/policysearch/v1`, `gen/policysearch/v1`, `gen/openapiv2/policysearch/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
@@ -477,10 +478,10 @@ When event workers are enabled, composition checks the dedicated writer, starts 
 worker per legacy topic, then requires Kafka reachability and an assignment for both workers. Each
 worker decodes the existing envelope and invokes the same projection use case; the dedicated
 Elasticsearch client performs full replacement under the policy-number document ID. Disabled mode
-never constructs those resources. Shutdown
-withdraws readiness, stops polling, performs the selected bounded final current-position commit,
-closes both Kafka clients and the writer client, drains accepted HTTP work, then closes the query,
-management and telemetry resources within the shared deadline.
+never constructs those resources. Shutdown withdraws readiness, stops polling without a final
+commit, because every handled record is already committed, closes both Kafka clients and the
+writer client, drains accepted HTTP work, then closes the query, management and telemetry
+resources within the shared deadline.
 
 ### Event processing and diagnostics walkthrough
 
@@ -491,8 +492,11 @@ assignment budget and broker-only TCP 9093 egress. QA changes remain Git/Flux ow
 
 When enabled, each worker extracts incoming W3C trace headers, records a fixed event-type span,
 decodes the existing envelope and synchronously replaces the number-keyed Elasticsearch document.
-Malformed input is skipped with a safe outcome; projection failure stops the remainder of that
-fetched batch under the accepted weak auto-commit behavior. Readiness verifies the writer's own
+Each record is committed only after it is projected. Input that cannot be decoded, including an
+envelope without a policy or policy number, is skipped and committed with the `malformed`
+outcome. A projection failure or an uncertain commit stops the worker without a commit, so the
+service exits and the restart redelivers the record; a detected log truncation logs one fixed
+`kafka data loss detected` warning and the worker keeps running. Readiness verifies the writer's own
 single-index `index` privilege through Elasticsearch's non-mutating self-check and requires both
 consumers to hold assignments. Logs and metric labels never contain an event body, topic, group,
 policy number, customer value, credential or raw error.

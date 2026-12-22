@@ -240,6 +240,11 @@
           "expr": "sum(rate(insurance_hub_policy_search_events_total{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_search_outcome=~\"malformed|error|cancelled\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_policy_search_events_total{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
+        },
+        {
+          "expr": "sum(increase(insurance_hub_policy_search_event_commit_failures_total{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
+          "legendFormat": "commit failures",
+          "refId": "C"
         }
       ],
       "title": "Event rate and outcomes",

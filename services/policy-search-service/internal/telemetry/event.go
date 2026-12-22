@@ -19,6 +19,7 @@ type EventObserver struct {
 	tracer       trace.Tracer
 	events       metric.Int64Counter
 	duration     metric.Float64Histogram
+	commitErrors metric.Int64Counter
 	registration metric.Registration
 	now          func() time.Time
 	workers      map[string]*eventWorkerState
@@ -69,6 +70,21 @@ func newEventObserver(
 	if err != nil {
 		return nil, errors.New("create event duration")
 	}
+	commitErrors, err := meter.Int64Counter(
+		"insurance_hub.policy_search.event.commit.failures",
+		metric.WithUnit("{failure}"),
+	)
+	if err != nil {
+		return nil, errors.New("create event commit failure counter")
+	}
+	// A commit failure stops the worker, so a zero baseline lets an increase over a window detect
+	// the only failure a process records.
+	for _, eventType := range eventTypes {
+		commitErrors.Add(context.Background(), 0, metric.WithAttributes(attribute.String(
+			"insurance_hub.policy_search.event.type",
+			eventType,
+		)))
+	}
 	enabled, err := meter.Int64ObservableGauge(
 		"insurance_hub.policy_search.event.worker.enabled",
 		metric.WithUnit("{worker}"),
@@ -84,12 +100,13 @@ func newEventObserver(
 		return nil, errors.New("create event worker in-flight age gauge")
 	}
 	observer := &EventObserver{
-		logger:   logger,
-		tracer:   tracerProvider.Tracer("insurance-hub/service"),
-		events:   events,
-		duration: duration,
-		now:      now,
-		workers:  make(map[string]*eventWorkerState, len(eventTypes)),
+		logger:       logger,
+		tracer:       tracerProvider.Tracer("insurance-hub/service"),
+		events:       events,
+		duration:     duration,
+		commitErrors: commitErrors,
+		now:          now,
+		workers:      make(map[string]*eventWorkerState, len(eventTypes)),
 	}
 	for _, eventType := range eventTypes {
 		observer.workers[eventType] = &eventWorkerState{enabled: workersEnabled}
@@ -187,5 +204,21 @@ func (observation *EventObservation) Finish(ctx context.Context, outcome string,
 		slog.String("event_type", observation.eventType),
 		slog.String("outcome", outcome),
 		slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),
+	)
+}
+
+// RecordCommitFailure records one fixed offset commit failure without broker details.
+func (observer *EventObserver) RecordCommitFailure(ctx context.Context, eventType string) {
+	if _, known := observer.workers[eventType]; !known {
+		eventType = "unknown"
+	}
+	observer.commitErrors.Add(ctx, 1, metric.WithAttributes(attribute.String(
+		"insurance_hub.policy_search.event.type",
+		eventType,
+	)))
+	observer.logger.ErrorContext(
+		ctx,
+		"policy event offset commit failed",
+		slog.String("event_type", eventType),
 	)
 }
