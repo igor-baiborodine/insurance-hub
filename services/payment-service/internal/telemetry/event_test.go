@@ -75,6 +75,30 @@ func TestEventObserver_RecordsOnlyBoundedOutcomes(t *testing.T) {
 	}
 }
 
+func TestEventObserver_KeepsMalformedOutcome(t *testing.T) {
+	// given
+	var logs bytes.Buffer
+	observer, err := NewEventObserver(
+		slog.New(slog.NewTextHandler(&logs, nil)),
+		sdkmetric.NewMeterProvider(),
+		sdktrace.NewTracerProvider(),
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	ctx, finish := observer.Start(t.Context())
+	finish(ctx, "malformed", errors.New("private registration facts"))
+
+	// then
+	if output := logs.String(); !strings.Contains(output, "outcome=malformed") ||
+		strings.Contains(output, "private registration facts") {
+		t.Fatalf("malformed registration diagnostics = %q", output)
+	}
+}
+
 func TestNewEventObserver_RequiresDependencies(t *testing.T) {
 	if _, err := NewEventObserver(nil, nil, nil, true); err == nil {
 		t.Fatal("missing event observer dependencies accepted")
@@ -108,6 +132,48 @@ func TestEventObserver_ReportsDisabledIdleActiveAndRecoveredState(t *testing.T) 
 	assertEventWorkerMetrics(t, reader, 1, 45)
 	finish(ctx, "success", nil)
 	assertEventWorkerMetrics(t, reader, 1, 0)
+}
+
+func TestEventObserver_StartsCommitFailuresFromZeroBaseline(t *testing.T) {
+	// given
+	observer, reader, cleanup := newEventWorkerMetricFixture(t, true, time.Now)
+	defer cleanup()
+	before := collectCommitFailures(t, reader)
+
+	// when
+	observer.RecordCommitFailure(context.Background())
+
+	// then
+	if len(before) != 1 || before[registrationEventType] != 0 {
+		t.Fatalf("commit failure baseline = %v, want zero for the registered type", before)
+	}
+	if after := collectCommitFailures(t, reader); len(after) != 1 ||
+		after[registrationEventType] != 1 {
+		t.Fatalf("commit failures after one failure = %v", after)
+	}
+}
+
+func collectCommitFailures(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, item := range scope.Metrics {
+			if item.Name != "insurance_hub.payment.event.commit.failures" {
+				continue
+			}
+			for _, point := range item.Data.(metricdata.Sum[int64]).DataPoints {
+				value, _ := point.Attributes.Value(
+					"insurance_hub.payment.event.type",
+				)
+				counts[value.AsString()] += point.Value
+			}
+		}
+	}
+	return counts
 }
 
 func newEventWorkerMetricFixture(

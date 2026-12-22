@@ -145,11 +145,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 			interrupted := changedPolicyNumber(registration, "SYN-442-INTERRUPTED")
 			produce(t, ctx, kafka.client, interrupted)
 			operation := &cancelAfterSuccess{next: registrations}
-			handler, err := paymentkafka.NewRegistrationHandler(operation)
-			if err != nil {
-				t.Fatal(err)
-			}
-			worker := newQualificationWorker(t, kafka, handler, observer)
+			worker := qualificationWorker(t, kafka, operation, observer)
 			runCtx, cancelRun := context.WithCancel(ctx)
 			operation.cancel = cancelRun
 			if err := worker.Preflight(runCtx); err != nil {
@@ -201,11 +197,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		operation := &blockingFailure{
 			next: registrations, started: started, release: release,
 		}
-		handler, err := paymentkafka.NewRegistrationHandler(operation)
-		if err != nil {
-			t.Fatal(err)
-		}
-		worker := newQualificationWorker(t, kafka, handler, observer)
+		worker := qualificationWorker(t, kafka, operation, observer)
 		if err := worker.Preflight(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -454,20 +446,6 @@ func qualificationWorker(
 	observer *telemetry.EventObserver,
 ) *paymentkafka.RegistrationWorker {
 	t.Helper()
-	handler, err := paymentkafka.NewRegistrationHandler(registrations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return newQualificationWorker(t, kafka, handler, observer)
-}
-
-func newQualificationWorker(
-	t *testing.T,
-	kafka *kafkaFixture,
-	handler *paymentkafka.RegistrationHandler,
-	observer *telemetry.EventObserver,
-) *paymentkafka.RegistrationWorker {
-	t.Helper()
 	worker, err := paymentkafka.NewRegistrationWorker(
 		paymentkafka.RegistrationSettings{
 			Settings: paymentkafka.Settings{
@@ -479,7 +457,7 @@ func newQualificationWorker(
 			Group: kafkaGroup, Observe: observer.Start,
 			CommitFailure: observer.RecordCommitFailure,
 		},
-		handler,
+		registrations,
 		slog.New(slog.NewTextHandler(&kafka.logs, nil)),
 	)
 	if err != nil {

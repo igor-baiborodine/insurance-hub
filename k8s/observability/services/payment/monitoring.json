@@ -33,6 +33,12 @@
         "[5m]",
         "> 0"
       ],
+      "PaymentRegistrationMalformed": [
+        "insurance_hub_payment_events_total",
+        "insurance_hub_payment_outcome=\"malformed\"",
+        "[5m]",
+        "> 0"
+      ],
       "PaymentRegistrationStalled": [
         "insurance_hub_payment_event_worker_enabled",
         "insurance_hub_payment_event_worker_in_flight_age_seconds",
@@ -101,6 +107,7 @@
       "PaymentObjectStoreNotReady": "2m",
       "PaymentRegistrationCommitFailure": null,
       "PaymentRegistrationHeld": null,
+      "PaymentRegistrationMalformed": null,
       "PaymentRegistrationStalled": "2m",
       "PaymentResourcePressure": "5m",
       "PaymentServiceErrorRate": "2m",
@@ -138,6 +145,7 @@
       "workers": {
         "events": [
           "PaymentRegistrationHeld",
+          "PaymentRegistrationMalformed",
           "PaymentRegistrationCommitFailure",
           "PaymentRegistrationStalled"
         ],

@@ -36,6 +36,9 @@
         "held",
         "commit_uncertain"
       ],
+      "malformed_outcomes": [
+        "malformed"
+      ],
       "outcome_window": "5m",
       "stalled_seconds": 120,
       "disabled_control": "worker enabled equals zero suppresses the stalled alert"

@@ -129,10 +129,20 @@ groups:
       - alert: PaymentRegistrationHeld
         annotations:
           summary: Payment registration requires operator diagnosis
-          description: A registration was held or its offset commit became uncertain during five minutes.
+          description: A registration was held after an account operation failure, or its offset commit became uncertain, during five minutes.
           runbook_action: services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit
         expr: |-
           sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome=~"held|commit_uncertain"}[5m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentRegistrationMalformed
+        annotations:
+          summary: Payment skipped a malformed registration
+          description: A registration that could not be decoded or validated was skipped and committed during five minutes, so its policy has no account or debit.
+          runbook_action: services/payment-service/observability-runbook.md#malformed-registration-skip
+        expr: |-
+          sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="malformed"}[5m])) > 0
         labels:
           service: payment-service
           severity: warning

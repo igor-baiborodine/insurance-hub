@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
+
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 )
 
 const topic = "policy-registered"
@@ -392,7 +396,7 @@ func TestRegistrationWorker_PreflightConstructsConsumerOnlyAfterGuard(t *testing
 	factory := &fakeClientFactory{inspector: inspector, consumer: consumer}
 	worker, err := newRegistrationWorker(
 		registrationSettings(t),
-		&fakeRecordHandler{},
+		&fakeRegistrationOperation{},
 		discardLogger,
 		factory,
 	)
@@ -419,7 +423,7 @@ func TestRegistrationWorker_PreflightConstructsConsumerOnlyAfterGuard(t *testing
 	}
 }
 
-func TestNewRegistrationWorker_RequiresFixedTopicHandlerAndLogger(t *testing.T) {
+func TestNewRegistrationWorker_RequiresFixedTopicRegistrationsAndLogger(t *testing.T) {
 	// given
 	settings := registrationSettings(t)
 	settings.Topic = "other-topic"
@@ -427,31 +431,31 @@ func TestNewRegistrationWorker_RequiresFixedTopicHandlerAndLogger(t *testing.T) 
 	// when
 	wrongTopic, wrongTopicErr := NewRegistrationWorker(
 		settings,
-		&RegistrationHandler{},
+		&fakeRegistrationOperation{},
 		discardLogger,
 	)
-	missingHandler, missingHandlerErr := NewRegistrationWorker(
+	missingRegistrations, missingRegistrationsErr := NewRegistrationWorker(
 		registrationSettings(t),
 		nil,
 		discardLogger,
 	)
 	missingLogger, missingLoggerErr := newRegistrationWorker(
 		registrationSettings(t),
-		&fakeRecordHandler{},
+		&fakeRegistrationOperation{},
 		nil,
 		&fakeClientFactory{},
 	)
 
 	// then
-	if wrongTopic != nil || wrongTopicErr == nil || missingHandler != nil ||
-		missingHandlerErr == nil || missingLogger != nil || missingLoggerErr == nil {
+	if wrongTopic != nil || wrongTopicErr == nil || missingRegistrations != nil ||
+		missingRegistrationsErr == nil || missingLogger != nil || missingLoggerErr == nil {
 		t.Fatalf(
-			"invalid constructors = wrong topic:(%v, %v) missing handler:(%v, %v) "+
+			"invalid constructors = wrong topic:(%v, %v) missing registrations:(%v, %v) "+
 				"missing logger:(%v, %v)",
 			wrongTopic,
 			wrongTopicErr,
-			missingHandler,
-			missingHandlerErr,
+			missingRegistrations,
+			missingRegistrationsErr,
 			missingLogger,
 			missingLoggerErr,
 		)
@@ -489,7 +493,7 @@ func TestRegistrationWorker_PreflightNeverConstructsConsumerWhenGuardFails(t *te
 			}
 			worker, err := newRegistrationWorker(
 				registrationSettings(t),
-				&fakeRecordHandler{},
+				&fakeRegistrationOperation{},
 				discardLogger,
 				factory,
 			)
@@ -555,7 +559,7 @@ func TestRegistrationWorker_PreflightFailsClosedWithoutUsableClients(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			worker, err := newRegistrationWorker(
 				registrationSettings(t),
-				&fakeRecordHandler{},
+				&fakeRegistrationOperation{},
 				discardLogger,
 				test.factory,
 			)
@@ -593,7 +597,7 @@ func TestRegistrationWorker_RunFailsClosed(t *testing.T) {
 			errors: []error{errors.New("synthetic fetch failure")},
 		}}}
 		worker := &RegistrationWorker{
-			client: consumer, handler: &fakeRecordHandler{}, topic: topic,
+			client: consumer, registrations: &fakeRegistrationOperation{}, topic: topic,
 		}
 		if err := worker.Run(t.Context()); err == nil ||
 			!strings.Contains(err.Error(), "Kafka fetch failed") ||
@@ -609,14 +613,16 @@ func TestRegistrationWorker_RunFailsClosed(t *testing.T) {
 		consumer := &fakeConsumer{polls: []pollResult{{records: []*kgo.Record{{
 			Topic: "other-topic", Partition: 0, Offset: 4,
 		}}}}}
-		handler := &fakeRecordHandler{}
-		worker := &RegistrationWorker{client: consumer, handler: handler, topic: topic}
+		registrations := &fakeRegistrationOperation{}
+		worker := &RegistrationWorker{
+			client: consumer, registrations: registrations, topic: topic,
+		}
 		if err := worker.Run(t.Context()); !errors.Is(err, ErrRegistrationHeld) ||
-			handler.callCount() != 0 || consumer.commitCount() != 0 {
+			registrations.callCount() != 0 || consumer.commitCount() != 0 {
 			t.Fatalf(
-				"Run() = %v, handler calls = %d, commits = %d",
+				"Run() = %v, registration calls = %d, commits = %d",
 				err,
-				handler.callCount(),
+				registrations.callCount(),
 				consumer.commitCount(),
 			)
 		}
@@ -645,20 +651,158 @@ func TestRegistrationWorker_RunFailsClosed(t *testing.T) {
 	})
 }
 
+func TestRegistrationWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	sentinel := "SENTINEL-550"
+	record := registrationRecord(t, 7)
+	consumer := &fakeConsumer{
+		polls: []pollResult{
+			{errors: []error{&kgo.ErrDataLoss{
+				Topic: sentinel, Partition: 0, ConsumedTo: 1042, ResetTo: 7,
+			}}},
+			{records: []*kgo.Record{record}},
+		},
+		commitHook: cancel,
+	}
+	registrations := &fakeRegistrationOperation{}
+	var output bytes.Buffer
+	worker := &RegistrationWorker{
+		client: consumer, registrations: registrations, topic: topic,
+		logger: slog.New(slog.NewTextHandler(&output, nil)),
+	}
+
+	// when
+	err := worker.Run(ctx)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registrations.callCount() != 1 || consumer.commitCount() != 1 ||
+		consumer.committedRecord(0) != record {
+		t.Fatalf(
+			"after data loss = handled:%d commits:%d, want the next record handled",
+			registrations.callCount(),
+			consumer.commitCount(),
+		)
+	}
+	logs := output.String()
+	if strings.Count(logs, "kafka data loss detected") != 1 {
+		t.Fatalf("data loss logs = %q, want one fixed warning", logs)
+	}
+	for _, private := range []string{sentinel, "1042", string(record.Key)} {
+		if strings.Contains(logs, private) {
+			t.Fatalf("data loss warning exposes %q", private)
+		}
+	}
+}
+
+func TestRegistrationWorker_SkipsAndCommitsPermanentlyMalformedRegistrations(t *testing.T) {
+	_, validValue := policyRegistrationFixture(t)
+	sentinel := "SENTINEL-PAYLOAD"
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{
+			name:  "invalid JSON",
+			key:   sentinel,
+			value: `{"policy":{"number":"` + sentinel + `"`,
+		},
+		{name: "missing policy", key: sentinel, value: `{"other":"` + sentinel + `"}`},
+		{
+			name:  "null policy",
+			key:   sentinel,
+			value: `{"policy":null,"other":"` + sentinel + `"}`,
+		},
+		{
+			name: "missing number", key: "",
+			value: `{"policy":{"from":[2026,1,1],"totalPremium":120.00,"note":"` +
+				sentinel + `"}}`,
+		},
+		{name: "key mismatch", key: sentinel, value: string(validValue)},
+		{
+			name: "invalid date", key: sentinel,
+			value: string(registrationValue(sentinel, "2026,2,30", "120.00")),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			malformed := &kgo.Record{
+				Topic:  topic,
+				Offset: 0,
+				Key:    []byte(test.key),
+				Value:  []byte(test.value),
+			}
+			valid := registrationRecord(t, 1)
+			consumer := &fakeConsumer{
+				polls: []pollResult{{records: []*kgo.Record{malformed, valid}}},
+			}
+			consumer.commitHook = func() {
+				if consumer.commitCount() == 2 {
+					cancel()
+				}
+			}
+			operation := &fakeRegistrationOperation{}
+			var output bytes.Buffer
+			worker := &RegistrationWorker{
+				client: consumer, registrations: operation, topic: topic,
+				logger: slog.New(slog.NewTextHandler(&output, nil)),
+			}
+			var outcomes []string
+			worker.observe = func(ctx context.Context) (
+				context.Context,
+				func(context.Context, string, error),
+			) {
+				return ctx, func(_ context.Context, got string, _ error) {
+					outcomes = append(outcomes, got)
+				}
+			}
+
+			// when
+			err := worker.Run(ctx)
+			// then
+			if err != nil {
+				t.Fatal(err)
+			}
+			if consumer.commitCount() != 2 ||
+				consumer.committedRecord(0) != malformed ||
+				consumer.committedRecord(1) != valid ||
+				operation.callCount() != 1 {
+				t.Fatalf(
+					"malformed skip = commits:%d registrations:%d, want both committed",
+					consumer.commitCount(),
+					operation.callCount(),
+				)
+			}
+			if !slices.Equal(outcomes, []string{"malformed", "success"}) {
+				t.Fatalf("outcomes = %v, want malformed then success", outcomes)
+			}
+			logs := output.String()
+			if strings.Count(logs, "malformed policy event skipped") != 1 ||
+				strings.Contains(logs, sentinel) {
+				t.Fatalf("malformed logs = %q, want one fixed warning", logs)
+			}
+		})
+	}
+}
+
 func TestRegistrationWorker_CommitsHandledRecordBeforeContinuing(t *testing.T) {
 	// given
 	ctx, cancel := context.WithCancel(context.Background())
-	record := &kgo.Record{
-		Topic: topic, Partition: 2, Offset: 7, Key: []byte("policy"),
-		Value: []byte("registration"),
-	}
+	record := registrationRecord(t, 7)
 	consumer := &fakeConsumer{
 		polls:      []pollResult{{records: []*kgo.Record{record}}},
 		commitHook: cancel,
 	}
-	handler := &fakeRecordHandler{}
+	registrations := &fakeRegistrationOperation{}
 	worker := &RegistrationWorker{
-		client: consumer, handler: handler, topic: topic, assigned: assignment(true),
+		client: consumer, registrations: registrations, topic: topic,
+		assigned: assignment(true),
 	}
 	worker.state.Store(workerReady)
 	var outcome string
@@ -678,10 +822,10 @@ func TestRegistrationWorker_CommitsHandledRecordBeforeContinuing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handler.callCount() != 1 || consumer.commitCount() != 1 {
+	if registrations.callCount() != 1 || consumer.commitCount() != 1 {
 		t.Fatalf(
 			"handled = %d, commits = %d, want one of each",
-			handler.callCount(),
+			registrations.callCount(),
 			consumer.commitCount(),
 		)
 	}
@@ -744,11 +888,13 @@ func TestRegistrationWorker_CheckFailsWithoutAssignmentAtDeadline(t *testing.T) 
 
 func TestRegistrationWorker_HoldsRecordAcrossLaterFetchAndShutdown(t *testing.T) {
 	// given
-	held := &kgo.Record{Topic: topic, Partition: 0, Offset: 4}
-	later := &kgo.Record{Topic: topic, Partition: 0, Offset: 5}
+	held := registrationRecord(t, 4)
+	later := registrationRecord(t, 5)
 	consumer := &fakeConsumer{polls: []pollResult{{records: []*kgo.Record{held, later}}}}
-	handler := &fakeRecordHandler{err: errors.New("invalid registration")}
-	worker := &RegistrationWorker{client: consumer, handler: handler, topic: topic}
+	registrations := &fakeRegistrationOperation{err: errors.New("synthetic storage failure")}
+	worker := &RegistrationWorker{
+		client: consumer, registrations: registrations, topic: topic,
+	}
 
 	// when
 	err := worker.Run(t.Context())
@@ -760,10 +906,10 @@ func TestRegistrationWorker_HoldsRecordAcrossLaterFetchAndShutdown(t *testing.T)
 	if !errors.Is(err, ErrRegistrationHeld) || shutdownErr != nil {
 		t.Fatalf("Run() = %v, Shutdown() = %v", err, shutdownErr)
 	}
-	if handler.callCount() != 1 || consumer.commitCount() != 0 {
+	if registrations.callCount() != 1 || consumer.commitCount() != 0 {
 		t.Fatalf(
-			"held delivery = handler calls:%d commits:%d",
-			handler.callCount(),
+			"held delivery = registration calls:%d commits:%d",
+			registrations.callCount(),
 			consumer.commitCount(),
 		)
 	}
@@ -804,14 +950,16 @@ func TestRegistrationWorker_ShutdownIsBoundedWithoutFinalCommit(t *testing.T) {
 
 func TestRegistrationWorker_CommitFailureStopsLaterRecord(t *testing.T) {
 	// given
-	first := &kgo.Record{Topic: topic, Partition: 0, Offset: 4}
-	later := &kgo.Record{Topic: topic, Partition: 0, Offset: 5}
+	first := registrationRecord(t, 4)
+	later := registrationRecord(t, 5)
 	consumer := &fakeConsumer{
 		polls:     []pollResult{{records: []*kgo.Record{first, later}}},
 		commitErr: errors.New("synthetic commit failure"),
 	}
-	handler := &fakeRecordHandler{}
-	worker := &RegistrationWorker{client: consumer, handler: handler, topic: topic}
+	registrations := &fakeRegistrationOperation{}
+	worker := &RegistrationWorker{
+		client: consumer, registrations: registrations, topic: topic,
+	}
 	var outcome string
 	commitFailures := 0
 	worker.observe = func(ctx context.Context) (
@@ -829,10 +977,10 @@ func TestRegistrationWorker_CommitFailureStopsLaterRecord(t *testing.T) {
 	if !errors.Is(err, ErrRegistrationCommitUncertain) {
 		t.Fatalf("Run() error = %v, want uncertain commit", err)
 	}
-	if handler.callCount() != 1 || consumer.commitCount() != 1 {
+	if registrations.callCount() != 1 || consumer.commitCount() != 1 {
 		t.Fatalf(
-			"uncertain delivery = handler calls:%d commit attempts:%d",
-			handler.callCount(),
+			"uncertain delivery = registration calls:%d commit attempts:%d",
+			registrations.callCount(),
 			consumer.commitCount(),
 		)
 	}
@@ -1029,27 +1177,32 @@ func (client *fakeConsumer) isClosed() bool {
 	return client.closed
 }
 
-type fakeRecordHandler struct {
-	mu    sync.Mutex
-	calls int
-	err   error
+type fakeRegistrationOperation struct {
+	mu            sync.Mutex
+	registrations []application.PolicyRegistration
+	err           error
 }
 
-func (handler *fakeRecordHandler) Handle(
-	context.Context,
-	[]byte,
-	[]byte,
+func (operation *fakeRegistrationOperation) RegisterPolicy(
+	_ context.Context,
+	registration application.PolicyRegistration,
 ) error {
-	handler.mu.Lock()
-	defer handler.mu.Unlock()
-	handler.calls++
-	return handler.err
+	operation.mu.Lock()
+	defer operation.mu.Unlock()
+	operation.registrations = append(operation.registrations, registration)
+	return operation.err
 }
 
-func (handler *fakeRecordHandler) callCount() int {
-	handler.mu.Lock()
-	defer handler.mu.Unlock()
-	return handler.calls
+func (operation *fakeRegistrationOperation) callCount() int {
+	operation.mu.Lock()
+	defer operation.mu.Unlock()
+	return len(operation.registrations)
+}
+
+func registrationRecord(t *testing.T, offset int64) *kgo.Record {
+	t.Helper()
+	key, value := policyRegistrationFixture(t)
+	return &kgo.Record{Topic: topic, Offset: offset, Key: key, Value: value}
 }
 
 func registrationSettings(t *testing.T) RegistrationSettings {
@@ -1093,4 +1246,130 @@ func testCertificate(t *testing.T) []byte {
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+}
+
+func TestDecodeRegistration_ReadsPolicyProducerFixture(t *testing.T) {
+	// given
+	key, value := policyRegistrationFixture(t)
+
+	// when
+	got, err := decodeRegistration(key, value)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDate := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if got.PolicyNumber != "SYN-442-001" || got.Premium != "120.00" ||
+		!got.CoverageStart.Equal(wantDate) {
+		t.Fatalf("registration = %+v, want producer fixture facts", got)
+	}
+}
+
+func TestDecodeRegistration_RejectsInvalidContract(t *testing.T) {
+	// given
+	fixtureKey, fixtureValue := policyRegistrationFixture(t)
+	tests := []struct {
+		name      string
+		key       []byte
+		value     []byte
+		wantError error
+	}{
+		{
+			name:      "mismatched key",
+			key:       []byte("different-policy"),
+			value:     fixtureValue,
+			wantError: errPolicyKeyMismatch,
+		},
+		{
+			name: "malformed JSON", key: fixtureKey, value: []byte(`{"policy":`),
+			wantError: errMalformedRegistration,
+		},
+		{
+			name: "missing policy", key: fixtureKey, value: []byte(`{}`),
+			wantError: errMalformedRegistration,
+		},
+		{
+			name: "null policy", key: fixtureKey, value: []byte(`{"policy":null}`),
+			wantError: errMalformedRegistration,
+		},
+		{
+			name: "empty policy number",
+			key:  nil,
+			value: []byte(
+				`{"policy":{"number":"","from":[2026,1,1],"totalPremium":120.00}}`,
+			),
+			wantError: errMissingPolicyNumber,
+		},
+		{
+			name: "absent policy number", key: nil,
+			value:     []byte(`{"policy":{"from":[2026,1,1],"totalPremium":120.00}}`),
+			wantError: errMissingPolicyNumber,
+		},
+		{
+			name: "impossible coverage date", key: fixtureKey,
+			value:     registrationValue("SYN-442-001", "2026,2,30", "120.00"),
+			wantError: errInvalidCoverageStart,
+		},
+		{
+			name: "premium requires rounding", key: fixtureKey,
+			value:     registrationValue("SYN-442-001", "2026,1,1", "120.001"),
+			wantError: errInvalidPremium,
+		},
+		{
+			name: "premium exceeds precision", key: fixtureKey,
+			value: registrationValue(
+				"SYN-442-001", "2026,1,1", "100000000000000000.00",
+			),
+			wantError: errInvalidPremium,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// when
+			_, err := decodeRegistration(test.key, test.value)
+
+			// then
+			if !errors.Is(err, test.wantError) {
+				t.Fatalf(
+					"decodeRegistration() error = %v, want %v",
+					err,
+					test.wantError,
+				)
+			}
+			if strings.Contains(err.Error(), "SYN-442-001") ||
+				strings.Contains(err.Error(), "120") {
+				t.Fatalf("safe error exposed registration contents: %v", err)
+			}
+		})
+	}
+}
+
+func policyRegistrationFixture(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(
+		"..", "..", "..", "policy-service", "testdata", "events",
+		"consumer-compatibility.json",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Events map[string]struct {
+			Key   string          `json:"key"`
+			Value json.RawMessage `json:"value"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	registration, ok := fixture.Events["registration"]
+	if !ok {
+		t.Fatal("Policy compatibility fixture has no registration event")
+	}
+	return []byte(registration.Key), registration.Value
+}
+
+func registrationValue(number, date, premium string) []byte {
+	return []byte(`{"policy":{"number":"` + number + `","from":[` + date +
+		`],"totalPremium":` + premium + `}}`)
 }
