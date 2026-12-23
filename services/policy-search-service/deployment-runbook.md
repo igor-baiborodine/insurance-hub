@@ -239,7 +239,8 @@ make -C services/policy-search-service resource-verify
 
 Status and verification check exact live inventory, source/image identity, private exposure,
 health, reader and writer boundaries, event configuration and a synthetic query through the
-business Service.
+business Service. The query must return a well-formed result list, which may be empty on a new
+index; the disposable smoke seeds its own documents and requires a match.
 
 Deployment verification reaches business and management Services through bounded local
 port-forwards. The disposable smoke retains unlabeled Pod checks for default-deny behavior on ports
