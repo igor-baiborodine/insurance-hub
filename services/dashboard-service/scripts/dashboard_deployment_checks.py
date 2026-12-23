@@ -334,6 +334,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         ),
         "ELASTICSEARCH_INDEX": "policy_stats",
         "ELASTICSEARCH_TIMEOUT": "5s",
+        "STARTUP_TIMEOUT": "10s",
         "EVENT_WORKERS_ENABLED": "true",
         "KAFKA_BROKERS": (
             "local-dev-kafka-kafka-bootstrap:9093"
