@@ -185,24 +185,25 @@ at a time, because each record does slow, multi-store work.
 
 ### One active member and the startup preflight
 
-Each consumer keeps exactly one active group member. The Deployments use `Recreate`, and before
-joining the group each consumer runs a preflight with a separate client:
+Each consumer group has exactly one active instance. The Deployments use `Recreate`, and before an
+instance joins the group it runs a preflight with a separate client:
 
-- The topic must exist with available partitions. The metadata request disables auto-creation.
+- Each topic must exist with available partitions. The metadata request disables auto-creation.
 - The group must have no active member. A group that does not exist yet counts as inactive; the
   consumer creates it on its first join.
 - A retriable coordinator error, such as a new cluster that has not created its offsets topic yet,
   is retried every 250 ms within the startup deadline.
 
 A failed preflight stops startup with a fixed reason, such as `topic unavailable` or
-`group is not inactive`. The one-member rule is what makes Document's duplicate-row check safe
+`group is not inactive`. The one-instance rule is what makes Document's duplicate-row check safe
 without a database constraint.
 
 Policy Search's two workers share one group, so it runs one preflight for both topics before either
 worker creates its consumer; a worker that joined first would otherwise make the group look active
-to the second. A failed preflight logs `event worker startup failed` with the fixed reason
-`preflight_failed`. With `Recreate`, the new Pod never has to win the partitions from an old Pod
-that is still a member; search requests fail while the Pod is replaced.
+to the second. A running instance therefore shows two group members, one per worker. A failed
+preflight logs `event worker startup failed` with the fixed reason `preflight_failed`. With
+`Recreate`, the new Pod never has to win the partitions from an old Pod that is still a member;
+search requests fail while the Pod is replaced.
 
 ### Readiness on a stable assignment
 
