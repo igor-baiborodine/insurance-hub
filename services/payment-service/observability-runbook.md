@@ -260,11 +260,12 @@ probe with all reached dependencies current and `/readyz` returning `200 ready`.
 
 ### Registration hold and uncertain commit
 
-`PaymentRegistrationHeld` fires on the bounded `error` outcome. An account operation failure, an
-uncertain offset commit or a record from an unexpected topic stops the worker without a further
-commit. `PaymentRegistrationCommitFailure` records the commit failure separately. The
-commit-failure counter starts at zero for `registered`; because a commit failure stops the worker,
-that baseline lets the alert see the first failure. Both preserve the serving group position. An
+`PaymentRegistrationHeld` fires on the bounded `error` outcome. A failed account operation or
+offset commit is retried in place with a backoff of 250 ms doubling to 30 s, and each failed attempt
+records `error`; the service keeps running. A record from an unexpected topic stops the worker
+without a further commit. `PaymentRegistrationCommitFailure` records each failed commit attempt
+separately. The commit-failure counter starts at zero for `registered`, so the alert sees the first
+failure. Both preserve the serving group position. An
 `error` outcome without a commit-failure increase means the account operation failed, or a record
 arrived from an unexpected topic. A registration that cannot be decoded or validated has the
 `malformed` outcome instead and raises `PaymentRegistrationMalformed`, not either of these alerts.

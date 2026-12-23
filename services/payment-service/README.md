@@ -50,10 +50,9 @@ flowchart TD
     write --> ack["Acknowledge Kafka offset"]
     write --> list["Authenticated gateway account list"]
     write --> balance["Private balance for the UTC business date"]
-    write -. "Write fails" .-> held["Hold registration without skipping the record"]
-    ack -. "Acknowledgement uncertain" .-> held
-    held --> resolve["Resolve source or storage condition"]
-    resolve --> registration
+    write -. "Write fails" .-> held["Retry the same registration in place with backoff"]
+    ack -. "Acknowledgement fails" .-> held
+    held --> write
 
     statement["Eligible versioned statement"] --> validate{"Whole file valid and accounts known?"}
     validate -->|Yes| credit["Commit credits and posted receipt"]
@@ -357,8 +356,9 @@ only after the actual gRPC server is accepting the owned gateway connection and 
 serving and one bounded PostgreSQL query, MinIO list and Kafka check succeed. In consuming mode,
 the check includes the worker's ready/running state, a broker ping that logs the fixed
 `kafka_unavailable` reason when it fails, and a group assignment that has held for 250 ms; the first assignment wait uses `STARTUP_TIMEOUT`, and a revoked or lost assignment
-withdraws readiness until it is stable again. A held record, uncertain offset commit or worker
-drain withdraws readiness and stops the process for operator resolution.
+withdraws readiness until it is stable again. A failed account operation or offset commit is
+retried in place, with a backoff of 250 ms doubling to 30 s, and readiness stays up. A record from
+an unexpected topic or a worker drain withdraws readiness and stops the process.
 The owned same-process connection disables grpc-go channel idleness so an inactive but healthy
 gateway cannot become permanently unready. Each readiness request rechecks that the connection
 remains `READY`, then reruns the PostgreSQL query and MinIO list within `PROBE_TIMEOUT`; liveness

@@ -221,16 +221,17 @@ the `malformed` outcome and one fixed `malformed policy event skipped` warning, 
 Redelivery cannot change such a record, so it is not held. Only a failure of the account operation
 holds the record.
 
-A held registration or uncertain Kafka acknowledgement withdraws readiness and terminates the
-serving process. Diagnose it from the fixed `policy registration completed` outcome `error`,
+A failed account operation or Kafka acknowledgement keeps the record uncommitted and is retried in
+place, with a backoff of 250 ms doubling to 30 s; the process keeps running and stays ready.
+Diagnose a record that keeps failing from the fixed `policy registration completed` outcome `error`,
 `policy event offset commit failed`, the three bounded registration
 metrics documented in the service README, the group's committed next offset and the corresponding
 Payment database state. Diagnostics intentionally contain no event body, policy/account identifier,
 premium, broker detail or underlying error. Do not print the record, credentials or database URL;
 do not delete, edit, skip or manually commit the held offset. Resolve the source or storage
-condition through a reviewed change, leave the committed position unchanged, and restart so the
-same record is retried. Escalate an uncertain commit for broker/database comparison before any
-operator action because the database write may already be durable.
+condition through a reviewed change and leave the committed position unchanged; the next attempt
+handles the same record without a restart. Escalate a repeated commit failure for broker/database
+comparison before any operator action because the database write may already be durable.
 
 ### Statement importer operation
 
