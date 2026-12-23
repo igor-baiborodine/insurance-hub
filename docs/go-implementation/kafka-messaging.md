@@ -237,10 +237,10 @@ franz-go's assigned, revoked and lost callbacks, and a revocation or loss resets
 Search requires both of its workers to hold assignments.
 
 A missed wait logs `policy event worker readiness failed` with the fixed reason
-`group_assignment_unavailable`. The first wait at startup has a budget that covers a first group
-join: Dashboard and Policy Search set `PROBE_TIMEOUT=30s` in their overlays, while Payment and
-Document use `STARTUP_TIMEOUT` for the first wait. All four also ping the broker on each readiness
-check and report `kafka_unavailable` when it fails.
+`group_assignment_unavailable`. The first wait at startup can outlast one probe, so all four
+services run it within `STARTUP_TIMEOUT` (10 s); later readiness checks use `PROBE_TIMEOUT` (2 s).
+All four also ping the broker on each readiness check and report `kafka_unavailable` when it
+fails.
 
 ### Start position
 

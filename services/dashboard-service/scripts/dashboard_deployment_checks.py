@@ -317,7 +317,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         "HEALTH_ADDR": "0.0.0.0:8081",
         "LOG_LEVEL": "info",
         "REQUEST_TIMEOUT": "8s",
-        "PROBE_TIMEOUT": "30s",
+        "PROBE_TIMEOUT": "2s",
         "SHUTDOWN_TIMEOUT": "10s",
         "HTTP_MAX_HEADER_BYTES": "16384",
         "HTTP_MAX_BODY_BYTES": "4096",
