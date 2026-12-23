@@ -30,7 +30,7 @@ const (
 	coordinatorRetry        = 250 * time.Millisecond
 	assignmentStability     = 250 * time.Millisecond
 	retryInitial            = 250 * time.Millisecond
-	retryCap                = 30 * time.Second
+	retryCap                = 5 * time.Second
 	workerReady             = int32(1)
 	workerRunning           = int32(2)
 	workerFailed            = int32(3)

@@ -222,7 +222,7 @@ Redelivery cannot change such a record, so it is not held. Only a failure of the
 holds the record.
 
 A failed account operation or Kafka acknowledgement keeps the record uncommitted and is retried in
-place, with a backoff of 250 ms doubling to 30 s; the process keeps running and stays ready.
+place, with a backoff of 250 ms doubling to 5 s; the process keeps running and stays ready.
 Diagnose a record that keeps failing from the fixed `policy registration completed` outcome `error`,
 `policy event offset commit failed`, the three bounded registration
 metrics documented in the service README, the group's committed next offset and the corresponding

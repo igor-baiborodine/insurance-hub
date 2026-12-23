@@ -261,7 +261,7 @@ probe with all reached dependencies current and `/readyz` returning `200 ready`.
 ### Registration hold and uncertain commit
 
 `PaymentRegistrationHeld` fires on the bounded `error` outcome. A failed account operation or
-offset commit is retried in place with a backoff of 250 ms doubling to 30 s, and each failed attempt
+offset commit is retried in place with a backoff of 250 ms doubling to 5 s, and each failed attempt
 records `error`; the service keeps running. A record from an unexpected topic stops the worker
 without a further commit. `PaymentRegistrationCommitFailure` records each failed commit attempt
 separately. The commit-failure counter starts at zero for `registered`, so the alert sees the first

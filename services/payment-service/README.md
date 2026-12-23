@@ -357,7 +357,7 @@ serving and one bounded PostgreSQL query, MinIO list and Kafka check succeed. In
 the check includes the worker's ready/running state, a broker ping that logs the fixed
 `kafka_unavailable` reason when it fails, and a group assignment that has held for 250 ms; the first assignment wait uses `STARTUP_TIMEOUT`, and a revoked or lost assignment
 withdraws readiness until it is stable again. A failed account operation or offset commit is
-retried in place, with a backoff of 250 ms doubling to 30 s, and readiness stays up. A record from
+retried in place, with a backoff of 250 ms doubling to 5 s, and readiness stays up. A record from
 an unexpected topic or a worker drain withdraws readiness and stops the process.
 The owned same-process connection disables grpc-go channel idleness so an inactive but healthy
 gateway cannot become permanently unready. Each readiness request rechecks that the connection
