@@ -330,11 +330,14 @@ def test_direct_rpc_output_rejects_missing_renamed_failed_or_duplicate_results(o
 
 
 def test_direct_rpc_invokes_the_service_owner_with_the_selected_address() -> None:
-    with patch.object(
-        checks,
-        "run",
-        return_value=direct_rpc_output(test_name="TestDeployedDirectRPCSharedSmoke"),
-    ) as command:
+    with (
+        patch.dict(os.environ, clear=True),
+        patch.object(
+            checks,
+            "run",
+            return_value=direct_rpc_output(test_name="TestDeployedDirectRPCSharedSmoke"),
+        ) as command,
+    ):
         checks.run_deployed_direct_rpc(19090)
 
     command.assert_called_once_with(
