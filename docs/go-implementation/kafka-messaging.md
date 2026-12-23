@@ -82,12 +82,23 @@ and local-dev also exposes a plain NodePort listener on port 9094 for workstatio
 | `min.insync.replicas` | 1 | 2 |
 | Offsets topic replication | 1 | 3 |
 | Unclean leader election | Not set; Kafka's default is `false` | Not set; Kafka's default is `false` |
-| Effect of a broker restart | Removes all topics, records and consumer groups | Keeps everything |
+| Effect of a broker restart, including a cluster suspend and resume | Keeps everything | Keeps everything |
+| Effect of replacing the broker Pod | Removes all topics, records and consumer groups | Keeps everything |
 
 QA tolerates the loss of one broker without losing an acknowledged record: Policy waits for every
 in-sync replica, and a topic needs two of its three replicas in sync to accept a write. local-dev
-gives no durability. After a local-dev broker restart, run `make kafka-topics-deploy` again; each
-consumer then starts on the empty topics without manual steps.
+gives no durability against a lost broker.
+
+local-dev's `ephemeral` storage is an `emptyDir` volume that belongs to the broker Pod. It survives
+a container restart and a cluster suspend and resume (`make local-dev-suspend` and
+`make local-dev-resume` in `k8s/bootstrap`), so topics, records and consumer groups are kept. While
+Kafka, PostgreSQL and Elasticsearch come back after a resume, the services can restart a few times
+before they become ready.
+
+Replacing the broker Pod gives it a new, empty volume. That happens with `make kafka-delete`
+followed by `make kafka-deploy`, a Strimzi rolling update, or deleting the Pod. It removes every
+topic, record and consumer group. Afterwards, run `make kafka-topics-deploy` again; each consumer
+then starts on the empty topics without manual steps.
 
 Committed group offsets also expire 7 days after a group becomes empty (Kafka's
 `offsets.retention.minutes` default). A group that returns later starts again from the earliest
