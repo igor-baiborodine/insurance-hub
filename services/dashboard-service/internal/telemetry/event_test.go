@@ -51,7 +51,7 @@ func TestEventObserver_RecordsBoundedRegistrationAndCommitSignals(t *testing.T) 
 		t.Fatalf("private marker escaped: %s", combined)
 	}
 	for _, expected := range []string{
-		"registered", "error", "policy registration", "offset commit failed", "unknown",
+		"registered", "error", "policy registration", "policy event offset commit failed", "unknown",
 	} {
 		if !strings.Contains(combined, expected) {
 			t.Errorf("missing bounded signal %q: %s", expected, combined)

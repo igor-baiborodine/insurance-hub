@@ -425,7 +425,8 @@ func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
 		outcome = "malformed"
 		worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
 	} else if err := worker.projection.ProjectPolicy(recordCtx, event); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// Only shutdown cancels a record; a dependency deadline is a handling failure.
+		if ctx.Err() != nil {
 			finish(recordCtx, "cancelled", err)
 			return ErrRegistrationHeld
 		}
