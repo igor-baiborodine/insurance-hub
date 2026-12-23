@@ -52,8 +52,8 @@ event rate may be zero. The fixed `registered` and `terminated` enabled and in-f
 identify an enabled worker whose age remains above 30 seconds for two minutes as a stalled
 in-flight record. Completion resets age to zero. The fixed
 `insurance_hub.policy_search.event.commit.failures` counter starts at zero for each event type and
-records each offset commit failure; because a commit failure stops the worker, the zero baseline
-lets the commit alert fire on the first increase in five minutes. No reliable bounded consumer-group lag series
+records each failed commit attempt; the zero baseline lets the commit alert fire on the first
+increase in five minutes. No reliable bounded consumer-group lag series
 exists, so this runbook makes no Kafka lag claim and there is no Kafka lag alert.
 
 ## Configuration and identity
@@ -321,9 +321,10 @@ matching configuration and zero in-flight age. Missing request samples alone can
 An available replica without `go_goroutine_count` for the alert window is missing telemetry.
 Rising shared exporter failures, drops, pending age or queue utilization is collection failure.
 Worker enabled with age above 30 seconds is an in-flight stall; disabled workers or enabled workers
-with age zero suppress the stall rule. A commit failure stops the worker without a further commit,
-so the service exits and the restart redelivers the record; inspect broker readiness and preserve
-offset and policy view evidence before any restart or rollback.
+with age zero suppress the stall rule. A failed projection or commit is retried in place with a
+capped backoff and the service keeps running, so repeated `error` outcomes for one event type show
+a record that cannot be handled yet; inspect Elasticsearch and broker readiness and preserve offset
+and policy view evidence before any rollback.
 
 For request error or latency alerts, verify the minimum 20-request gate, split outcome/transport,
 then follow a trace into Elasticsearch. For Elasticsearch failure or latency, check dependency

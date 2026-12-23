@@ -28,13 +28,12 @@ const (
 	maxRecords          = 500
 	assignmentStability = 250 * time.Millisecond
 	coordinatorRetry    = 250 * time.Millisecond
+	retryInitial        = 250 * time.Millisecond
+	retryCap            = 30 * time.Second
 )
 
 var (
-	// ErrPolicyEventHeld reports a record that cannot safely advance Kafka progress.
-	ErrPolicyEventHeld = errors.New("policy search event held")
-	// ErrPolicyEventCommitUncertain reports that a projected record could not be acknowledged.
-	ErrPolicyEventCommitUncertain = errors.New("policy search event commit uncertain")
+	errAssignmentLost = errors.New("policy event worker: assignment lost")
 
 	errCoordinatorUnavailable = errors.New(
 		"preflight policy event workers: group coordinator unavailable",
@@ -106,6 +105,8 @@ type Worker struct {
 	propagator    propagation.TextMapPropagator
 	observe       func(context.Context, string) (context.Context, func(context.Context, string, error))
 	commitFailure func(context.Context, string)
+	retryInitial  time.Duration
+	retryCap      time.Duration
 }
 
 // NewWorker prepares one topic consumer. It creates no Kafka client: Connect creates the group
@@ -162,6 +163,7 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 		logger:     logger, assigned: assigned,
 		eventType: settings.EventType, propagator: settings.Propagator,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
+		retryInitial: retryInitial, retryCap: retryCap,
 	}, nil
 }
 
@@ -310,8 +312,13 @@ func newWorker(client consumerClient, projection projection, logger *slog.Logger
 	assigned := &atomic.Bool{}
 	assigned.Store(true)
 	return &Worker{
-		client: client, projection: projection, logger: logger, assigned: assigned,
-		eventType: "registered",
+		client:       client,
+		projection:   projection,
+		logger:       logger,
+		assigned:     assigned,
+		eventType:    "registered",
+		retryInitial: time.Millisecond,
+		retryCap:     4 * time.Millisecond,
 	}
 }
 
@@ -356,8 +363,8 @@ func (worker *Worker) Check(ctx context.Context) error {
 }
 
 // Run polls and processes records until cancellation. It commits each record only after it is
-// projected or skipped as permanently malformed. A projection failure holds the worker without a
-// commit, so the record is redelivered after a restart. A detected log truncation logs one fixed
+// projected or skipped as permanently malformed. A failed projection or commit is retried in place
+// with a capped backoff, so the process keeps running. A detected log truncation logs one fixed
 // warning and polling continues.
 func (worker *Worker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
@@ -385,12 +392,10 @@ func (worker *Worker) Run(ctx context.Context) error {
 			}
 		}
 		for _, record := range result.records {
-			if err := worker.handle(ctx, record); err != nil {
-				worker.client.AllowRebalance()
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+			// A record that is not committed must not be followed by a later commit, so a lost
+			// assignment drops the rest of the batch and the next owner receives it again.
+			if err := worker.process(ctx, record); err != nil {
+				break
 			}
 		}
 		worker.client.AllowRebalance()
@@ -398,34 +403,65 @@ func (worker *Worker) Run(ctx context.Context) error {
 	return nil
 }
 
-func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
-	recordCtx := ctx
-	if worker.propagator != nil {
-		recordCtx = worker.propagator.Extract(ctx, kafkaHeaderCarrier(record.Headers))
-	}
-	finish := func(context.Context, string, error) {}
-	if worker.observe != nil {
-		recordCtx, finish = worker.observe(recordCtx, worker.eventType)
-	}
-	outcome := "success"
-	event, err := decode(record.Value)
-	if err != nil {
-		outcome = "malformed"
-		worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
-	} else if err := worker.projection.ProjectPolicy(recordCtx, event); err != nil {
-		// Only shutdown cancels a record; a dependency deadline is a handling failure.
-		if ctx.Err() != nil {
-			finish(recordCtx, "cancelled", err)
-			return ErrPolicyEventHeld
+// process handles and commits one record. A failed attempt is retried in place until it succeeds,
+// the worker stops or the partition is no longer assigned.
+func (worker *Worker) process(ctx context.Context, record *kgo.Record) error {
+	event, decodeErr := decode(record.Value)
+	handled := false
+	delay := worker.retryInitial
+	for {
+		if !worker.assigned.Load() {
+			return errAssignmentLost
 		}
-		finish(recordCtx, "error", err)
-		worker.logger.ErrorContext(recordCtx, "policy event projection failed")
-		return ErrPolicyEventHeld
+		if worker.attempt(ctx, record, event, decodeErr, &handled) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			worker.cancelled(ctx, record)
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = nextRetryDelay(delay, worker.retryCap)
 	}
+}
+
+// attempt projects the record once, unless an earlier attempt already did, and commits it. It
+// reports whether the record is committed.
+func (worker *Worker) attempt(
+	ctx context.Context,
+	record *kgo.Record,
+	event application.PolicyEvent,
+	decodeErr error,
+	handled *bool,
+) bool {
+	recordCtx, finish := worker.start(ctx, record)
+	outcome := "success"
+	if decodeErr != nil {
+		outcome = "malformed"
+		if !*handled {
+			worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
+		}
+	} else if !*handled {
+		if err := worker.projection.ProjectPolicy(recordCtx, event); err != nil {
+			// Only shutdown cancels a record; a dependency deadline is a handling failure.
+			if ctx.Err() != nil {
+				finish(recordCtx, "cancelled", err)
+				return false
+			}
+			finish(recordCtx, "error", err)
+			worker.logger.ErrorContext(recordCtx, "policy event projection failed")
+			return false
+		}
+	}
+	*handled = true
 	if err := worker.client.CommitRecords(recordCtx, record); err != nil {
 		if ctx.Err() != nil {
 			finish(recordCtx, "cancelled", ctx.Err())
-			return ErrPolicyEventCommitUncertain
+			return false
 		}
 		if worker.commitFailure != nil {
 			worker.commitFailure(recordCtx, worker.eventType)
@@ -433,10 +469,38 @@ func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
 			worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
 		}
 		finish(recordCtx, "error", err)
-		return ErrPolicyEventCommitUncertain
+		return false
 	}
-	finish(recordCtx, outcome, err)
-	return nil
+	finish(recordCtx, outcome, decodeErr)
+	return true
+}
+
+func (worker *Worker) start(
+	ctx context.Context,
+	record *kgo.Record,
+) (context.Context, func(context.Context, string, error)) {
+	recordCtx := ctx
+	if worker.propagator != nil {
+		recordCtx = worker.propagator.Extract(ctx, kafkaHeaderCarrier(record.Headers))
+	}
+	if worker.observe == nil {
+		return recordCtx, func(context.Context, string, error) {}
+	}
+	return worker.observe(recordCtx, worker.eventType)
+}
+
+// cancelled records a shutdown that interrupted the wait before the next attempt.
+func (worker *Worker) cancelled(ctx context.Context, record *kgo.Record) {
+	recordCtx, finish := worker.start(ctx, record)
+	finish(recordCtx, "cancelled", ctx.Err())
+}
+
+// nextRetryDelay doubles the wait before the next attempt, up to the cap.
+func nextRetryDelay(delay time.Duration, ceiling time.Duration) time.Duration {
+	if delay >= ceiling/2 {
+		return ceiling
+	}
+	return delay * 2
 }
 
 // resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go

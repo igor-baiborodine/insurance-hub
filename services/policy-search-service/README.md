@@ -504,8 +504,9 @@ When enabled, each worker extracts incoming W3C trace headers, records a fixed e
 decodes the existing envelope and synchronously replaces the number-keyed Elasticsearch document.
 Each record is committed only after it is projected. Input that cannot be decoded, including an
 envelope without a policy or policy number, is skipped and committed with the `malformed`
-outcome. A projection failure or an uncertain commit stops the worker without a commit, so the
-service exits and the restart redelivers the record; a detected log truncation logs one fixed
+outcome. A failed projection or offset commit is retried in place with a backoff of 250 ms doubling
+to 30 s, without a commit, and the service keeps running; shutdown or a lost assignment ends the
+retry, and the next owner receives the record again. A detected log truncation logs one fixed
 `kafka data loss detected` warning and the worker keeps running. Readiness verifies the writer's own
 single-index `index` privilege through Elasticsearch's non-mutating self-check and requires both
 consumers to hold assignments. Logs and metric labels never contain an event body, topic, group,
