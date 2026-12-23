@@ -241,14 +241,16 @@ func TestWorker_FetchErrorLogsFixedErrorAndKeepsRunning(t *testing.T) {
 
 	// when
 	err := worker.Run(ctx)
-
 	// then
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := consumer.committedOffsets(); projected != 1 || !slices.Equal(got, []int64{3}) {
-		t.Fatalf("after fetch error = projected:%d commits:%v, want the next record handled",
-			projected, got)
+		t.Fatalf(
+			"after fetch error = projected:%d commits:%v, want the next record handled",
+			projected,
+			got,
+		)
 	}
 	logs := output.String()
 	if strings.Count(logs, "policy event fetch failed") != 1 ||
@@ -280,8 +282,9 @@ func TestWorker_CheckFailsWhenBrokerUnreachable(t *testing.T) {
 		t.Fatalf("readiness error = %v", err)
 	}
 	logs := output.String()
-	if strings.Count(logs, "policy event worker readiness failed") != 1 ||
-		strings.Count(logs, "reason=kafka_unavailable") != 1 || strings.Contains(logs, sentinel) {
+	failures := strings.Count(logs, "policy event worker readiness failed")
+	reasons := strings.Count(logs, "reason=kafka_unavailable")
+	if failures != 1 || reasons != 1 || strings.Contains(logs, sentinel) {
 		t.Fatalf("readiness logs = %q, want one fixed kafka_unavailable reason", logs)
 	}
 }
