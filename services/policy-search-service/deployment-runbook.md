@@ -190,8 +190,8 @@ or interrupted reconciliation must be inspected before retrying or starting reco
 
 The Deployment uses the `Recreate` strategy: the old Pod stops and leaves the
 `policy-search-service` group before the new Pod starts, and search requests fail until the new
-Pod is ready. At startup the service refuses to join while the group has an active member; it logs
-`event worker startup failed` with the fixed reason `preflight_failed` and exits. Repeated
+Pod is ready. At startup the service refuses to join while the group has an active member; it
+exits with `service failed`, whose error carries the fixed reason `group is not inactive`. Repeated
 refusals mean that another instance still consumes with the group. Find and stop that instance;
 do not delete the group or reset its offsets.
 

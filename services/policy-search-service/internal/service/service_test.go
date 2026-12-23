@@ -445,13 +445,10 @@ func TestRun_FailedGroupPreflightRefusesStartupBeforeAnyWorkerConnects(t *testin
 				worker.isConnected(), started)
 		}
 	}
-	output := logs.String()
-	if strings.Count(
-		output,
-		`msg="event worker startup failed" reason=preflight_failed`,
-	) != 1 ||
+	// The caller logs the returned failure once as "service failed".
+	if output := logs.String(); strings.Contains(output, "level=ERROR") ||
 		strings.Contains(output, "SENTINEL") {
-		t.Fatalf("startup logs = %q, want one fixed preflight failure", output)
+		t.Fatalf("startup logs = %q, want no failure line before the caller's", output)
 	}
 	if !projection.closed {
 		t.Error("projection client remained open")
