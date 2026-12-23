@@ -82,12 +82,23 @@ and local-dev also exposes a plain NodePort listener on port 9094 for workstatio
 | `min.insync.replicas` | 1 | 2 |
 | Offsets topic replication | 1 | 3 |
 | Unclean leader election | Not set; Kafka's default is `false` | Not set; Kafka's default is `false` |
-| Effect of a broker restart | Removes all topics, records and consumer groups | Keeps everything |
+| Effect of a broker restart, including a cluster suspend and resume | Keeps everything | Keeps everything |
+| Effect of replacing the broker Pod | Removes all topics, records and consumer groups | Keeps everything |
 
 QA tolerates the loss of one broker without losing an acknowledged record: Policy waits for every
 in-sync replica, and a topic needs two of its three replicas in sync to accept a write. local-dev
-gives no durability. After a local-dev broker restart, run `make kafka-topics-deploy` again; each
-consumer then starts on the empty topics without manual steps.
+gives no durability against a lost broker.
+
+local-dev's `ephemeral` storage is an `emptyDir` volume that belongs to the broker Pod. It survives
+a container restart and a cluster suspend and resume (`make local-dev-suspend` and
+`make local-dev-resume` in `k8s/bootstrap`), so topics, records and consumer groups are kept. While
+Kafka, PostgreSQL and Elasticsearch come back after a resume, the services can restart a few times
+before they become ready.
+
+Replacing the broker Pod gives it a new, empty volume. That happens with `make kafka-delete`
+followed by `make kafka-deploy`, a Strimzi rolling update, or deleting the Pod. It removes every
+topic, record and consumer group. Afterwards, run `make kafka-topics-deploy` again; each consumer
+then starts on the empty topics without manual steps.
 
 Committed group offsets also expire 7 days after a group becomes empty (Kafka's
 `offsets.retention.minutes` default). A group that returns later starts again from the earliest
@@ -250,20 +261,25 @@ after it is handled or skipped:
 | --- | --- | --- | --- |
 | Handled | A valid registration or termination | The handler runs, then the record is committed. | Yes |
 | Permanently malformed | Invalid JSON; a missing or null `policy`; a missing policy number; an invalid date or premium; in Payment and Document, also a record key that differs from the policy number | Skipped with the `malformed` outcome and one fixed warning without payload. Redelivery cannot change it, so holding it would block the partition. | Yes |
-| Handling failure | An unavailable index, database, object store or renderer | The worker stops without a commit. The service exits, and the restarted Pod receives the same record again. | No |
-| Commit failure | The broker does not acknowledge the commit | The worker stops as uncertain. The record was handled and may be handled again after the restart. | Uncertain |
+| Handling failure | An unavailable index, database, object store or renderer | The record is retried in the same worker up to three times, after 1 s, 2 s and 4 s, without a commit. The service keeps running and stays ready. | Not until handled |
+| Commit failure | The broker does not acknowledge the commit | The commit is retried the same way, without handling the record again. | Not until acknowledged |
+| Retries exhausted | A dependency still fails after the third retry | Skipped with the `exhausted` outcome and one fixed `policy event skipped after retries` error. If that commit also fails, it is given up and the next commit covers the record. | Yes, or by the next commit |
 | Shutdown | `SIGTERM` or interrupt | The worker stops polling, allows the pending rebalance and closes. It commits nothing beyond handled records. | No new commits |
 
-Skipped malformed records are not kept on a dead-letter topic. The fixed warning and the `malformed`
-outcome are the only trace of a skip, so repair a skipped policy from Policy, the system of record
-(see [Reconciliation against Policy](#reconciliation-against-policy)). A dead-letter topic, which
-would keep each skipped record with fixed failure headers for later inspection and replay, is an
-optional future improvement.
+Skipped malformed and exhausted records are not kept on a dead-letter topic. The fixed diagnostic
+and the `malformed` or `exhausted` outcome are the only trace of a skip, so repair a skipped policy
+from Policy, the system of record (see [Reconciliation against
+Policy](#reconciliation-against-policy)). A dead-letter topic, which would keep each skipped record
+with fixed failure headers for later inspection and replay, is an optional future improvement.
 
-A held record blocks its partition until the cause is fixed. Resolve the dependency through a
-reviewed change and let the restart retry the same record; do not skip the offset. All four
-consumers record the same outcomes: `success`, `malformed`, `error` for a handling or commit
-failure, and `cancelled` when shutdown interrupts a record.
+A failed handler or commit never restarts the service: a short dependency interruption is absorbed
+by the retries, and a longer one skips the record rather than blocking its partition. Shutdown ends
+a retry wait at once and commits nothing. A lost partition assignment drops the record and the rest
+of its polled batch without a commit, because committing a later record would skip the failed one;
+the next owner receives them again. Resolve the dependency through a reviewed change and do not
+move a group offset by hand. All four consumers record the same outcomes: `success`, `malformed`,
+`error` for each failed handling or commit attempt, `exhausted` for a record skipped after its
+retries, and `cancelled` when shutdown interrupts a record.
 
 ### Fetch errors
 
@@ -330,10 +346,10 @@ Each consumer emits the same bounded event signals, named after its service
 - `event.worker.enabled` and `event.worker.in_flight_age`, which show an idle, disabled or stalled
   worker. Document also reports `event.worker.failed`.
 
-The commit-failure counter records a zero for each event type when the service starts. A commit
-failure stops the worker, so a process records at most one failure, and the commit-failure alert,
-which fires on any increase within five minutes, can detect that first failure only from a zero
-baseline. Each consumer also alerts on failed or held records and on a stalled in-flight record.
+The commit-failure counter records a zero for each event type when the service starts, so the
+commit-failure alert, which fires on any increase within five minutes, detects the first failed
+attempt of a process. Each consumer also alerts on failed or exhausted records and on a stalled
+in-flight record; Payment raises a separate `PaymentRegistrationExhausted` warning.
 Policy alerts on publication failures and on broker readiness.
 
 Logs, metric labels and spans never carry an event body, topic, group, partition, offset, policy or
@@ -358,8 +374,8 @@ kubectl --context <context> -n <data-namespace> exec <broker-pod> -c kafka -- \
 ```
 
 Lag that falls to zero shows a healthy consumer. A committed offset that stays put while the log end
-grows points to a held record or a stopped worker; Policy's observability runbook walks through that
-diagnosis.
+grows points to a record being retried or a stopped worker; Policy's observability runbook walks
+through that diagnosis.
 
 ## Security
 
@@ -391,7 +407,7 @@ diagnosis.
 | Policy | [Transactional outbox and consumers](../../services/policy-service/README.md#transactional-outbox-and-consumers), [Kafka producer access](../../services/policy-service/deployment-runbook.md#kafka-producer-access), [Delayed outbox publication](../../services/policy-service/observability-runbook.md#delayed-outbox-publication), [Consumer stalled on an acknowledged record](../../services/policy-service/observability-runbook.md#consumer-stalled-on-an-acknowledged-record) |
 | Policy Search | [Event processing and diagnostics walkthrough](../../services/policy-search-service/README.md#event-processing-and-diagnostics-walkthrough), [Diagnostics and stop conditions](../../services/policy-search-service/deployment-runbook.md#diagnostics-and-stop-conditions) |
 | Dashboard | [Configuration](../../services/dashboard-service/README.md#configuration), [Prepare ordinary registration resources](../../services/dashboard-service/deployment-runbook.md#prepare-ordinary-registration-resources) |
-| Payment | [Registration progress and held records](../../services/payment-service/deployment-runbook.md#registration-progress-and-held-records), [Registration hold and uncertain commit](../../services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit), [Malformed registration skip](../../services/payment-service/observability-runbook.md#malformed-registration-skip) |
+| Payment | [Registration progress and held records](../../services/payment-service/deployment-runbook.md#registration-progress-and-held-records), [Registration hold and uncertain commit](../../services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit), [Malformed registration skip](../../services/payment-service/observability-runbook.md#malformed-registration-skip), [Exhausted registration skip](../../services/payment-service/observability-runbook.md#exhausted-registration-skip) |
 | Document | [Package map and request walkthrough](../../services/document-service/README.md#package-map-and-request-walkthrough), [Local development](../../services/document-service/deployment-runbook.md#local-development) |
 
 For the cluster itself, see the [cluster application guide](../../k8s/cluster-apps-how-tos.md#kafka).
