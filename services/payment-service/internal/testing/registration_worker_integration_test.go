@@ -42,13 +42,15 @@ type compatibilityEvent struct {
 	Value json.RawMessage `json:"value"`
 }
 
-type compatibilityFixture struct {
-	SchemaVersion int      `json:"schemaVersion"`
-	Ownership     string   `json:"ownership"`
-	ProducerOrder []string `json:"producerOrder"`
-	Events        struct {
+type registrationOracle struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	Ownership     string `json:"ownership"`
+	Resources     struct {
+		RegisteredTopic string `json:"registeredTopic"`
+		ConsumerGroup   string `json:"consumerGroup"`
+	} `json:"resources"`
+	Events struct {
 		Registration compatibilityEvent `json:"registration"`
-		Termination  compatibilityEvent `json:"termination"`
 	} `json:"events"`
 }
 
@@ -63,7 +65,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
 	kafka := newKafkaFixture(t, ctx)
-	registration := loadCompatibilityRegistration(t)
+	registration := loadRegistrationOracle(t)
 
 	database := postgresfixture.New(t, ctx)
 	database.Call(t, ctx, "migrate", "version=1")
@@ -620,27 +622,26 @@ func produce(t *testing.T, ctx context.Context, client *kgo.Client, events ...co
 	}
 }
 
-func loadCompatibilityRegistration(t *testing.T) compatibilityEvent {
+func loadRegistrationOracle(t *testing.T) compatibilityEvent {
 	t.Helper()
-	payload, err := os.ReadFile(
-		"../../../policy-service/testdata/events/consumer-compatibility.json",
-	)
+	payload, err := os.ReadFile("../../testdata/events/oracle.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fixture compatibilityFixture
+	var fixture registrationOracle
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&fixture); err != nil {
 		t.Fatal(err)
 	}
 	registration := fixture.Events.Registration
-	if fixture.SchemaVersion != 1 || fixture.Ownership != "policy-service" ||
-		len(fixture.ProducerOrder) != 2 || fixture.ProducerOrder[0] != "registration" ||
+	if fixture.SchemaVersion != 1 || fixture.Ownership != "payment-disposable" ||
+		fixture.Resources.RegisteredTopic != kafkaTopic ||
+		fixture.Resources.ConsumerGroup != "payment-service" ||
 		registration.Topic != kafkaTopic || registration.Key != "SYN-442-001" ||
 		!bytes.Contains(registration.Value, []byte(`"totalPremium": 120.00`)) {
 		t.Fatal(
-			"Policy compatibility fixture differs from the accepted registration oracle",
+			"registration oracle differs from the accepted registration contract",
 		)
 	}
 	return registration

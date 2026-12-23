@@ -136,7 +136,7 @@ require `bootstrap-tools` to have been run explicitly.
 |-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `make verify-tools`         | Exact Go/tool versions, golangci-lint schema and formatter order, module/import prefix, 100-column settings, readonly loading, all-test lint scope, and vet-equivalent coverage.                                                                                           | All seven pinned binaries already installed; no installation.                                                                                                                      |
 | `make python-toolchain-check` | Exact CPython, pytest, Ruff, and root locked-environment identity without installing or changing packages. | uv 0.13.1 and the provisioned repository environment, or a verified `PYTHON` override containing the root-locked tools. |
-| `make python-check`         | Ruff format/lint plus fast gateway-contract pytest coverage for service-owned Python. | Passing `python-toolchain-check`; no Go tools or network mutation. |
+| `make python-check`         | Ruff format/lint plus fast gateway-contract, deployment and resource-administration pytest coverage for service-owned Python. | Passing `python-toolchain-check`; no Go tools or network mutation. |
 | `make dockerfile-check` | Exact generated Dockerfile bytes against the validated service configuration and repository-owned fixed template. | Managed Python; no container runtime or mutation. |
 | `make image-check` | Builds the generated Dockerfile from committed source identity, then verifies OCI labels, platform, nonroot user, entrypoint and exposed ports. | Docker Buildx and access to the pinned builder and runtime images unless cached. Use `make deploy-smoke` for focused startup, dependency, account-list, network-access, liveness and graceful-shutdown qualification in an owned disposable Kind namespace. |
 | `make format-check`         | The same ordered formatter pipeline and selected handwritten files as `format`, reported without rewriting them.                                                                                                                                                           | Verified tools; file selection below.                                                                                                                                              |
@@ -162,8 +162,8 @@ the runner's numeric status. The runner disables pytest temporary-path retention
 tooling fixtures are removed after successful, failed, and interrupted sessions.
 
 The service has no generated mocks or Go workspace. Its schema migrations run only from the
-operator command `./cmd/migrate`, never from the serving image or during startup; the server does
-not migrate the schema.
+operator command `./cmd/migrate` through `make migration`, never from the serving image or during
+startup; the server does not migrate the schema.
 Use the [deployment runbook](deployment-runbook.md) for deployment validation and operator
 commands. Use the [observability runbook](observability-runbook.md) for monitoring validation,
 guarded QA provisioning and read-back, bounded diagnosis and restoration.
