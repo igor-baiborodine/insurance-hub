@@ -252,40 +252,38 @@ func TestWorker_HandlerFailureStopsFetchedBatch(t *testing.T) {
 	}
 }
 
-func TestWorker_HandlerFailureHoldsRecordWithoutCommit(t *testing.T) {
+func TestWorker_RetriesFailedGenerationInPlaceUntilItSucceeds(t *testing.T) {
 	// given
 	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
 		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
 	}}}}
-	worker := newWorker(client, &fakeGenerator{execute: func(
-		context.Context,
-		domain.PolicyRegistration,
-	) (application.GenerationResult, error) {
-		return application.GenerationResult{}, errors.New("private dependency failure")
-	}}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
-	var outcome string
-	worker.observe = func(ctx context.Context, _ string) (
-		context.Context,
-		func(context.Context, string, error),
-	) {
-		return ctx, func(_ context.Context, got string, _ error) { outcome = got }
-	}
+	var logs bytes.Buffer
+	worker := newWorker(client, failingGenerator(2, errors.New("private dependency failure")),
+		slog.New(slog.NewTextHandler(&logs, nil)))
+	outcomes := recordOutcomes(worker)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
 
 	// when
-	err := worker.Run(context.Background())
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 3)
+	cancel()
 
 	// then
-	if !errors.Is(err, ErrRegistrationHeld) || client.commitCount() != 0 ||
-		client.allowCount() == 0 {
-		t.Fatalf(
-			"Run() = %v, commits = %d, rebalance releases = %d",
-			err,
-			client.commitCount(),
-			client.allowCount(),
-		)
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
 	}
-	if outcome != "error" {
-		t.Fatalf("outcome = %q, want error", outcome)
+	if got := outcomes(); !slices.Equal(got, []string{"error", "error", "success"}) {
+		t.Fatalf("outcomes = %v, want [error error success]", got)
+	}
+	if client.commitCount() != 1 {
+		t.Fatalf("commits = %d, want 1", client.commitCount())
+	}
+	if got := strings.Count(logs.String(), "policy document generation failed"); got != 2 {
+		t.Fatalf("handling-failure errors = %d, want 2", got)
+	}
+	if strings.Contains(logs.String(), "private dependency failure") {
+		t.Fatalf("logs expose the raw error: %s", logs.String())
 	}
 }
 
@@ -295,35 +293,334 @@ func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
 		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
 	}}}}
 	var logs bytes.Buffer
+	worker := newWorker(client, failingGenerator(1, fmt.Errorf(
+		"render policy document: %w",
+		context.DeadlineExceeded,
+	)), slog.New(slog.NewTextHandler(&logs, nil)))
+	outcomes := recordOutcomes(worker)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 2)
+	cancel()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if got := outcomes(); !slices.Equal(got, []string{"error", "success"}) {
+		t.Fatalf("outcomes = %v, want [error success]", got)
+	}
+	if strings.Count(logs.String(), "policy document generation failed") != 1 {
+		t.Fatalf("logs = %q, want one fixed handling-failure error", logs.String())
+	}
+}
+
+func TestWorker_SkipsARecordWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 0},
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 1},
+	}}}}
+	var logs bytes.Buffer
+	worker := newWorker(client, failingGenerator(4, errors.New("private dependency failure")),
+		slog.New(slog.NewTextHandler(&logs, nil)))
+	outcomes := recordOutcomes(worker)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 6)
+	cancel()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"error", "error", "error", "error", "exhausted", "success"}
+	if got := outcomes(); !slices.Equal(got, want) {
+		t.Fatalf("outcomes = %v, want %v", got, want)
+	}
+	if client.commitCount() != 2 || client.commits[0].Offset != 0 ||
+		client.commits[1].Offset != 1 {
+		t.Fatalf(
+			"commits = %d, want the skipped record and the next one",
+			client.commitCount(),
+		)
+	}
+	if got := strings.Count(logs.String(), "policy event skipped after retries"); got != 1 {
+		t.Fatalf("skip errors = %d, want 1", got)
+	}
+}
+
+func TestWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	client := &fakeClient{
+		polls: []pollResult{{records: []*kgo.Record{
+			{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 0},
+			{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 1},
+		}}},
+		commitFailures: 4,
+	}
+	worker := newWorker(client, failingGenerator(0, nil), slog.Default())
+	outcomes := recordOutcomes(worker)
+	failures := 0
+	worker.commitFailure = func(context.Context, string) { failures++ }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 5)
+	cancel()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"error", "error", "error", "error", "success"}
+	if got := outcomes(); !slices.Equal(got, want) || failures != 4 ||
+		client.commits[4].Offset != 1 {
+		t.Fatalf("outcomes = %v, commit failures = %d, want %v and 4", got, failures, want)
+	}
+}
+
+func TestWorker_RetriesFailedCommitWithoutRegenerating(t *testing.T) {
+	// given
+	client := &fakeClient{
+		polls: []pollResult{{records: []*kgo.Record{
+			{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
+		}}},
+		commitFailures: 1,
+	}
+	generations := 0
 	worker := newWorker(client, &fakeGenerator{execute: func(
 		context.Context,
 		domain.PolicyRegistration,
 	) (application.GenerationResult, error) {
-		return application.GenerationResult{}, fmt.Errorf(
-			"render policy document: %w",
-			context.DeadlineExceeded,
-		)
-	}}, slog.New(slog.NewTextHandler(&logs, nil)))
-	var outcome string
-	worker.observe = func(ctx context.Context, _ string) (
-		context.Context,
-		func(context.Context, string, error),
-	) {
-		return ctx, func(_ context.Context, got string, _ error) { outcome = got }
+		generations++
+		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
+	}}, slog.Default())
+	outcomes := recordOutcomes(worker)
+	commitFailures := 0
+	worker.commitFailure = func(_ context.Context, eventType string) {
+		if eventType != "registered" {
+			t.Errorf("commit failure event type = %q", eventType)
+		}
+		commitFailures++
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
 
 	// when
-	err := worker.Run(context.Background())
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 2)
+	cancel()
 
 	// then
-	if !errors.Is(err, ErrRegistrationHeld) || client.commitCount() != 0 {
-		t.Fatalf("Run() = %v, commits = %d", err, client.commitCount())
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
 	}
-	if outcome != "error" {
-		t.Fatalf("outcome = %q, want error", outcome)
+	if generations != 1 || client.commitCount() != 2 || commitFailures != 1 {
+		t.Fatalf(
+			"commit retry = generations:%d commit attempts:%d failures:%d",
+			generations,
+			client.commitCount(),
+			commitFailures,
+		)
 	}
-	if strings.Count(logs.String(), "policy document generation failed") != 1 {
-		t.Fatalf("logs = %q, want one fixed handling-failure error", logs.String())
+	if got := outcomes(); !slices.Equal(got, []string{"error", "success"}) {
+		t.Fatalf("outcomes = %v, want [error success]", got)
+	}
+}
+
+func TestWorker_ShutdownDuringRetryWaitCommitsNothing(t *testing.T) {
+	// given
+	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
+	}}}}
+	worker := newWorker(client, failingGenerator(-1, errors.New("private dependency failure")),
+		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	worker.retryInitial = time.Hour
+	outcomes := recordOutcomes(worker)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 1)
+	started := time.Now()
+	cancel()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("shutdown took %s during a retry wait", elapsed)
+	}
+	if client.commitCount() != 0 {
+		t.Fatalf("commits = %d, want none", client.commitCount())
+	}
+	if got := outcomes(); !slices.Equal(got, []string{"error", "cancelled"}) {
+		t.Fatalf("outcomes = %v, want [error cancelled]", got)
+	}
+}
+
+func TestWorker_LostAssignmentDropsTheRestOfTheBatch(t *testing.T) {
+	// given
+	client := &fakeClient{polls: []pollResult{
+		{records: []*kgo.Record{
+			{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 0},
+			{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 1},
+		}},
+		{
+			records: []*kgo.Record{
+				{
+					Key:    []byte("SYN-363"),
+					Value:  []byte(validRegistration),
+					Offset: 5,
+				},
+			},
+		},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	var worker *Worker
+	worker = newWorker(client, &fakeGenerator{execute: func(
+		context.Context,
+		domain.PolicyRegistration,
+	) (application.GenerationResult, error) {
+		calls++
+		if calls == 1 {
+			worker.assigned.Store(false)
+			return application.GenerationResult{}, errors.New(
+				"private dependency failure",
+			)
+		}
+		cancel()
+		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
+	}}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	// The released rebalance completes and the partition is assigned again.
+	client.onAllow = func() { worker.assigned.Store(true) }
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || client.commitCount() != 1 || client.commits[0].Offset != 5 {
+		t.Fatalf(
+			"lost batch = generations:%d commits:%d, want only the next owner's record",
+			calls,
+			client.commitCount(),
+		)
+	}
+}
+
+func TestWorker_CheckStaysReadyWhileRetrying(t *testing.T) {
+	// given
+	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
+	}}}}
+	worker := newWorker(client, failingGenerator(-1, errors.New("private dependency failure")),
+		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	outcomes := recordOutcomes(worker)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 2)
+	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelCheck()
+
+	// when
+	err := worker.Check(checkCtx)
+	// then
+	if err != nil {
+		t.Fatalf("readiness while retrying = %v, want ready", err)
+	}
+}
+
+func TestRetryDelay_DoublesFromTheInitialDelayForThreeRetries(t *testing.T) {
+	// when
+	got := []time.Duration{}
+	for retry := 1; retry <= maxRetries; retry++ {
+		got = append(got, retryDelay(retryInitial, retry))
+	}
+
+	// then
+	if want := []time.Duration{
+		time.Second,
+		2 * time.Second,
+		4 * time.Second,
+	}; !slices.Equal(
+		got,
+		want,
+	) {
+		t.Fatalf("retry delays = %v, want %v", got, want)
+	}
+}
+
+func failingGenerator(count int, err error) *fakeGenerator {
+	var mu sync.Mutex
+	calls := 0
+	return &fakeGenerator{execute: func(
+		context.Context,
+		domain.PolicyRegistration,
+	) (application.GenerationResult, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if count < 0 || calls <= count {
+			return application.GenerationResult{}, err
+		}
+		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
+	}}
+}
+
+func recordOutcomes(worker *Worker) func() []string {
+	var mu sync.Mutex
+	outcomes := []string{}
+	worker.observe = func(ctx context.Context, _ string) (context.Context, func(context.Context, string, error)) {
+		return ctx, func(_ context.Context, outcome string, _ error) {
+			mu.Lock()
+			outcomes = append(outcomes, outcome)
+			mu.Unlock()
+		}
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(outcomes)
+	}
+}
+
+func waitForOutcomes(t *testing.T, outcomes func() []string, count int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(outcomes()) >= count {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("outcomes = %v, want at least %d", outcomes(), count)
+}
+
+func waitForRun(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not stop within 2s")
+		return nil
 	}
 }
 
@@ -424,38 +721,6 @@ func TestWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
 		if strings.Contains(logs, private) {
 			t.Fatalf("data loss warning exposes %q", private)
 		}
-	}
-}
-
-func TestWorker_CommitFailureStopsAsUncertain(t *testing.T) {
-	// given
-	client := &fakeClient{
-		polls: []pollResult{{records: []*kgo.Record{
-			{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
-		}}},
-		commitErr: errors.New("synthetic commit failure"),
-	}
-	worker := newWorker(client, &fakeGenerator{}, slog.Default())
-	commitFailures := 0
-	worker.commitFailure = func(_ context.Context, eventType string) {
-		if eventType != "registered" {
-			t.Errorf("commit failure event type = %q", eventType)
-		}
-		commitFailures++
-	}
-
-	// when
-	err := worker.Run(context.Background())
-
-	// then
-	if !errors.Is(err, ErrRegistrationCommitUncertain) || client.commitCount() != 1 ||
-		commitFailures != 1 {
-		t.Fatalf(
-			"Run() = %v, commit attempts = %d, failures = %d",
-			err,
-			client.commitCount(),
-			commitFailures,
-		)
 	}
 }
 
@@ -669,6 +934,9 @@ func TestNewWorker_DefersConsumerAndRejectsInvalidCA(t *testing.T) {
 	// then
 	if err != nil || worker.client != nil || worker.preflight == nil {
 		t.Fatalf("deferred worker = (%v, %v)", worker, err)
+	}
+	if worker.retryInitial != time.Second || maxRetries != 3 {
+		t.Fatalf("retry = %s x%d, want 1s x3", worker.retryInitial, maxRetries)
 	}
 	if invalid != nil || invalidErr == nil ||
 		!strings.Contains(invalidErr.Error(), "invalid CA") {
@@ -1039,6 +1307,10 @@ type fakeClient struct {
 	pingErr        error
 	commitErr      error
 	closeRelease   <-chan struct{}
+	// commitFailures fails that many commit attempts before commitErr applies.
+	commitFailures int
+	// onAllow runs on each released rebalance, for example to complete a reassignment.
+	onAllow func()
 }
 
 func (client *fakeClient) Poll(ctx context.Context, limit int) pollResult {
@@ -1069,14 +1341,22 @@ func (client *fakeClient) Ping(context.Context) error { return client.pingErr }
 
 func (client *fakeClient) AllowRebalance() {
 	client.mu.Lock()
-	defer client.mu.Unlock()
 	client.allowed++
+	onAllow := client.onAllow
+	client.mu.Unlock()
+	if onAllow != nil {
+		onAllow()
+	}
 }
 
 func (client *fakeClient) CommitRecords(_ context.Context, records ...*kgo.Record) error {
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	client.commits = append(client.commits, records...)
+	if client.commitFailures > 0 {
+		client.commitFailures--
+		return errors.New("synthetic commit failure")
+	}
 	return client.commitErr
 }
 

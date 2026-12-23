@@ -118,7 +118,7 @@
       "severity": "warning",
       "just_below": 0,
       "firing": 1,
-      "suppression": "The worker is disabled or no malformed/error/cancelled registration completed in five minutes.",
+      "suppression": "The worker is disabled or no malformed/exhausted/error/cancelled registration completed in five minutes.",
       "recovery": "The last failed registration ages out of the five-minute window.",
       "response": "Inspect the bounded registration outcome, failing stage and Kafka readiness without exposing event values."
     },

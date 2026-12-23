@@ -23,7 +23,7 @@
       ],
       "DocumentEventFailure": [
         "insurance_hub_document_event_worker_enabled",
-        "insurance_hub_document_outcome=~\"malformed|error|cancelled\"",
+        "insurance_hub_document_outcome=~\"malformed|exhausted|error|cancelled\"",
         "> 0"
       ],
       "DocumentEventStalled": [

@@ -30,15 +30,15 @@ const (
 	maximumRecordBytes  = 64 * 1024
 	assignmentStability = 250 * time.Millisecond
 	coordinatorRetry    = 250 * time.Millisecond
+	retryInitial        = time.Second
+	maxRetries          = 3
 )
 
 var (
 	numericIdentityPattern = regexp.MustCompile(`^(?:0|[1-9][0-9]*)$`)
 
-	// ErrRegistrationHeld reports a record that cannot safely advance Kafka progress.
-	ErrRegistrationHeld = errors.New("document registration held")
-	// ErrRegistrationCommitUncertain reports that a generated document could not be acknowledged.
-	ErrRegistrationCommitUncertain = errors.New("document registration commit uncertain")
+	errAssignmentLost   = errors.New("document registration worker: assignment lost")
+	errRetriesExhausted = errors.New("document registration worker: retries exhausted")
 
 	errCoordinatorUnavailable = errors.New(
 		"preflight Document registration worker: group coordinator unavailable",
@@ -109,6 +109,7 @@ type Worker struct {
 	propagator    propagation.TextMapPropagator
 	observe       func(context.Context, string) (context.Context, func(context.Context, string, error))
 	commitFailure func(context.Context, string)
+	retryInitial  time.Duration
 }
 
 // NewWorker constructs one independently owned Document group consumer after preflight.
@@ -170,6 +171,7 @@ func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Wo
 		generator: generator, logger: logger, assigned: assigned,
 		eventType: settings.EventType, propagator: settings.Propagator,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
+		retryInitial: retryInitial,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := kgo.NewClient(baseOptions...)
@@ -310,8 +312,12 @@ func newWorker(client consumerClient, generator generator, logger *slog.Logger) 
 	assigned := &atomic.Bool{}
 	assigned.Store(true)
 	return &Worker{
-		client: client, generator: generator, logger: logger, assigned: assigned,
-		eventType: "registered",
+		client:       client,
+		generator:    generator,
+		logger:       logger,
+		assigned:     assigned,
+		eventType:    "registered",
+		retryInitial: time.Millisecond,
 	}
 }
 
@@ -359,8 +365,9 @@ func (worker *Worker) Check(ctx context.Context) error {
 }
 
 // Run polls and processes one record at a time until cancellation. It commits each record only
-// after its document is generated or it is skipped as permanently malformed. A generation failure
-// holds the worker without a commit, so the record is redelivered after a restart. A detected log
+// after its document is generated or it is skipped as permanently malformed. A failed generation or
+// commit is retried up to three
+// times with backoff and then skipped, so the process keeps running. A detected log
 // truncation logs one fixed warning and polling continues.
 func (worker *Worker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
@@ -388,12 +395,10 @@ func (worker *Worker) Run(ctx context.Context) error {
 			}
 		}
 		for _, record := range result.records {
-			if err := worker.handle(ctx, record); err != nil {
-				worker.client.AllowRebalance()
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+			// A record that is not committed must not be followed by a later commit, so a lost
+			// assignment drops the rest of the batch and the next owner receives it again.
+			if err := worker.process(ctx, record); err != nil {
+				break
 			}
 		}
 		worker.client.AllowRebalance()
@@ -401,34 +406,70 @@ func (worker *Worker) Run(ctx context.Context) error {
 	return nil
 }
 
-func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
-	recordCtx := ctx
-	if worker.propagator != nil {
-		recordCtx = worker.propagator.Extract(ctx, kafkaHeaderCarrier(record.Headers))
-	}
-	finish := func(context.Context, string, error) {}
-	if worker.observe != nil {
-		recordCtx, finish = worker.observe(recordCtx, worker.eventType)
-	}
-	outcome := "success"
-	registration, err := decode(record.Key, record.Value)
-	if err != nil {
-		outcome = "malformed"
-		worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
-	} else if _, err := worker.generator.Execute(recordCtx, registration); err != nil {
-		// Only shutdown cancels a record; a dependency deadline is a handling failure.
-		if ctx.Err() != nil {
-			finish(recordCtx, "cancelled", err)
-			return ErrRegistrationHeld
+// process generates and commits one record. A failed attempt is retried up to maxRetries times, unless the
+// worker stops or the partition is no longer assigned. A record whose handling still fails is
+// skipped, and a commit that still fails is given up; the next commit covers its offset.
+func (worker *Worker) process(ctx context.Context, record *kgo.Record) error {
+	registration, decodeErr := decode(record.Key, record.Value)
+	handled := false
+	for retry := 1; ; retry++ {
+		if !worker.assigned.Load() {
+			return errAssignmentLost
 		}
-		finish(recordCtx, "error", err)
-		worker.logger.ErrorContext(recordCtx, "policy document generation failed")
-		return ErrRegistrationHeld
+		if worker.attempt(ctx, record, registration, decodeErr, &handled) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if retry > maxRetries {
+			if !handled {
+				worker.skip(ctx, record)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			worker.cancelled(ctx, record)
+			return ctx.Err()
+		case <-time.After(retryDelay(worker.retryInitial, retry)):
+		}
 	}
+}
+
+// attempt generates the document once, unless an earlier attempt already did, and commits the
+// record. It reports whether the record is committed.
+func (worker *Worker) attempt(
+	ctx context.Context,
+	record *kgo.Record,
+	registration domain.PolicyRegistration,
+	decodeErr error,
+	handled *bool,
+) bool {
+	recordCtx, finish := worker.start(ctx, record)
+	outcome := "success"
+	if decodeErr != nil {
+		outcome = "malformed"
+		if !*handled {
+			worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
+		}
+	} else if !*handled {
+		if _, err := worker.generator.Execute(recordCtx, registration); err != nil {
+			// Only shutdown cancels a record; a dependency deadline is a handling failure.
+			if ctx.Err() != nil {
+				finish(recordCtx, "cancelled", err)
+				return false
+			}
+			finish(recordCtx, "error", err)
+			worker.logger.ErrorContext(recordCtx, "policy document generation failed")
+			return false
+		}
+	}
+	*handled = true
 	if err := worker.client.CommitRecords(recordCtx, record); err != nil {
 		if ctx.Err() != nil {
 			finish(recordCtx, "cancelled", ctx.Err())
-			return ErrRegistrationCommitUncertain
+			return false
 		}
 		if worker.commitFailure != nil {
 			worker.commitFailure(recordCtx, worker.eventType)
@@ -436,10 +477,50 @@ func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
 			worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
 		}
 		finish(recordCtx, "error", err)
-		return ErrRegistrationCommitUncertain
+		return false
 	}
-	finish(recordCtx, outcome, err)
-	return nil
+	finish(recordCtx, outcome, decodeErr)
+	return true
+}
+
+func (worker *Worker) start(
+	ctx context.Context,
+	record *kgo.Record,
+) (context.Context, func(context.Context, string, error)) {
+	recordCtx := ctx
+	if worker.propagator != nil {
+		recordCtx = worker.propagator.Extract(ctx, kafkaHeaderCarrier(record.Headers))
+	}
+	if worker.observe == nil {
+		return recordCtx, func(context.Context, string, error) {}
+	}
+	return worker.observe(recordCtx, worker.eventType)
+}
+
+// cancelled records a shutdown that interrupted the wait before the next attempt.
+func (worker *Worker) cancelled(ctx context.Context, record *kgo.Record) {
+	recordCtx, finish := worker.start(ctx, record)
+	finish(recordCtx, "cancelled", ctx.Err())
+}
+
+// skip commits a record whose handling failed on every retry, so the next record can be handled.
+// The skipped policy is repaired from Policy, the system of record.
+func (worker *Worker) skip(ctx context.Context, record *kgo.Record) {
+	recordCtx, finish := worker.start(ctx, record)
+	worker.logger.ErrorContext(recordCtx, "policy event skipped after retries")
+	if err := worker.client.CommitRecords(recordCtx, record); err != nil && ctx.Err() == nil {
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx, worker.eventType)
+		} else {
+			worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
+		}
+	}
+	finish(recordCtx, "exhausted", errRetriesExhausted)
+}
+
+// retryDelay is the wait before a retry: 1, 2 and 4 times the initial delay.
+func retryDelay(initial time.Duration, retry int) time.Duration {
+	return initial << (retry - 1)
 }
 
 // resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go

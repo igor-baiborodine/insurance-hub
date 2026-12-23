@@ -426,9 +426,12 @@ warning carries no topic, group, partition, offset or error detail. A detected l
 one equally fixed `kafka data loss detected` warning, and the worker keeps running from where the
 client resumed. The worker handles at most one
 record per poll and commits each record only after its document is generated or it is skipped as
-malformed. A generation failure stops the worker without a commit, and the service stops so a
-restart retries the same record; a commit failure also stops it, and the record may be handled
-again. Delivery is therefore at least once, not exactly once. Shutdown cancels the worker, commits
+malformed. A failed generation or offset commit is retried up to three times, after 1 s, 2 s and
+4 s, without a commit, and the service keeps running; a record that still fails is committed with
+the `exhausted` outcome and one fixed `policy event skipped after retries` error; a commit retry does not
+generate again, and a record whose commit was lost may be handled again later. The object store
+clients also use minio-go's default retries inside their timeouts. Delivery is therefore at least
+once, not exactly once. Shutdown cancels the worker, commits
 nothing beyond handled records, releases rebalances and closes the consumer before writer
 resources.
 
