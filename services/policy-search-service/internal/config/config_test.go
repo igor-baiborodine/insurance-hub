@@ -51,6 +51,9 @@ func TestLoad_Defaults(t *testing.T) {
 			got.ProbeTimeout,
 		)
 	}
+	if got.StartupTimeout != 10*time.Second {
+		t.Errorf("StartupTimeout = %v, want 10s", got.StartupTimeout)
+	}
 	if got.MaxReceiveBytes != 1048576 || got.MaxSendBytes != 8388608 {
 		t.Errorf("gRPC limits = %+v, want 1048576 receive and 8388608 send", got.GRPC)
 	}
@@ -730,6 +733,7 @@ func TestLoad_RuntimeBoundsAndIdentity(t *testing.T) {
 		{"control character", kitconfig.EnvServiceInstanceID, "private-marker\n"},
 		{"zero request timeout", kitconfig.EnvRequestTimeout, "0s"},
 		{"negative probe timeout", kitconfig.EnvProbeTimeout, "-1s"},
+		{"zero startup timeout", EnvStartupTimeout, "0s"},
 		{"oversized receive limit", kitconfig.EnvGRPCMaxReceiveBytes, "16777217"},
 		{"zero send limit", kitconfig.EnvGRPCMaxSendBytes, "0"},
 		{"export exceeds shutdown", kitconfig.EnvShutdownTimeout, "1s"},

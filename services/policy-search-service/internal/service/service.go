@@ -181,9 +181,14 @@ func run(
 		settings.ExporterTimeout >= settings.ShutdownTimeout {
 		return errors.New("run service: shutdown budgets must be positive and reserved")
 	}
+	if settings.StartupTimeout <= 0 {
+		return errors.New("run service: startup timeout must be positive")
+	}
+	startupCtx, cancelStartup := context.WithTimeout(ctx, settings.StartupTimeout)
+	defer cancelStartup()
 
 	runtime := &runningService{}
-	provider, err := deps.newTelemetry(ctx, settings.ServiceName, settings.Telemetry)
+	provider, err := deps.newTelemetry(startupCtx, settings.ServiceName, settings.Telemetry)
 	if err != nil {
 		return fmt.Errorf("run service: %w", err)
 	}
@@ -273,13 +278,16 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
 	}
-	readyContext, cancelReady := context.WithTimeout(ctx, settings.ProbeTimeout)
+	readyContext, cancelReady := context.WithTimeout(startupCtx, settings.ProbeTimeout)
 	err = lifecycle.WaitForConnection(readyContext, runtime.connection)
 	cancelReady()
 	if err != nil {
 		return fail(fmt.Errorf("run service: gateway connection not ready: %w", err))
 	}
-	dependencyContext, cancelDependency := context.WithTimeout(ctx, settings.ProbeTimeout)
+	dependencyContext, cancelDependency := context.WithTimeout(
+		startupCtx,
+		settings.ProbeTimeout,
+	)
 	err = runtime.query.Check(dependencyContext)
 	cancelDependency()
 	if err != nil {
@@ -287,7 +295,7 @@ func run(
 	}
 	if runtime.projection != nil {
 		projectionContext, cancelProjection := context.WithTimeout(
-			ctx,
+			startupCtx,
 			settings.ProbeTimeout,
 		)
 		err = runtime.projection.Check(projectionContext)
@@ -301,7 +309,11 @@ func run(
 			)
 		}
 	}
-	if err := runtime.connectWorkers(ctx, settings.ProbeTimeout, deps.preflight); err != nil {
+	if err := runtime.connectWorkers(
+		startupCtx,
+		settings.ProbeTimeout,
+		deps.preflight,
+	); err != nil {
 		logger.ErrorContext(
 			context.Background(),
 			"event worker startup failed",
@@ -310,9 +322,8 @@ func run(
 		return fail(fmt.Errorf("run service: event workers not startable: %w", err))
 	}
 	runtime.startWorkers(ctx)
-	workerCheckContext, cancelWorkerCheck := context.WithTimeout(ctx, settings.ProbeTimeout)
-	err = runtime.checkWorkers(workerCheckContext)
-	cancelWorkerCheck()
+	// The first group assignment can outlast one probe, so it uses the startup budget.
+	err = runtime.checkWorkers(startupCtx)
 	if err != nil {
 		logger.ErrorContext(
 			context.Background(),

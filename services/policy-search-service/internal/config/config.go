@@ -29,6 +29,7 @@ const (
 	EnvKafkaCAFile              = "KAFKA_CA_FILE"
 	EnvWriterUsername           = "ELASTICSEARCH_WRITER_USERNAME"
 	EnvWriterPassword           = "ELASTICSEARCH_WRITER_PASSWORD"
+	EnvStartupTimeout           = "STARTUP_TIMEOUT"
 	defaultElasticsearchURL     = "http://127.0.0.1:9200"
 	defaultElasticsearchIndex   = "policy-views"
 	defaultElasticsearchTimeout = 5 * time.Second
@@ -51,6 +52,7 @@ type Config struct {
 	HTTPMaxBodyBytes   int
 	Elasticsearch      Elasticsearch
 	Events             Events
+	StartupTimeout     time.Duration
 }
 
 // Elasticsearch contains the bounded read-only dependency settings.
@@ -196,6 +198,10 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	startupTimeout, err := kitconfig.LoadPositiveDuration(lookup, EnvStartupTimeout, "10s")
+	if err != nil {
+		return Config{}, err
+	}
 	grpc, err := kitconfig.LoadGRPC(lookup)
 	if err != nil {
 		return Config{}, err
@@ -306,6 +312,7 @@ func load(lookup lookupEnv) (Config, error) {
 		HTTPMaxBodyBytes:   maxBodyBytes,
 		Elasticsearch:      elasticsearchSettings,
 		Events:             eventSettings,
+		StartupTimeout:     startupTimeout,
 		Telemetry:          telemetry,
 	}, nil
 }

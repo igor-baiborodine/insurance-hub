@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -457,6 +458,54 @@ func TestRun_FailedGroupPreflightRefusesStartupBeforeAnyWorkerConnects(t *testin
 	}
 }
 
+func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
+	// given
+	settings := testConfig(t)
+	settings.Events = config.Events{
+		Enabled:         true,
+		Brokers:         []string{"kafka.example:9093"},
+		Group:           "policy-search-service",
+		RegisteredTopic: "policy-registered-service-test",
+		TerminatedTopic: "policy-terminated-service-test",
+		CAFile:          writeTestCA(t),
+		Writer:          settings.Elasticsearch,
+	}
+	settings.ProbeTimeout = 25 * time.Millisecond
+	settings.StartupTimeout = time.Second
+	deps, addresses := testDependencies(&fakeQuery{})
+	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+		return &fakeProjectionRuntime{}, nil
+	}
+	worker := &delayedAssignmentWorker{delay: 100 * time.Millisecond}
+	deps.newWorker = func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+		return worker, nil
+	}
+	deps.preflight = func(context.Context, policykafka.Settings, []string) error { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	started := time.Now()
+	go func() { result <- run(ctx, settings, discardLogger(), deps) }()
+	_ = receiveString(t, addresses)
+	_ = receiveString(t, addresses)
+	healthAddress := receiveString(t, addresses)
+
+	// when
+	waitForHTTPStatus(t, "http://"+healthAddress+"/readyz", http.StatusOK)
+
+	// then
+	if elapsed := time.Since(started); elapsed < worker.delay {
+		t.Fatalf(
+			"service became ready after %s, before assignment delay %s",
+			elapsed,
+			worker.delay,
+		)
+	}
+	cancel()
+	if err := receiveError(t, result); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRun_EnabledWorkersRejectEmptyKafkaCAFile(t *testing.T) {
 	// given
 	settings := testConfig(t)
@@ -690,6 +739,35 @@ func (worker *fakeEventWorker) lifecycle() (bool, bool) {
 	return worker.started, worker.stopped
 }
 
+type delayedAssignmentWorker struct {
+	delay    time.Duration
+	assigned atomic.Bool
+}
+
+func (*delayedAssignmentWorker) Connect() error { return nil }
+
+func (worker *delayedAssignmentWorker) Check(ctx context.Context) error {
+	if worker.assigned.Load() {
+		return nil
+	}
+	timer := time.NewTimer(worker.delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		worker.assigned.Store(true)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (*delayedAssignmentWorker) Run(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+func (*delayedAssignmentWorker) Shutdown(context.Context) error { return nil }
+
 func writeTestCA(t *testing.T) string {
 	t.Helper()
 	path := t.TempDir() + "/ca.crt"
@@ -849,7 +927,8 @@ func testConfig(t *testing.T) config.Config {
 			ProbeTimeout:    100 * time.Millisecond,
 			ShutdownTimeout: 2 * time.Second,
 		},
-		GRPC: kitconfig.GRPC{MaxReceiveBytes: 1048576, MaxSendBytes: 8388608},
+		StartupTimeout: 5 * time.Second,
+		GRPC:           kitconfig.GRPC{MaxReceiveBytes: 1048576, MaxSendBytes: 8388608},
 		HTTPServer: kitconfig.HTTPServer{
 			ReadHeaderTimeout: time.Second,
 			ReadTimeout:       time.Second,

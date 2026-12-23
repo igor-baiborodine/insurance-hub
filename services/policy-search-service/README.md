@@ -241,6 +241,7 @@ do not repeat its supplied value.
 | `LOG_LEVEL` | `info` | A level accepted by `slog.Level`, including documented offsets. |
 | `REQUEST_TIMEOUT` | `8s` | Positive duration bounding HTTP admission and application work; never extends a shorter caller deadline. |
 | `PROBE_TIMEOUT` | `2s` | Positive duration bounding initial gateway connection and readiness checks. Event activation sets `30s` so TLS discovery, the group preflight and the first group assignment remain bounded without using the query-only startup budget. |
+| `STARTUP_TIMEOUT` | `10s` | Positive bound covering dependency construction and readiness; the first group assignment wait for both workers uses it. |
 | `GRPC_MAX_RECV_BYTES` | `1048576` | Integer from 1 through 16777216; server receive and gateway-client send limit. |
 | `GRPC_MAX_SEND_BYTES` | `8388608` | Integer from 1 through 67108864; server send and gateway-client receive limit. |
 | `DEPLOYMENT_ENVIRONMENT` | `development` when disabled | Explicit non-development value required when telemetry is enabled. |

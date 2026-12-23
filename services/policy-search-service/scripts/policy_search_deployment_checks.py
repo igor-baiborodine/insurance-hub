@@ -465,6 +465,7 @@ def validate_render(
         "GRPC_MAX_SEND_BYTES": "8388608",
         "ELASTICSEARCH_INDEX": "policy-views",
         "ELASTICSEARCH_TIMEOUT": "5s",
+        "STARTUP_TIMEOUT": "10s",
         "EVENT_WORKERS_ENABLED": "true",
         "PROBE_TIMEOUT": "30s",
         "KAFKA_BROKERS": (
