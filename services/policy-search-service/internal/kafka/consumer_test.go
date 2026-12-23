@@ -217,6 +217,75 @@ func TestWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
 	}
 }
 
+func TestWorker_FetchErrorLogsFixedErrorAndKeepsRunning(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	sentinel := "SENTINEL-550-FETCH"
+	consumer := &fakeClient{polls: []pollResult{
+		{errors: []error{errors.New(sentinel)}},
+		{records: []*kgo.Record{{Offset: 3, Value: []byte(
+			`{"policy":{"number":"SYN-550-FETCH","policyHolder":"Synthetic Holder F"}}`,
+		)}}},
+	}}
+	projected := 0
+	var output bytes.Buffer
+	worker := newWorker(
+		consumer,
+		projectionFunc(func(context.Context, application.PolicyEvent) error {
+			projected++
+			cancel()
+			return nil
+		}),
+		slog.New(slog.NewTextHandler(&output, nil)),
+	)
+
+	// when
+	err := worker.Run(ctx)
+
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := consumer.committedOffsets(); projected != 1 || !slices.Equal(got, []int64{3}) {
+		t.Fatalf("after fetch error = projected:%d commits:%v, want the next record handled",
+			projected, got)
+	}
+	logs := output.String()
+	if strings.Count(logs, "policy event fetch failed") != 1 ||
+		strings.Contains(logs, "kafka data loss detected") {
+		t.Fatalf("fetch error logs = %q, want one fixed error", logs)
+	}
+	for _, private := range []string{sentinel, "SYN-550-FETCH"} {
+		if strings.Contains(logs, private) {
+			t.Fatalf("fetch error log exposes %q", private)
+		}
+	}
+}
+
+func TestWorker_CheckFailsWhenBrokerUnreachable(t *testing.T) {
+	// given
+	sentinel := "SENTINEL-550-PING"
+	var output bytes.Buffer
+	worker := newWorker(
+		&fakeClient{pingErr: errors.New(sentinel)},
+		&fakeProjection{},
+		slog.New(slog.NewTextHandler(&output, nil)),
+	)
+
+	// when
+	err := worker.Check(context.Background())
+
+	// then
+	if err == nil || !strings.Contains(err.Error(), "Kafka unavailable") {
+		t.Fatalf("readiness error = %v", err)
+	}
+	logs := output.String()
+	if strings.Count(logs, "policy event worker readiness failed") != 1 ||
+		strings.Count(logs, "reason=kafka_unavailable") != 1 || strings.Contains(logs, sentinel) {
+		t.Fatalf("readiness logs = %q, want one fixed kafka_unavailable reason", logs)
+	}
+}
+
 func TestWorker_ShutdownClosesWithoutCommit(t *testing.T) {
 	// given
 	consumer := &fakeClient{}
@@ -678,6 +747,7 @@ type fakeClient struct {
 	allowed   int
 	commits   []*kgo.Record
 	commitErr error
+	pingErr   error
 	closed    bool
 }
 
@@ -694,7 +764,7 @@ func (client *fakeClient) Poll(ctx context.Context, _ int) pollResult {
 	return pollResult{errors: []error{ctx.Err()}}
 }
 
-func (*fakeClient) Ping(context.Context) error { return nil }
+func (client *fakeClient) Ping(context.Context) error { return client.pingErr }
 func (client *fakeClient) AllowRebalance() {
 	client.mu.Lock()
 	client.allowed++
