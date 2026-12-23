@@ -596,23 +596,28 @@ func verifyHandlerFailureRedelivery(
 	if err := worker.Connect(); err != nil {
 		t.Fatal(err)
 	}
+	workerCtx, cancelWorker := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(ctx) }()
+	go func() { done <- worker.Run(workerCtx) }()
 	if err := worker.Check(ctx); err != nil {
+		cancelWorker()
 		t.Fatal(err)
 	}
-	if err := <-done; !errors.Is(err, policykafka.ErrPolicyEventHeld) {
-		t.Fatalf(
-			"Run() after handler failure = %v, want %v",
-			err,
-			policykafka.ErrPolicyEventHeld,
-		)
+	// The worker retries the failed record in place instead of stopping.
+	deadline := time.Now().Add(10 * time.Second)
+	for projection.calls() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
-	if calls := projection.calls(); calls != 1 {
-		t.Fatalf(
-			"handler failure processed %d records from the fetched batch, want 1",
-			calls,
-		)
+	cancelWorker()
+	if err := <-done; err != nil {
+		t.Fatalf("Run() after shutdown during a retry = %v, want nil", err)
+	}
+	if numbers := projection.received(); len(numbers) < 2 ||
+		slices.ContainsFunc(
+			numbers,
+			func(number string) bool { return number != first.Key },
+		) {
+		t.Fatalf("retried records = %v, want only %s, at least twice", numbers, first.Key)
 	}
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := worker.Shutdown(shutdownCtx); err != nil {
@@ -665,16 +670,16 @@ func verifyHandlerFailureRedelivery(
 }
 
 type failingEventProjection struct {
-	mu    sync.Mutex
-	count int
+	mu      sync.Mutex
+	numbers []string
 }
 
 func (projection *failingEventProjection) ProjectPolicy(
-	context.Context,
-	application.PolicyEvent,
+	_ context.Context,
+	event application.PolicyEvent,
 ) error {
 	projection.mu.Lock()
-	projection.count++
+	projection.numbers = append(projection.numbers, event.Number)
 	projection.mu.Unlock()
 	return errors.New("synthetic writer failure")
 }
@@ -682,7 +687,13 @@ func (projection *failingEventProjection) ProjectPolicy(
 func (projection *failingEventProjection) calls() int {
 	projection.mu.Lock()
 	defer projection.mu.Unlock()
-	return projection.count
+	return len(projection.numbers)
+}
+
+func (projection *failingEventProjection) received() []string {
+	projection.mu.Lock()
+	defer projection.mu.Unlock()
+	return slices.Clone(projection.numbers)
 }
 
 func eventWithNumber(t *testing.T, source oracleEvent, number string) oracleEvent {

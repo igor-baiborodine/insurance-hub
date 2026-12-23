@@ -282,9 +282,12 @@ Kafka progress manually.
 
 Each worker commits a record only after it is projected, or after it is skipped as a record that
 cannot be decoded, such as invalid JSON, a missing policy or policy number, or an invalid date.
-A projection failure or an uncertain offset commit stops the process without a commit, so the
-restart redelivers the same record; replacement under the policy-number document ID makes the
-redelivery safe. Resolve the Elasticsearch or Kafka condition rather than skipping the offset.
+A failed projection or offset commit is retried up to three times, after 1 s, 2 s and 4 s; the
+process keeps running and logs `policy event projection failed` or `policy event offset commit
+failed` for each failed attempt. A record whose projection still fails is committed with the
+`exhausted` outcome and one fixed `policy event skipped after retries` error; repair that policy
+view from Policy. Replacement under the policy-number document ID makes a repeated projection safe.
+Resolve the Elasticsearch or Kafka condition rather than skipping the offset by hand.
 Skipped records are not kept elsewhere; repair a skipped policy from Policy, the system of record.
 
 When the client detects a log truncation, for example after an unclean leader election, it resumes

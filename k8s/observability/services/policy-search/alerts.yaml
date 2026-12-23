@@ -60,7 +60,7 @@ groups:
           runbook_action: Split registered and terminated outcomes, inspect safe worker logs, and verify writer readiness.
           summary: Policy Search event failure rate exceeds the pilot threshold
         expr: >-
-          sum(rate(insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_outcome=~"malformed|error|cancelled"}[5m]))
+          sum(rate(insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_outcome=~"malformed|exhausted|error|cancelled"}[5m]))
           / clamp_min(sum(rate(insurance_hub_policy_search_events_total{service_name="policy-search-service"}[5m])), 0.000001) > 0.1
           and sum(increase(insurance_hub_policy_search_events_total{service_name="policy-search-service"}[5m])) >= 10
           and max(insurance_hub_policy_search_event_worker_enabled{service_name="policy-search-service"}) > 0

@@ -83,8 +83,8 @@
     },
     {
       "id": "C230-04-handler-failure",
-      "sequence": ["registration", "writer-failure", "restart"],
-      "expected": "failed record is held without a commit and redelivered with the remaining records after a restart"
+      "sequence": ["registration", "writer-failure", "shutdown", "restart"],
+      "expected": "failed record is retried without a commit until its retries are exhausted, and after shutdown it is redelivered with the remaining records"
     },
     {
       "id": "C230-05",
