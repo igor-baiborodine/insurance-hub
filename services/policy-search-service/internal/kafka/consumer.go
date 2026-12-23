@@ -10,10 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/application"
@@ -24,6 +27,7 @@ const (
 	pollTimeout         = 100 * time.Millisecond
 	maxRecords          = 500
 	assignmentStability = 250 * time.Millisecond
+	coordinatorRetry    = 250 * time.Millisecond
 )
 
 var (
@@ -31,6 +35,10 @@ var (
 	ErrPolicyEventHeld = errors.New("policy search event held")
 	// ErrPolicyEventCommitUncertain reports that a projected record could not be acknowledged.
 	ErrPolicyEventCommitUncertain = errors.New("policy search event commit uncertain")
+
+	errCoordinatorUnavailable = errors.New(
+		"preflight policy event workers: group coordinator unavailable",
+	)
 )
 
 // Settings configures one policy event worker.
@@ -54,6 +62,11 @@ type projection interface {
 type pollResult struct {
 	records []*kgo.Record
 	errors  []error
+}
+
+type requestClient interface {
+	Request(context.Context, kmsg.Request) (kmsg.Response, error)
+	Close()
 }
 
 type consumerClient interface {
@@ -85,6 +98,7 @@ func (client franzClient) CloseAllowingRebalance() { client.client.CloseAllowing
 // Worker synchronously projects one record at a time and commits only handled records.
 type Worker struct {
 	client        consumerClient
+	connect       func() (consumerClient, error)
 	projection    projection
 	logger        *slog.Logger
 	assigned      *atomic.Bool
@@ -94,14 +108,16 @@ type Worker struct {
 	commitFailure func(context.Context, string)
 }
 
-// NewWorker creates one independently owned topic consumer.
+// NewWorker prepares one topic consumer. It creates no Kafka client: Connect creates the group
+// consumer after Preflight has passed.
 func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*Worker, error) {
 	if len(settings.Brokers) == 0 || settings.Group == "" || settings.Topic == "" ||
 		settings.ClientID == "" || settings.EventType == "" || projection == nil || logger == nil {
 		return nil, errors.New("configure policy event worker: incomplete settings")
 	}
-	if len(bytes.TrimSpace(settings.CACert)) == 0 {
-		return nil, errors.New("configure policy event worker: empty CA certificate")
+	tlsSettings, err := trustedTLS(settings.CACert)
+	if err != nil {
+		return nil, err
 	}
 	options := []kgo.Opt{
 		kgo.SeedBrokers(settings.Brokers...),
@@ -117,6 +133,8 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 		kgo.Balancers(kgo.RangeBalancer()),
 		kgo.FetchMaxWait(500 * time.Millisecond),
 		kgo.BlockRebalanceOnPoll(),
+		kgo.DialTLSConfig(tlsSettings),
+		kgo.WithLogger(resetLogger{logger: logger}),
 	}
 	assigned := &atomic.Bool{}
 	options = append(options,
@@ -130,29 +148,162 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 			assigned.Store(false)
 		}),
 	)
+	return &Worker{
+		connect: func() (consumerClient, error) {
+			consumer, err := kgo.NewClient(options...)
+			if err != nil {
+				return nil, errors.New(
+					"connect policy event worker: create Kafka consumer",
+				)
+			}
+			return franzClient{client: consumer}, nil
+		},
+		projection: projection,
+		logger:     logger, assigned: assigned,
+		eventType: settings.EventType, propagator: settings.Propagator,
+		observe: settings.Observe, commitFailure: settings.CommitFailure,
+	}, nil
+}
+
+// Connect creates the worker's group consumer. Call it only after Preflight has passed.
+func (worker *Worker) Connect() error {
+	if worker == nil {
+		return errors.New("connect policy event worker: worker is required")
+	}
+	if worker.connect == nil {
+		return nil
+	}
+	client, err := worker.connect()
+	if err != nil {
+		return err
+	}
+	if client == nil {
+		return errors.New("connect policy event worker: consumer is required")
+	}
+	worker.client = client
+	worker.connect = nil
+	return nil
+}
+
+// Preflight proves that every topic exists and that the group has no active member. The workers
+// share one group, so it runs once, before any worker connects; a running member of an older
+// instance therefore refuses startup instead of sharing the partitions.
+func Preflight(ctx context.Context, settings Settings, topics []string) error {
+	if len(settings.Brokers) == 0 || settings.Group == "" || settings.ClientID == "" ||
+		len(topics) == 0 {
+		return errors.New("preflight policy event workers: incomplete settings")
+	}
+	tlsSettings, err := trustedTLS(settings.CACert)
+	if err != nil {
+		return err
+	}
+	inspector, err := kgo.NewClient(
+		kgo.SeedBrokers(settings.Brokers...),
+		kgo.ClientID(settings.ClientID),
+		kgo.DialTLSConfig(tlsSettings),
+	)
+	if err != nil {
+		return errors.New("preflight policy event workers: create Kafka inspector")
+	}
+	defer inspector.Close()
+	return verifyStartable(ctx, inspector, topics, settings.Group)
+}
+
+func trustedTLS(caCert []byte) (*tls.Config, error) {
+	if len(bytes.TrimSpace(caCert)) == 0 {
+		return nil, errors.New("configure policy event worker: empty CA certificate")
+	}
 	roots, err := x509.SystemCertPool()
 	if err != nil {
 		return nil, errors.New("configure policy event worker: load system roots")
 	}
-	if !roots.AppendCertsFromPEM(settings.CACert) {
-		return nil, errors.New(
-			"configure policy event worker: invalid CA certificate",
-		)
+	if !roots.AppendCertsFromPEM(caCert) {
+		return nil, errors.New("configure policy event worker: invalid CA certificate")
 	}
-	options = append(options, kgo.DialTLSConfig(&tls.Config{
-		MinVersion: tls.VersionTLS12,
-		RootCAs:    roots,
-	}))
-	consumer, err := kgo.NewClient(options...)
-	if err != nil {
-		return nil, errors.New("configure policy event worker: create Kafka client")
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, nil
+}
+
+// verifyStartable requires each topic's metadata and no active group member. A missing or
+// out-of-range committed position is valid: the consumer starts from the earliest offset.
+func verifyStartable(
+	ctx context.Context,
+	client requestClient,
+	topics []string,
+	group string,
+) error {
+	for _, topic := range topics {
+		if err := requireTopic(ctx, client, topic); err != nil {
+			return err
+		}
 	}
-	return &Worker{
-		client: franzClient{client: consumer}, projection: projection,
-		logger: logger, assigned: assigned,
-		eventType: settings.EventType, propagator: settings.Propagator,
-		observe: settings.Observe, commitFailure: settings.CommitFailure,
-	}, nil
+	return requireInactiveGroup(ctx, client, group)
+}
+
+func requireTopic(ctx context.Context, client requestClient, topic string) error {
+	request := kmsg.NewPtrMetadataRequest()
+	request.AllowAutoTopicCreation = false
+	request.Topics = []kmsg.MetadataRequestTopic{{Topic: kmsg.StringPtr(topic)}}
+	response, err := client.Request(ctx, request)
+	metadata, ok := response.(*kmsg.MetadataResponse)
+	if err != nil || !ok || metadata == nil || len(metadata.Topics) != 1 ||
+		metadata.Topics[0].Topic == nil || *metadata.Topics[0].Topic != topic ||
+		metadata.Topics[0].ErrorCode != 0 || metadata.Topics[0].IsInternal ||
+		len(metadata.Topics[0].Partitions) == 0 {
+		return errors.New("preflight policy event workers: topic unavailable")
+	}
+	seen := make(map[int32]struct{}, len(metadata.Topics[0].Partitions))
+	for _, partition := range metadata.Topics[0].Partitions {
+		if partition.ErrorCode != 0 || partition.Leader < 0 {
+			return errors.New("preflight policy event workers: partition unavailable")
+		}
+		if _, duplicate := seen[partition.Partition]; duplicate {
+			return errors.New("preflight policy event workers: duplicate partition")
+		}
+		seen[partition.Partition] = struct{}{}
+	}
+	return nil
+}
+
+func requireInactiveGroup(ctx context.Context, client requestClient, group string) error {
+	for {
+		err := describeInactiveGroup(ctx, client, group)
+		if !errors.Is(err, errCoordinatorUnavailable) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errCoordinatorUnavailable
+		case <-time.After(coordinatorRetry):
+		}
+	}
+}
+
+// describeInactiveGroup reports a retriable coordinator error, such as a new cluster that has not
+// created its offsets topic yet, separately from a group that is not inactive.
+func describeInactiveGroup(ctx context.Context, client requestClient, group string) error {
+	request := kmsg.NewPtrDescribeGroupsRequest()
+	request.Groups = []string{group}
+	response, err := client.Request(ctx, request)
+	if err != nil && kerr.IsRetriable(err) {
+		return errCoordinatorUnavailable
+	}
+	described, ok := response.(*kmsg.DescribeGroupsResponse)
+	if err != nil || !ok || described == nil || len(described.Groups) != 1 ||
+		described.Groups[0].Group != group {
+		return errors.New("preflight policy event workers: group is not inactive")
+	}
+	code := described.Groups[0].ErrorCode
+	// A group that does not exist yet has no member; the consumer creates it on first join.
+	if code == kerr.GroupIDNotFound.Code {
+		return nil
+	}
+	if code != 0 && kerr.IsRetriable(kerr.ErrorForCode(code)) {
+		return errCoordinatorUnavailable
+	}
+	if code != 0 || len(described.Groups[0].Members) != 0 {
+		return errors.New("preflight policy event workers: group is not inactive")
+	}
+	return nil
 }
 
 func newWorker(client consumerClient, projection projection, logger *slog.Logger) *Worker {
@@ -166,6 +317,9 @@ func newWorker(client consumerClient, projection projection, logger *slog.Logger
 
 // Check verifies broker reachability and waits for a stable group assignment.
 func (worker *Worker) Check(ctx context.Context) error {
+	if worker == nil || worker.client == nil {
+		return errors.New("check policy event worker: connect is required")
+	}
 	if err := worker.client.Ping(ctx); err != nil {
 		worker.logger.ErrorContext(
 			ctx,
@@ -206,6 +360,9 @@ func (worker *Worker) Check(ctx context.Context) error {
 // commit, so the record is redelivered after a restart. A detected log truncation logs one fixed
 // warning and polling continues.
 func (worker *Worker) Run(ctx context.Context) error {
+	if worker == nil || worker.client == nil {
+		return errors.New("run policy event worker: connect is required")
+	}
 	for ctx.Err() == nil {
 		pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
 		result := worker.client.Poll(pollCtx, maxRecords)
@@ -281,6 +438,20 @@ func (worker *Worker) handle(ctx context.Context, record *kgo.Record) error {
 	return nil
 }
 
+// resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go
+// key/value pair, so no topic, group, partition, offset or raw error reaches the service logs.
+type resetLogger struct{ logger *slog.Logger }
+
+const offsetResetPrefix = "received OFFSET_OUT_OF_RANGE"
+
+func (resetLogger) Level() kgo.LogLevel { return kgo.LogLevelInfo }
+
+func (adapter resetLogger) Log(_ kgo.LogLevel, message string, _ ...any) {
+	if strings.HasPrefix(message, offsetResetPrefix) {
+		adapter.logger.Warn("kafka offset reset to earliest")
+	}
+}
+
 type kafkaHeaderCarrier []kgo.RecordHeader
 
 func (carrier kafkaHeaderCarrier) Get(key string) string {
@@ -312,6 +483,9 @@ func (carrier kafkaHeaderCarrier) Keys() []string {
 // Shutdown releases rebalances and closes the client. Every handled record is already committed,
 // so it commits nothing.
 func (worker *Worker) Shutdown(ctx context.Context) error {
+	if worker == nil || worker.client == nil {
+		return nil
+	}
 	worker.client.AllowRebalance()
 	closed := make(chan struct{})
 	go func() {

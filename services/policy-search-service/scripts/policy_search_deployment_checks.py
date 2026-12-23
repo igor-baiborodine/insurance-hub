@@ -256,10 +256,7 @@ def validate_render(
     require(spec.get("replicas") == 1, "replica count differs")
     require(spec.get("minReadySeconds") == 5, "minimum readiness differs")
     require(spec.get("progressDeadlineSeconds") == 180, "progress deadline differs")
-    require(
-        spec.get("strategy", {}).get("rollingUpdate", {}).get("maxUnavailable") == 0,
-        "rolling availability differs",
-    )
+    require(spec.get("strategy") == {"type": "Recreate"}, "rollout strategy differs")
     selector = {
         "app.kubernetes.io/name": "policy-search-api",
         "app.kubernetes.io/component": "api",

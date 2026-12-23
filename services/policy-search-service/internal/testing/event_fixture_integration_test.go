@@ -12,12 +12,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -205,6 +207,362 @@ func TestEventFixture_RealKafkaAndElasticsearchResources(t *testing.T) {
 	verifyEventWorkers(t, ctx, producer, elasticsearchClient, environment, oracle)
 	verifyProjectionReplacement(t, ctx, elasticsearchClient, environment.Elasticsearch, oracle)
 	verifyHandlerFailureRedelivery(t, ctx, producer, elasticsearchClient, environment, oracle)
+	verifyActiveMemberHandover(t, ctx, producer, elasticsearchClient, environment, oracle)
+	verifyOutOfRangeCommitResumesAtEarliest(
+		t,
+		ctx,
+		producer,
+		elasticsearchClient,
+		environment,
+		oracle,
+	)
+}
+
+// verifyOutOfRangeCommitResumesAtEarliest commits a position below each topic's log start. Each
+// worker resets to the earliest retained offset and logs one fixed warning without identifiers.
+func verifyOutOfRangeCommitResumesAtEarliest(
+	t *testing.T,
+	ctx context.Context,
+	producer *kgo.Client,
+	elasticsearchClient *policyelasticsearch.Client,
+	environment eventEnvironment,
+	oracle eventOracle,
+) {
+	t.Helper()
+	group := environment.ConsumerGroup + "-reset"
+	topics := []string{
+		environment.RegisteredTopic + "-reset",
+		environment.TerminatedTopic + "-reset",
+	}
+	createEventTopics(t, ctx, producer, topics...)
+	deleted := eventWithNumber(t, oracle.Events.Registration, "SYN-550-RS-0")
+	registration := eventWithNumber(t, oracle.Events.Registration, "SYN-550-RS-1")
+	termination := eventWithNumber(t, oracle.Events.Termination, "SYN-550-RS-2")
+	produceEvent(t, ctx, producer, topics[0], deleted)
+	produceEvent(t, ctx, producer, topics[0], registration)
+	produceEvent(t, ctx, producer, topics[1], deleted)
+	produceEvent(t, ctx, producer, topics[1], termination)
+	for _, topic := range topics {
+		deleteRecordsBefore(t, ctx, producer, topic, 1)
+		commitOffset(t, ctx, producer, topic, group, 0)
+	}
+	writer, err := policyelasticsearch.NewWriter(elasticsearchClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	useCase, err := application.NewProjectPolicy(writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := &countingProjection{next: eventProjection{useCase: useCase}}
+	output := &lockedBuffer{}
+	if err := policykafka.Preflight(ctx, policykafka.Settings{
+		Brokers: []string{environment.Broker}, Group: group,
+		ClientID: "policy-search-preflight", CACert: environment.KafkaCA,
+	}, topics); err != nil {
+		t.Fatalf("preflight with out-of-range commits: %v", err)
+	}
+	stop := startHandoverInstance(
+		t, ctx, environment, group, topics, projection,
+		slog.New(slog.NewJSONHandler(output, nil)),
+	)
+	waitForFixtureDocument(t, ctx, environment.Elasticsearch, registration)
+	waitForFixtureDocument(t, ctx, environment.Elasticsearch, termination)
+	stop()
+	if replayed := projection.count(deleted.Key); replayed != 0 {
+		t.Fatalf("reset workers handled the deleted record %d times, want 0", replayed)
+	}
+	logs := output.String()
+	if count := strings.Count(logs, `"msg":"kafka offset reset to earliest"`); count != 2 {
+		t.Fatalf("offset reset warnings = %d, want one per worker: %s", count, logs)
+	}
+	for _, identifier := range append([]string{group, registration.Key, termination.Key}, topics...) {
+		if strings.Contains(logs, identifier) {
+			t.Fatalf("offset reset logs contain an identifier: %s", logs)
+		}
+	}
+}
+
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (buffer *lockedBuffer) Write(payload []byte) (int, error) {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.buffer.Write(payload)
+}
+
+func (buffer *lockedBuffer) String() string {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.buffer.String()
+}
+
+func commitOffset(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	topic string,
+	group string,
+	offset int64,
+) {
+	t.Helper()
+	partition := kmsg.NewOffsetCommitRequestTopicPartition()
+	partition.Partition = 0
+	partition.Offset = offset
+	requestTopic := kmsg.NewOffsetCommitRequestTopic()
+	requestTopic.Topic = topic
+	requestTopic.Partitions = append(requestTopic.Partitions, partition)
+	request := kmsg.NewPtrOffsetCommitRequest()
+	request.Group = group
+	request.Topics = append(request.Topics, requestTopic)
+	response, err := client.Request(ctx, request)
+	committed, ok := response.(*kmsg.OffsetCommitResponse)
+	if err != nil || !ok || len(committed.Topics) != 1 ||
+		len(committed.Topics[0].Partitions) != 1 ||
+		committed.Topics[0].Partitions[0].ErrorCode != 0 {
+		t.Fatalf("commit fixture offset: %v", err)
+	}
+}
+
+func deleteRecordsBefore(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	topic string,
+	offset int64,
+) {
+	t.Helper()
+	partition := kmsg.NewDeleteRecordsRequestTopicPartition()
+	partition.Partition = 0
+	partition.Offset = offset
+	request := kmsg.NewPtrDeleteRecordsRequest()
+	request.Topics = []kmsg.DeleteRecordsRequestTopic{
+		{Topic: topic, Partitions: []kmsg.DeleteRecordsRequestTopicPartition{partition}},
+	}
+	request.TimeoutMillis = 10000
+	response, err := client.Request(ctx, request)
+	deleted, ok := response.(*kmsg.DeleteRecordsResponse)
+	if err != nil || !ok || len(deleted.Topics) != 1 ||
+		len(deleted.Topics[0].Partitions) != 1 ||
+		deleted.Topics[0].Partitions[0].ErrorCode != 0 ||
+		deleted.Topics[0].Partitions[0].LowWatermark != offset {
+		t.Fatalf("delete fixture records before offset %d: %v", offset, err)
+	}
+}
+
+// verifyActiveMemberHandover asserts the invariant behind the Recreate rollout: while one instance
+// is a member of the group, a second instance's preflight is refused and the group keeps the first
+// instance's assignments. After the first instance stops, the second resumes from its commits.
+func verifyActiveMemberHandover(
+	t *testing.T,
+	ctx context.Context,
+	producer *kgo.Client,
+	elasticsearchClient *policyelasticsearch.Client,
+	environment eventEnvironment,
+	oracle eventOracle,
+) {
+	t.Helper()
+	group := environment.ConsumerGroup + "-handover"
+	topics := []string{
+		environment.RegisteredTopic + "-handover",
+		environment.TerminatedTopic + "-handover",
+	}
+	createEventTopics(t, ctx, producer, topics...)
+	writer, err := policyelasticsearch.NewWriter(elasticsearchClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	useCase, err := application.NewProjectPolicy(writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight := policykafka.Settings{
+		Brokers: []string{environment.Broker}, Group: group,
+		ClientID: "policy-search-preflight", CACert: environment.KafkaCA,
+	}
+	earlier := eventWithNumber(t, oracle.Events.Registration, "SYN-550-HO-1")
+	produceEvent(t, ctx, producer, topics[0], earlier)
+
+	// Instance A starts and projects the earlier record.
+	if err := policykafka.Preflight(ctx, preflight, topics); err != nil {
+		t.Fatalf("instance A preflight: %v", err)
+	}
+	first := &countingProjection{next: eventProjection{useCase: useCase}}
+	stopFirst := startHandoverInstance(
+		t,
+		ctx,
+		environment,
+		group,
+		topics,
+		first,
+		slog.Default(),
+	)
+	waitForFixtureDocument(t, ctx, environment.Elasticsearch, earlier)
+	before := describeGroupMembers(t, ctx, producer, group)
+	if len(before) != 2 {
+		t.Fatalf("instance A group members = %d, want 2", len(before))
+	}
+
+	// Instance B is refused while A is a member, and the group keeps A's assignments.
+	err = policykafka.Preflight(ctx, preflight, topics)
+	if err == nil || !strings.Contains(err.Error(), "group is not inactive") {
+		t.Fatalf(
+			"instance B preflight while A is active = %v, want group is not inactive",
+			err,
+		)
+	}
+	if after := describeGroupMembers(t, ctx, producer, group); !maps.Equal(before, after) {
+		t.Fatalf(
+			"group members after refused preflight = %d, want A's unchanged",
+			len(after),
+		)
+	}
+
+	// A stops, as Recreate stops the old Pod; B then starts from A's committed offsets.
+	stopFirst()
+	if err := policykafka.Preflight(ctx, preflight, topics); err != nil {
+		t.Fatalf("instance B preflight after A stopped: %v", err)
+	}
+	second := &countingProjection{next: eventProjection{useCase: useCase}}
+	stopSecond := startHandoverInstance(
+		t,
+		ctx,
+		environment,
+		group,
+		topics,
+		second,
+		slog.Default(),
+	)
+	defer stopSecond()
+	registration := eventWithNumber(t, oracle.Events.Registration, "SYN-550-HO-2")
+	termination := eventWithNumber(t, oracle.Events.Termination, "SYN-550-HO-2")
+	produceEvent(t, ctx, producer, topics[0], registration)
+	waitForFixtureDocument(t, ctx, environment.Elasticsearch, registration)
+	produceEvent(t, ctx, producer, topics[1], termination)
+	waitForFixtureDocument(t, ctx, environment.Elasticsearch, termination)
+	if replayed := second.count(earlier.Key); replayed != 0 {
+		t.Fatalf("instance B replayed the earlier record %d times, want 0", replayed)
+	}
+	if handled := second.count(registration.Key); handled != 2 {
+		t.Fatalf(
+			"instance B handled %d new records, want the registration and termination",
+			handled,
+		)
+	}
+}
+
+func startHandoverInstance(
+	t *testing.T,
+	ctx context.Context,
+	environment eventEnvironment,
+	group string,
+	topics []string,
+	projection *countingProjection,
+	logger *slog.Logger,
+) func() {
+	t.Helper()
+	workers := make([]*policykafka.Worker, 0, len(topics))
+	for index, eventType := range []string{"registered", "terminated"} {
+		worker, err := policykafka.NewWorker(policykafka.Settings{
+			Brokers: []string{environment.Broker}, Group: group, Topic: topics[index],
+			ClientID: "policy-" + eventType + "-listener", EventType: eventType,
+			CACert: environment.KafkaCA,
+		}, projection, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worker.Connect(); err != nil {
+			t.Fatal(err)
+		}
+		workers = append(workers, worker)
+	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	results := make(chan error, len(workers))
+	for _, worker := range workers {
+		go func(item *policykafka.Worker) { results <- item.Run(workerCtx) }(worker)
+	}
+	for _, worker := range workers {
+		if err := worker.Check(ctx); err != nil {
+			cancel()
+			t.Fatalf("handover instance not ready: %v", err)
+		}
+	}
+	stopped := false
+	return func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		for range workers {
+			if err := <-results; err != nil {
+				t.Errorf("run handover worker: %v", err)
+			}
+		}
+		shutdownCtx, cancelShutdown := context.WithTimeout(
+			context.Background(),
+			5*time.Second,
+		)
+		defer cancelShutdown()
+		for _, worker := range workers {
+			if err := worker.Shutdown(shutdownCtx); err != nil {
+				t.Errorf("shutdown handover worker: %v", err)
+			}
+		}
+	}
+}
+
+// describeGroupMembers maps each member ID to its assignment bytes.
+func describeGroupMembers(
+	t *testing.T,
+	ctx context.Context,
+	client *kgo.Client,
+	group string,
+) map[string]string {
+	t.Helper()
+	request := kmsg.NewPtrDescribeGroupsRequest()
+	request.Groups = []string{group}
+	response, err := client.Request(ctx, request)
+	described, ok := response.(*kmsg.DescribeGroupsResponse)
+	if err != nil || !ok || len(described.Groups) != 1 || described.Groups[0].ErrorCode != 0 {
+		t.Fatalf("describe handover group: %v", err)
+	}
+	members := make(map[string]string, len(described.Groups[0].Members))
+	for _, member := range described.Groups[0].Members {
+		if len(member.MemberAssignment) == 0 {
+			t.Fatalf("handover group member has no assignment")
+		}
+		members[member.MemberID] = string(member.MemberAssignment)
+	}
+	return members
+}
+
+type countingProjection struct {
+	next eventProjection
+	mu   sync.Mutex
+	seen map[string]int
+}
+
+func (projection *countingProjection) ProjectPolicy(
+	ctx context.Context,
+	event application.PolicyEvent,
+) error {
+	projection.mu.Lock()
+	if projection.seen == nil {
+		projection.seen = map[string]int{}
+	}
+	projection.seen[event.Number]++
+	projection.mu.Unlock()
+	return projection.next.ProjectPolicy(ctx, event)
+}
+
+func (projection *countingProjection) count(number string) int {
+	projection.mu.Lock()
+	defer projection.mu.Unlock()
+	return projection.seen[number]
 }
 
 func verifyHandlerFailureRedelivery(
@@ -233,6 +591,9 @@ func verifyHandlerFailureRedelivery(
 		CACert:    environment.KafkaCA,
 	}, projection, slog.Default())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Connect(); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -278,6 +639,9 @@ func verifyHandlerFailureRedelivery(
 		CACert:    environment.KafkaCA,
 	}, eventProjection{useCase: useCase}, slog.Default())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.Connect(); err != nil {
 		t.Fatal(err)
 	}
 	restartCtx, cancelRestart := context.WithCancel(ctx)
@@ -369,6 +733,9 @@ func verifyEventWorkers(
 	} {
 		worker, workerErr := policykafka.NewWorker(settings, projection, slog.Default())
 		if workerErr != nil {
+			t.Fatal(workerErr)
+		}
+		if workerErr := worker.Connect(); workerErr != nil {
 			t.Fatal(workerErr)
 		}
 		workers = append(workers, worker)

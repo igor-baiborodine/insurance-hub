@@ -188,6 +188,13 @@ kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_SVC_NS" rollout status \
 Require the GitRepository and Kustomization to be Ready at `DEPLOY_SOURCE_REVISION`. An ambiguous
 or interrupted reconciliation must be inspected before retrying or starting recovery.
 
+The Deployment uses the `Recreate` strategy: the old Pod stops and leaves the
+`policy-search-service` group before the new Pod starts, and search requests fail until the new
+Pod is ready. At startup the service refuses to join while the group has an active member; it logs
+`event worker startup failed` with the fixed reason `preflight_failed` and exits. Repeated
+refusals mean that another instance still consumes with the group. Find and stop that instance;
+do not delete the group or reset its offsets.
+
 Local-dev does not use Flux. The guarded direct owner renders the selected overlay, verifies the
 current target resources, performs a server-side dry run, loads the exact image
 into Kind, applies only the Go resources and verifies the rollout:
@@ -262,8 +269,14 @@ kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_DATA_NS" \
 
 Safe worker messages are `policy event completed`, `malformed policy event skipped`,
 `policy event projection failed`, `policy event offset commit failed`,
-`policy event fetch failed` and `kafka data loss detected`. Do not record payloads,
+`policy event fetch failed`, `kafka offset reset to earliest` and `kafka data loss detected`. Do not record payloads,
 queries, policy/customer values, credentials, Secret data or arbitrary raw errors.
+
+The `policy-search-service` group needs no prepared progress. Without a committed position, with
+one below the log start, or with one beyond the log end that carries no leader epoch, each worker
+starts from the earliest retained offset and logs one fixed `kafka offset reset to earliest`
+warning for a reset. Replayed events replace the same documents. Do not initialize, reset or skip
+Kafka progress manually.
 
 Each worker commits a record only after it is projected, or after it is skipped as a record that
 cannot be decoded, such as invalid JSON, a missing policy or policy number, or an invalid date.

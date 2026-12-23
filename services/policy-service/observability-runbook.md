@@ -380,7 +380,7 @@ disposable harnesses.
 | Failed provider RPC | **Upstream RPC outcomes** by dependency and outcome | One provider ends `error` or `deadline_exceeded` while Policy readiness stays 1 | The failure ratio for that provider returns below 5% and an offer completes |
 | Database readiness loss | **Database readiness** and `/readyz` | `database` readiness is 0 while `gateway` stays 1; `kafka` is unchecked by that probe | `database` and `kafka` readiness are 1, `/readyz` returns `200 ready` and pending intents drain |
 | Delayed outbox publication | **Event publication outcomes** with both readiness gauges | Deferred warnings without `error` outcomes, or pending intents with both gauges at 1 | Pending intents return to zero and `success` publications resume |
-| Consumer stalled on an acknowledged record | Policy `success` publications and no pending intent | The committed offset is stationary while the log-end offset grows, and an active assigned member repeatedly fails at that offset | The committed offset moves past the record and lag falls |
+| Consumer stalled on an acknowledged record | Policy `success` publications and no pending intent | The committed offset is stationary while the log-end offset grows, and the consumer repeatedly fails at that offset: its Pod restarts on each handling failure, or it stays Ready and logs `policy event fetch failed` | The committed offset moves past the record and lag falls |
 
 #### Release/Pod mismatch
 
@@ -537,10 +537,15 @@ on the wrong boundary: it could only append a duplicate after offset 42. A stati
 does not show that the record at offset 42 blocks the group. A stopped consumer, a lost assignment
 or a fetch failure produces the same picture.
 
-**Establish that the consumer is running and stuck at that position.** Require all of the
-following before considering any skip:
+Each consumer commits a record only after handling it. A record that cannot be decoded or
+validated does not stall a group: the consumer logs `malformed policy event skipped`, commits it
+and continues. A handling failure stops the worker without a commit and the service exits, so the
+restart retries the same record.
 
-1. The group has an active member assigned partition `0`:
+**Establish that the record at that position stops the consumer.** Require all of the following
+before considering any skip:
+
+1. While the consumer runs, the group's member is assigned partition `0`:
 
    ```sh
    kubectl --context qa-insurance-hub -n qa-data exec "$kafka_pod" -c kafka -- \
@@ -548,17 +553,19 @@ following before considering any skip:
      --describe --group dashboard-service --members --verbose
    ```
 
-   One member's `ASSIGNMENT` must include `policy-registered(0)`. No member, or no owner for
-   partition `0`, means the consumer is stopped or rebalancing; the group owner restores it, and
-   offsets stay unchanged.
-2. The consuming workload is Ready, is not restarting, and logs the same failure repeatedly
-   across several poll intervals while offset 42 stays stationary.
-3. The failure is attributable to that position, through one of two paths:
-   - **Record-handling failure.** The consumer decoded the record and logs a failure for
-     partition `0`, offset 42. Follow its `trace_id`, when present, into Tempo. Policy forwards its
-     persisted trace context as Kafka headers, so the trace links back to the Policy command that
-     produced the event. Do not read the payload.
+   One member's `ASSIGNMENT` must include `policy-registered(0)`. A restarting consumer leaves the
+   group between attempts, so read the members while its Pod is running. No owner for partition
+   `0` while the consumer runs means it is rebalancing; the group owner restores it, and offsets
+   stay unchanged.
+2. The failure repeats at that position across several attempts while offset 42 stays
+   stationary, through one of two paths:
+   - **Record-handling failure.** The Pod restarts repeatedly, and each attempt logs the
+     consumer's fixed handling-failure diagnostic and a completion with the `error` outcome. Follow
+     its `trace_id`, when present, into Tempo. Policy forwards its persisted trace context as Kafka
+     headers, so the trace links back to the Policy command that produced the event. Do not read
+     the payload.
    - **Fetch failure.** The client fails before it has a record, so no record trace ID exists.
+     The consumer stays Ready and logs `policy event fetch failed` across several poll intervals.
      Attribute the failure from the group assignment above, the stationary partition and offset,
      and the broker batch metadata for the batch containing offset 42 (below).
 
@@ -585,7 +592,9 @@ evidence. The printed `baseOffset`, `lastOffset` and codec are the batch metadat
 fetch-failure path. It reads only batch headers; do not add `--print-data-log`. A codec other than `none`
 points to a different producer on the shared topic, not to this record's content.
 
-**Effect of skipping the record.** Offsets belong to each group. Advancing `dashboard-service`
+**Effect of skipping the record.** Scoped advancement is a last resort, for a record that fails on
+every attempt after its dependency cause has been ruled out or resolved. Offsets belong to each
+group. Advancing `dashboard-service`
 past offset 42 makes that group permanently miss one registration: its projection undercounts that
 policy until a separately authorized correction. Other groups on `policy-registered` keep their own
 offsets and still receive it. Policy will not send it again, because its intent is already marked
@@ -616,7 +625,9 @@ exists as evidence.
 
 **Recovery check.** Describe the group again over several minutes. `CURRENT-OFFSET` for partition
 `0` must move past 43 and `LAG` must fall toward zero as the group catches up. Policy's publication
-signals should be unchanged throughout.
+signals should be unchanged throughout. Then reconcile the skipped policy: compare it in Policy, the
+system of record, with the group's consumer state, and correct the difference through a separately
+authorized operation.
 
 ### Alert responses
 

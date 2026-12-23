@@ -1402,7 +1402,7 @@ Source ticket: [issue 550](https://github.com/igor-baiborodine/insurance-hub/iss
 | Ledger ID | Improvement | Status | Follow-up ticket or disposition |
 | --- | --- | --- | --- |
 | [issue-550-N01](#issue-550-n01-long-consumer-offset-retention) | Long consumer offset retention | Deferred | Unassigned; conflicts with issue 550's Kafka retention exclusion |
-| [issue-550-N02](#issue-550-n02-policy-search-offset-reset-warning) | Policy Search offset reset warning | Deferred | Candidate for [issue 519](https://github.com/igor-baiborodine/insurance-hub/issues/519) |
+| [issue-550-N02](#issue-550-n02-policy-search-offset-reset-warning) | Policy Search offset reset warning | Delivered | Delivered on 2026-12-22 by [issue 550](https://github.com/igor-baiborodine/insurance-hub/issues/550) PR13, [#576](https://github.com/igor-baiborodine/insurance-hub/pull/576) |
 | [issue-550-N03](#issue-550-n03-shared-kafka-consumer-options) | Shared Kafka consumer options | Deferred | Candidate for [issue 519](https://github.com/igor-baiborodine/insurance-hub/issues/519) |
 | [issue-550-N04](#issue-550-n04-dead-letter-topic-for-malformed-records) | Dead-letter topic for malformed records | Deferred | Unassigned; select through a separately accepted receiving scope |
 
@@ -1445,6 +1445,19 @@ Policy Search replay needs diagnosis.
 **Acceptance evidence:** A disposable Kafka case with an out-of-range committed position shows that
 each Policy Search worker resumes from the earliest retained offset and logs the fixed warning once
 with no identifying values. Readiness and the existing projection behavior are unchanged.
+
+**Delivered:** On 2026-12-22, at the user's request, issue 550 PR13
+([#576](https://github.com/igor-baiborodine/insurance-hub/pull/576)) added the adapter while
+aligning Policy Search with the other consumers.
+
+- **What it added:** both Policy Search consumers use the service-local `resetLogger`. It
+  recognizes only franz-go's `received OFFSET_OUT_OF_RANGE` messages, emits the fixed
+  `kafka offset reset to earliest` warning and drops every key/value pair.
+- **Evidence:** a unit test covers both reset messages, ignored messages and the absence of
+  franz-go values. The disposable Kafka case commits a position below each topic's log start; both
+  workers resume from the earliest retained offset, the deleted records are not handled, and the
+  logs hold exactly two warnings with no topic, group or policy number. Forwarding the key/value
+  pairs or removing the adapter fails a test.
 
 #### issue-550-N03 Shared Kafka consumer options
 

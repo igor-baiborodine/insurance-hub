@@ -3,15 +3,21 @@ package kafka
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
@@ -302,6 +308,288 @@ func TestNewWorker_RejectsEmptyCACertificate(t *testing.T) {
 	}
 }
 
+func TestNewWorker_DefersGroupConsumerUntilConnect(t *testing.T) {
+	// given
+	server := httptest.NewTLSServer(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	)
+	certificate := pem.EncodeToMemory(&pem.Block{
+		Type: "CERTIFICATE", Bytes: server.Certificate().Raw,
+	})
+	server.Close()
+	settings := Settings{
+		Brokers: []string{"kafka.example:9093"}, Group: "policy-search-service",
+		Topic: "policy-registered", ClientID: "policy-registered-listener",
+		EventType: "registered", CACert: certificate,
+	}
+
+	// when
+	worker, err := NewWorker(settings, &fakeProjection{}, slog.Default())
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.client != nil || worker.connect == nil {
+		t.Fatalf(
+			"worker before connect = client:%v connect:%t",
+			worker.client,
+			worker.connect != nil,
+		)
+	}
+	if err := worker.Check(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "connect is required") {
+		t.Fatalf("Check() before connect = %v", err)
+	}
+	if err := worker.Run(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "connect is required") {
+		t.Fatalf("Run() before connect = %v", err)
+	}
+	if err := worker.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() before connect = %v", err)
+	}
+}
+
+func TestWorker_ConnectCreatesConsumerOnce(t *testing.T) {
+	// given
+	consumer := &fakeClient{}
+	calls := 0
+	worker := &Worker{connect: func() (consumerClient, error) {
+		calls++
+		return consumer, nil
+	}}
+
+	// when
+	first := worker.Connect()
+	second := worker.Connect()
+
+	// then
+	if first != nil || second != nil || worker.client != consumer || calls != 1 {
+		t.Fatalf(
+			"Connect() = %v, %v; client = %v, calls = %d",
+			first,
+			second,
+			worker.client,
+			calls,
+		)
+	}
+}
+
+func TestWorker_ConnectFailsClosedWithoutUsableConsumer(t *testing.T) {
+	failure := errors.New("create failed")
+	tests := []struct {
+		name      string
+		worker    *Worker
+		wantError string
+	}{
+		{name: "nil worker", wantError: "worker is required"},
+		{
+			name: "create failure",
+			worker: &Worker{connect: func() (consumerClient, error) {
+				return nil, failure
+			}},
+			wantError: failure.Error(),
+		},
+		{
+			name: "missing consumer",
+			worker: &Worker{connect: func() (consumerClient, error) {
+				return nil, nil
+			}},
+			wantError: "consumer is required",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.worker.Connect()
+			if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("Connect() error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
+func TestVerifyStartable_RequiresBothTopicsAndInactiveGroupOnly(t *testing.T) {
+	tests := []struct {
+		name         string
+		client       startRequestClient
+		wantError    string
+		wantRequests []string
+	}{
+		{
+			name:         "inactive group without committed progress",
+			client:       startRequestClient{},
+			wantRequests: []string{"metadata", "metadata", "describe-groups"},
+		},
+		{
+			name:         "group not created yet",
+			client:       startRequestClient{missingGroup: true},
+			wantRequests: []string{"metadata", "metadata", "describe-groups"},
+		},
+		{
+			name: "group describe failure",
+			client: startRequestClient{
+				groupError: kerr.GroupAuthorizationFailed.Code,
+			},
+			wantError:    "group is not inactive",
+			wantRequests: []string{"metadata", "metadata", "describe-groups"},
+		},
+		{
+			name:   "coordinator becomes available",
+			client: startRequestClient{unavailable: 2},
+			wantRequests: []string{
+				"metadata",
+				"metadata",
+				"describe-groups",
+				"describe-groups",
+				"describe-groups",
+			},
+		},
+		{
+			name:         "active member",
+			client:       startRequestClient{active: true},
+			wantError:    "group is not inactive",
+			wantRequests: []string{"metadata", "metadata", "describe-groups"},
+		},
+		{
+			name:         "missing terminated topic",
+			client:       startRequestClient{missingTopic: "policy-terminated"},
+			wantError:    "topic unavailable",
+			wantRequests: []string{"metadata", "metadata"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			client := test.client
+
+			// when
+			err := verifyStartable(
+				context.Background(),
+				&client,
+				[]string{"policy-registered", "policy-terminated"},
+				"policy-search-service",
+			)
+
+			// then
+			if test.wantError == "" && err != nil {
+				t.Fatal(err)
+			}
+			if test.wantError != "" &&
+				(err == nil || !strings.Contains(err.Error(), test.wantError)) {
+				t.Fatalf(
+					"verifyStartable() error = %v, want %q",
+					err,
+					test.wantError,
+				)
+			}
+			if !slices.Equal(client.requests, test.wantRequests) {
+				t.Fatalf(
+					"verifyStartable() requests = %v, want %v",
+					client.requests,
+					test.wantRequests,
+				)
+			}
+		})
+	}
+}
+
+func TestVerifyStartable_StopsRetryingAtDeadline(t *testing.T) {
+	// given
+	client := startRequestClient{unavailable: 1000}
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+
+	// when
+	err := verifyStartable(ctx, &client, []string{"policy-registered"}, "policy-search-service")
+
+	// then
+	if err == nil || !strings.Contains(err.Error(), "group coordinator unavailable") {
+		t.Fatalf("verifyStartable() error = %v, want coordinator unavailable", err)
+	}
+}
+
+func TestRequireTopic_ValidatesBrokerResponseShape(t *testing.T) {
+	topic := "policy-registered"
+	for _, test := range []struct {
+		name       string
+		partitions []kmsg.MetadataResponseTopicPartition
+		wantError  string
+	}{
+		{
+			name: "duplicate partition",
+			partitions: []kmsg.MetadataResponseTopicPartition{
+				{Partition: 0, Leader: 1},
+				{Partition: 0, Leader: 1},
+			},
+			wantError: "duplicate partition",
+		},
+		{
+			name:       "unavailable partition",
+			partitions: []kmsg.MetadataResponseTopicPartition{{Partition: 0, Leader: -1}},
+			wantError:  "partition unavailable",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := staticRequestClient{response: &kmsg.MetadataResponse{
+				Topics: []kmsg.MetadataResponseTopic{
+					{Topic: &topic, Partitions: test.partitions},
+				},
+			}}
+			if err := requireTopic(context.Background(), client, topic); err == nil ||
+				!strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("requireTopic() error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
+func TestResetLogger_ReportsOnlyOffsetResetsWithFixedWarning(t *testing.T) {
+	// given
+	var output bytes.Buffer
+	adapter := resetLogger{logger: slog.New(slog.NewJSONHandler(&output, nil))}
+	sentinel := "SENTINEL-550"
+
+	// when
+	adapter.Log(
+		kgo.LogLevelInfo,
+		"received OFFSET_OUT_OF_RANGE on the first fetch, resetting to the configured "+
+			"ConsumeResetOffset",
+		"topic", sentinel, "partition", int32(0), "prior_offset", int64(9000000000042),
+	)
+	adapter.Log(
+		kgo.LogLevelWarn,
+		"received OFFSET_OUT_OF_RANGE while consuming; either you were consuming too slowly",
+		"topic",
+		sentinel,
+		"err",
+		errors.New(sentinel),
+	)
+	adapter.Log(kgo.LogLevelError, "fetch failed", "topic", sentinel, "err", sentinel)
+	adapter.Log(kgo.LogLevelInfo, "assigning partitions", "group", sentinel)
+
+	// then
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("reset warnings = %d, want 2: %s", len(lines), output.String())
+	}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if len(record) != 3 || record["level"] != "WARN" ||
+			record["msg"] != "kafka offset reset to earliest" {
+			t.Fatalf("reset warning = %s, want only the fixed warning", line)
+		}
+	}
+	if strings.Contains(output.String(), sentinel) ||
+		strings.Contains(output.String(), "9000000000042") {
+		t.Fatalf("reset warning leaked franz-go values: %s", output.String())
+	}
+	if level := adapter.Level(); level != kgo.LogLevelInfo {
+		t.Fatalf("Level() = %v, want info", level)
+	}
+}
+
 func TestWorker_CheckRequiresStableAssignment(t *testing.T) {
 	// given
 	worker := newWorker(&fakeClient{}, &fakeProjection{}, slog.Default())
@@ -450,3 +738,83 @@ func (projection *fakeProjection) events() []application.PolicyEvent {
 	defer projection.mu.Unlock()
 	return append([]application.PolicyEvent(nil), projection.projected...)
 }
+
+type startRequestClient struct {
+	active       bool
+	missingGroup bool
+	groupError   int16
+	unavailable  int
+	missingTopic string
+	requests     []string
+}
+
+type staticRequestClient struct {
+	response kmsg.Response
+	err      error
+}
+
+func (client staticRequestClient) Request(context.Context, kmsg.Request) (kmsg.Response, error) {
+	return client.response, client.err
+}
+
+func (staticRequestClient) Close() {}
+
+func (client *startRequestClient) Request(
+	_ context.Context,
+	request kmsg.Request,
+) (kmsg.Response, error) {
+	switch typed := request.(type) {
+	case *kmsg.MetadataRequest:
+		client.requests = append(client.requests, "metadata")
+		topic := *typed.Topics[0].Topic
+		if typed.AllowAutoTopicCreation || topic == client.missingTopic {
+			return &kmsg.MetadataResponse{Topics: []kmsg.MetadataResponseTopic{{
+				Topic: &topic, ErrorCode: kerr.UnknownTopicOrPartition.Code,
+			}}}, nil
+		}
+		return &kmsg.MetadataResponse{Topics: []kmsg.MetadataResponseTopic{
+			{
+				Topic: &topic,
+				Partitions: []kmsg.MetadataResponseTopicPartition{
+					{Partition: 0, Leader: 1},
+				},
+			},
+		}}, nil
+	case *kmsg.DescribeGroupsRequest:
+		client.requests = append(client.requests, "describe-groups")
+		if client.unavailable > 0 {
+			client.unavailable--
+			return &kmsg.DescribeGroupsResponse{
+				Groups: []kmsg.DescribeGroupsResponseGroup{
+					{
+						Group:     typed.Groups[0],
+						ErrorCode: kerr.CoordinatorNotAvailable.Code,
+					},
+				},
+			}, nil
+		}
+		members := []kmsg.DescribeGroupsResponseGroupMember(nil)
+		if client.active {
+			members = append(
+				members,
+				kmsg.DescribeGroupsResponseGroupMember{MemberID: "active"},
+			)
+		}
+		errorCode := client.groupError
+		if client.missingGroup {
+			errorCode = kerr.GroupIDNotFound.Code
+		}
+		return &kmsg.DescribeGroupsResponse{Groups: []kmsg.DescribeGroupsResponseGroup{
+			{
+				Group:     typed.Groups[0],
+				ErrorCode: errorCode,
+				State:     "Empty",
+				Members:   members,
+			},
+		}}, nil
+	default:
+		return nil, errors.New("unexpected request")
+	}
+}
+
+func (*startRequestClient) Close() {}

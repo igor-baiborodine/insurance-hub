@@ -90,6 +90,27 @@ def test_render_rejects_java_ownership() -> None:
         )
 
 
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_render_requires_recreate_rollout(environment: str) -> None:
+    # Given: the rendered overlay with a rolling update in place of Recreate
+    items = rendered_items(environment)
+    assert next(item for item in items if item["kind"] == "Deployment")["spec"]["strategy"] == {
+        "type": "Recreate"
+    }
+    rolling = deepcopy(items)
+    deployment = next(item for item in rolling if item["kind"] == "Deployment")
+    deployment["spec"]["strategy"] = {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0},
+    }
+
+    # When / Then: the render check rejects it
+    with pytest.raises(checks.DeploymentError, match="rollout strategy differs"):
+        checks.validate_render(
+            environment, "\n---\n".join(checks.yaml.safe_dump(item) for item in rolling)
+        )
+
+
 @pytest.mark.parametrize(("environment", "egress_count"), [("local-dev", 3), ("qa", 4)])
 def test_steady_state_render_uses_canonical_resources(environment: str, egress_count: int) -> None:
     items = checks.validate_render(environment, checks.render(environment))

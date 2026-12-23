@@ -159,7 +159,7 @@ published row stays published, and repairing a consumer's state never edits the 
 
 | Service | Group | Topics | Handler effect | Rollout |
 | --- | --- | --- | --- | --- |
-| Policy Search | `policy-search-service` | `policy-registered`, `policy-terminated` (one worker each) | Replaces the policy-number-keyed `policy-views` document | `RollingUpdate`, surge 1 |
+| Policy Search | `policy-search-service` | `policy-registered`, `policy-terminated` (one worker each) | Replaces the policy-number-keyed `policy-views` document | `Recreate` |
 | Dashboard | `dashboard-service` | `policy-registered` | Indexes the `policy_stats` document keyed by policy number | `Recreate` |
 | Payment | `payment-service` | `policy-registered` | Creates the policy account and its expected debit in one transaction | `Recreate` |
 | Document | `documents-service` | `policy-registered` | Renders the PDF, uploads it as `yyyy/MM/<number>.pdf`, then records one metadata row | `Recreate` |
@@ -185,22 +185,25 @@ at a time, because each record does slow, multi-store work.
 
 ### One active member and the startup preflight
 
-Dashboard, Payment and Document each keep exactly one active group member. Their Deployments use
-`Recreate`, and before joining the group each consumer runs a preflight with a separate client:
+Each consumer group has exactly one active instance. The Deployments use `Recreate`, and before an
+instance joins the group it runs a preflight with a separate client:
 
-- The topic must exist with available partitions. The metadata request disables auto-creation.
+- Each topic must exist with available partitions. The metadata request disables auto-creation.
 - The group must have no active member. A group that does not exist yet counts as inactive; the
   consumer creates it on its first join.
 - A retriable coordinator error, such as a new cluster that has not created its offsets topic yet,
   is retried every 250 ms within the startup deadline.
 
 A failed preflight stops startup with a fixed reason, such as `topic unavailable` or
-`group is not inactive`. The one-member rule is what makes Document's duplicate-row check safe
+`group is not inactive`. The one-instance rule is what makes Document's duplicate-row check safe
 without a database constraint.
 
-Policy Search has no preflight. It uses `RollingUpdate`, so the old and new Pods briefly share the
-group and Kafka rebalances its partitions between them. Its projection replaces documents by policy
-number, so a record handled twice during the overlap is harmless.
+Policy Search's two workers share one group, so it runs one preflight for both topics before either
+worker creates its consumer; a worker that joined first would otherwise make the group look active
+to the second. A running instance therefore shows two group members, one per worker. A failed
+preflight logs `event worker startup failed` with the fixed reason `preflight_failed`. With
+`Recreate`, the new Pod never has to win the partitions from an old Pod that is still a member;
+search requests fail while the Pod is replaced.
 
 ### Readiness on a stable assignment
 
@@ -221,12 +224,10 @@ group has no committed position. It also resets to the earliest offset when the 
 is out of range: below the log start, or beyond the log end on a commit that carries no leader
 epoch.
 
-Dashboard, Payment and Document report such a reset with one fixed warning,
-`kafka offset reset to earliest`. A small logger adapter recognizes only franz-go's
+Every consumer reports such a reset with one fixed warning, `kafka offset reset to earliest`. A small logger adapter recognizes only franz-go's
 `OFFSET_OUT_OF_RANGE` reset messages and drops every franz-go key/value pair, so the warning carries
 no topic, group, partition, offset or raw error. A franz-go upgrade that changes the message text
-would silence the warning; each service's disposable Kafka integration case guards this. Policy
-Search resets the same way but logs no reset warning.
+would silence the warning; each service's disposable Kafka integration case guards this.
 
 A consumer's own commits carry the record's leader epoch. A committed position beyond the end of its
 leader epoch is a detected truncation, not a reset; see [Data loss](#data-loss).
@@ -287,8 +288,7 @@ protection.
 ## Replay safety
 
 Every consumer must tolerate a record it has already handled. Replays happen after an earliest-offset
-start, an offset reset, a commit failure, an expired group, Policy's at-least-once delivery, and
-Policy Search's rolling overlap.
+start, an offset reset, a commit failure, an expired group, and Policy's at-least-once delivery.
 
 | Consumer | Why a replay is safe |
 | --- | --- |
@@ -358,12 +358,12 @@ diagnosis.
 ## Testing
 
 - Each consumer's unit tests in `internal/kafka/consumer_test.go` use fake clients for the record
-  classification, commits, readiness and data loss, plus the preflight and the reset logger where
-  the consumer has them.
+  classification, commits, readiness and data loss, plus the preflight and the reset logger.
 - Each service's disposable Kafka integration case lives under `internal/testing/` and runs against
-  an owned single-broker TLS container, `apache/kafka:4.1.0` pinned by digest, bound to loopback. For
-  Dashboard, Payment and Document it covers the earliest start without a prepared group and the
-  out-of-range reset with its fixed warning. No integration case uses a shared cluster.
+  an owned single-broker TLS container, `apache/kafka:4.1.0` pinned by digest, bound to loopback. It
+  covers the out-of-range reset with its fixed warning in every service, and the earliest start
+  without a prepared group in Dashboard, Payment and Document. Policy Search's case also covers the
+  refused preflight while another instance is a member. No integration case uses a shared cluster.
 - Disposable deployment tests in a cluster either run their own broker in a uniquely owned
   namespace or use isolated fixture topics and groups. They never use the serving topics or groups
   of local-dev or QA.
