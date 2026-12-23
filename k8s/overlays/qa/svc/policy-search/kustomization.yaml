@@ -12,8 +12,8 @@ resources:
 images:
   - name: insurance-hub-policy-search-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/policy-search-api
-    newTag: 1.4.9
-    digest: sha256:bcc38cad7d6b3801fd52ad09d17cf5e29393d4c131f2ced595dc979e3b80590b
+    newTag: 1.4.10
+    digest: sha256:c849e104ef4a8f70f2c3ed3fa01c0577314fe76e4546535c0ed790d6cd45d17e
 configMapGenerator:
   - name: policy-search-config
     behavior: merge
@@ -21,7 +21,7 @@ configMapGenerator:
       - OTEL_ENABLED=true
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - DEPLOYMENT_ENVIRONMENT=qa
-      - SERVICE_VERSION=git-6710e3b739db
+      - SERVICE_VERSION=git-27da003fe251
       - ELASTICSEARCH_URL=https://qa-elasticsearch-es-http.qa-data.svc:9200
       - ELASTICSEARCH_CA_FILE=/etc/policy-search/elasticsearch/ca.crt
       - EVENT_WORKERS_ENABLED=true
