@@ -197,14 +197,20 @@ def test_deployed_search_requires_nonempty_canonical_results() -> None:
 
 
 def test_live_search_accepts_an_empty_index_but_not_a_broken_response() -> None:
-    # given
-    empty = b'{"policies":[]}'
+    # given: the service omits an empty result list, so an empty index answers {}
+    empty_bodies = (b"{}", b'{"policies":[]}')
 
     # when
-    checks.validate_deployed_search(200, empty, require_results=False)
+    for body in empty_bodies:
+        checks.validate_deployed_search(200, body, require_results=False)
 
     # then
-    for status, body in ((200, b"{}"), (500, empty), (200, b'{"policies":{}}')):
+    for status, body in (
+        (500, b"{}"),
+        (200, b"[]"),
+        (200, b'{"policies":{}}'),
+        (200, b'{"policies":null}'),
+    ):
         with pytest.raises(checks.DeploymentError, match="deployed search differs"):
             checks.validate_deployed_search(status, body, require_results=False)
 

@@ -164,8 +164,10 @@ published row stays published, and repairing a consumer's state never edits the 
 | Payment | `payment-service` | `policy-registered` | Creates the policy account and its expected debit in one transaction | `Recreate` |
 | Document | `documents-service` | `policy-registered` | Renders the PDF, uploads it as `yyyy/MM/<number>.pdf`, then records one metadata row | `Recreate` |
 
-Each consumer runs only when `EVENT_WORKERS_ENABLED=true`. Disabled, it creates no Kafka client and
-needs no Kafka settings. Each consumer's code lives in its `internal/kafka/consumer.go`.
+Each consumer runs only when `EVENT_WORKERS_ENABLED=true`. Disabled, Policy Search, Dashboard and
+Document create no Kafka client and need no Kafka settings. Payment still requires its broker and CA
+settings and runs a metadata-only topic check at startup, without joining its group. Each
+consumer's code lives in its `internal/kafka/consumer.go`.
 
 ### Shared client settings
 
@@ -242,7 +244,7 @@ after it is handled or skipped:
 | Case | Examples | Behavior | Committed |
 | --- | --- | --- | --- |
 | Handled | A valid registration or termination | The handler runs, then the record is committed. | Yes |
-| Permanently malformed | Invalid JSON; a missing or null `policy`; a missing policy number; an invalid date or premium; in Payment, also a record key that differs from the policy number | Skipped with the `malformed` outcome and one fixed warning without payload. Redelivery cannot change it, so holding it would block the partition. | Yes |
+| Permanently malformed | Invalid JSON; a missing or null `policy`; a missing policy number; an invalid date or premium; in Payment and Document, also a record key that differs from the policy number | Skipped with the `malformed` outcome and one fixed warning without payload. Redelivery cannot change it, so holding it would block the partition. | Yes |
 | Handling failure | An unavailable index, database, object store or renderer | The worker stops without a commit. The service exits, and the restarted Pod receives the same record again. | No |
 | Commit failure | The broker does not acknowledge the commit | The worker stops as uncertain. The record was handled and may be handled again after the restart. | Uncertain |
 | Shutdown | `SIGTERM` or interrupt | The worker stops polling, allows the pending rebalance and closes. It commits nothing beyond handled records. | No new commits |
@@ -333,6 +335,15 @@ Logs, metric labels and spans never carry an event body, topic, group, partition
 customer value, credential or raw error. Every consumer continues the producer's trace from the
 record headers.
 
+Two diagnostics are service-specific:
+
+- A handling failure logs one fixed error: `policy event projection failed` in Policy Search and
+  Dashboard, and `policy document generation failed` in Document. Payment logs no separate error;
+  its `policy registration completed` line carries the outcome `error`.
+- A failed startup preflight logs `event worker startup failed` with the reason `preflight_failed`
+  in Policy Search. Dashboard, Payment and Document stop with `service failed`, whose error carries
+  the fixed preflight reason, such as `group is not inactive`.
+
 To inspect a group's progress, describe only that group from a broker Pod over the plain listener:
 
 ```sh
@@ -351,8 +362,8 @@ diagnosis.
   NetworkPolicy, which allows egress only to the Strimzi Kafka Pods on TCP 9093, and the fixed topic
   and group settings. Neither is broker-enforced authorization.
 - Each service mounts its own copy of the cluster CA, `<environment>-<service>-kafka-ca`, created
-  from `<environment>-kafka-cluster-ca-cert` by the service's resource administration. Only the
-  public `ca.crt` is used.
+  from `<environment>-kafka-cluster-ca-cert` by the service's resource administration, or by
+  Dashboard's registration administration. Only the public `ca.crt` is used.
 - No credential, Secret value or event payload appears in targets, logs or evidence.
 
 ## Testing

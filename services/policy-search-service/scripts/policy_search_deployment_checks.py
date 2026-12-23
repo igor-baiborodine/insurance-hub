@@ -979,12 +979,15 @@ def _http(url: str, body: bytes | None = None) -> tuple[int, bytes]:
 
 
 def validate_deployed_search(status: int, body: bytes, *, require_results: bool = True) -> None:
-    """Check the search contract; a live index may be empty, a seeded fixture may not."""
+    """Check the search contract; a live index may be empty, a seeded fixture may not.
+
+    The service omits an empty ``policies`` field, so a search without a match returns ``{}``.
+    """
     try:
         response = json.loads(body)
     except json.JSONDecodeError as error:
         raise DeploymentError("deployed search response is malformed") from error
-    policies = response.get("policies") if isinstance(response, dict) else None
+    policies = response.get("policies", []) if isinstance(response, dict) else None
     require(
         status == 200 and isinstance(policies, list) and (bool(policies) or not require_results),
         "deployed search differs",
