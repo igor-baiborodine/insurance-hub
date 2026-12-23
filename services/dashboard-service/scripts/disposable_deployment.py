@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 
 import administration as admin
 import dashboard_deployment_checks as checks
-import registration_administration as registration_admin
+import resource_administration as resource_admin
 import yaml
 from scripts.go.service.tooling_contracts import (
     OwnedPortForward,
@@ -47,9 +47,9 @@ ADMIN_USERNAME = "elastic"
 ADMIN_PASSWORD = "issue-287-disposable-admin-password"
 READER_USERNAME = "dashboard_disposable_reader"
 READER_PASSWORD = "issue-287-disposable-reader-password"
-EVENT_READER_USERNAME = registration_admin.READER
+EVENT_READER_USERNAME = resource_admin.READER
 EVENT_READER_PASSWORD = "dashboard-disposable-reader-password"
-EVENT_WRITER_USERNAME = registration_admin.WRITER
+EVENT_WRITER_USERNAME = resource_admin.WRITER
 EVENT_WRITER_PASSWORD = "dashboard-disposable-writer-password"
 REGISTRATION_WRITER_USERNAME = "dashboard_disposable_writer"
 REGISTRATION_WRITER_PASSWORD = "issue-293-disposable-writer-password"
@@ -1242,7 +1242,7 @@ def endpoint_count(cluster: Cluster) -> int:
 
 
 def setup_elasticsearch(cluster: Cluster, suffix: str = "") -> None:
-    definition = registration_admin.load_definition()["mapping"]
+    definition = resource_admin.load_definition()["mapping"]
     base = [
         "--fail-with-body",
         "--silent",
@@ -1320,7 +1320,7 @@ def setup_elasticsearch(cluster: Cluster, suffix: str = "") -> None:
                 status == 200
                 and isinstance(value, dict)
                 and set(value) == {REGISTRATION_INDEX}
-                and registration_admin.mapping_is_compatible(
+                and resource_admin.mapping_is_compatible(
                     value[REGISTRATION_INDEX].get("mappings", {}),
                     definition,
                 ),

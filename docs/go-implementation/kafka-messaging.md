@@ -141,8 +141,8 @@ Rules for the topic resources:
   issues a new cluster CA. Every deployed service's CA copy is then stale: the service fails TLS to
   the brokers and stays unready, and its resource administration refuses to overwrite a differing
   copy. If a deletion is unavoidable, then for each such service, delete its
-  `<environment>-<service>-kafka-ca` Secret, run its confirmed resource ensure (Dashboard: its
-  registration ensure) to copy the new CA, and restart its Pod.
+  `<environment>-<service>-kafka-ca` Secret, run its confirmed resource ensure to copy the new CA,
+  and restart its Pod.
 - No client creates a topic. No client requests topic auto-creation, and a consumer does not
   become ready while its topic is missing.
 
@@ -414,7 +414,7 @@ through that diagnosis.
 | --- | --- |
 | Policy | [Transactional outbox and consumers](../../services/policy-service/README.md#transactional-outbox-and-consumers), [Kafka producer access](../../services/policy-service/deployment-runbook.md#kafka-producer-access), [Delayed outbox publication](../../services/policy-service/observability-runbook.md#delayed-outbox-publication), [Consumer stalled on an acknowledged record](../../services/policy-service/observability-runbook.md#consumer-stalled-on-an-acknowledged-record) |
 | Policy Search | [Event processing and diagnostics walkthrough](../../services/policy-search-service/README.md#event-processing-and-diagnostics-walkthrough), [Diagnostics and stop conditions](../../services/policy-search-service/deployment-runbook.md#diagnostics-and-stop-conditions) |
-| Dashboard | [Configuration](../../services/dashboard-service/README.md#configuration), [Prepare ordinary registration resources](../../services/dashboard-service/deployment-runbook.md#prepare-ordinary-registration-resources) |
+| Dashboard | [Configuration](../../services/dashboard-service/README.md#configuration), [Prepare ordinary resources](../../services/dashboard-service/deployment-runbook.md#prepare-ordinary-resources) |
 | Payment | [Registration progress and held records](../../services/payment-service/deployment-runbook.md#registration-progress-and-held-records), [Registration hold and uncertain commit](../../services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit), [Malformed registration skip](../../services/payment-service/observability-runbook.md#malformed-registration-skip), [Exhausted registration skip](../../services/payment-service/observability-runbook.md#exhausted-registration-skip) |
 | Document | [Package map and request walkthrough](../../services/document-service/README.md#package-map-and-request-walkthrough), [Local development](../../services/document-service/deployment-runbook.md#local-development) |
 

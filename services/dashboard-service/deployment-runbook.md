@@ -5,7 +5,7 @@
   - [Deployment coordinates](#deployment-coordinates)
   - [Qualify the candidate](#qualify-the-candidate)
   - [Provision reader prerequisites](#provision-reader-prerequisites)
-  - [Prepare ordinary registration resources](#prepare-ordinary-registration-resources)
+  - [Prepare ordinary resources](#prepare-ordinary-resources)
   - [Deploy to local development](#deploy-to-local-development)
   - [Stop in local development](#stop-in-local-development)
   - [Stage and observe QA](#stage-and-observe-qa)
@@ -139,16 +139,16 @@ After QA ensure succeeds, leave the shared Flux owner active and wait for it to 
 apply the Dashboard workload directly. The release hold below is the only documented exception to
 leaving that owner active.
 
-## Prepare ordinary registration resources
+## Prepare ordinary resources
 
-Registration inspection and verification are read-only. Ensure creates only the accepted empty mapping, ordinary reader and writer identities, workload Secrets and Kafka CA Secret when they are absent. Every operation requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to `k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is absent; run `make kafka-topics-deploy` first. It preserves compatible populated state, rejects foreign ownership or incompatible mappings and never seeds documents. Bind the exact catalog coordinates before running:
+Resource inspection and verification are read-only. Ensure creates only the accepted empty mapping, ordinary reader and writer identities, workload Secrets and Kafka CA Secret when they are absent. Every operation requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to `k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is absent; run `make kafka-topics-deploy` first. It preserves compatible populated state, rejects foreign ownership or incompatible mappings and never seeds documents. Bind the exact catalog coordinates before running:
 
 ```sh
-make -C services/dashboard-service registration-inspect
-export DASHBOARD_REGISTRATION_CONFIRM="ensure-${DEPLOY_ENV}-dashboard-issue-293"
-make -C services/dashboard-service registration-ensure
-unset DASHBOARD_REGISTRATION_CONFIRM
-make -C services/dashboard-service registration-verify
+make -C services/dashboard-service resource-inspect
+export DASHBOARD_RESOURCE_CONFIRM="ensure-${DEPLOY_ENV}-dashboard-resources"
+make -C services/dashboard-service resource-ensure
+unset DASHBOARD_RESOURCE_CONFIRM
+make -C services/dashboard-service resource-verify
 ```
 
 The owners require two matching Kafka metadata/progress snapshots and the exact ordinary index and
