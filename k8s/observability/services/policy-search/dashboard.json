@@ -237,7 +237,7 @@
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_policy_search_events_total{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_search_outcome=~\"malformed|error|cancelled\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_policy_search_events_total{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_policy_search_events_total{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_search_outcome=~\"malformed|exhausted|error|cancelled\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_policy_search_events_total{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         },
@@ -548,7 +548,7 @@
       },
       "targets": [
         {
-          "expr": "{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|unavailable|malformed|error|cancelled\"",
+          "expr": "{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|unavailable|malformed|exhausted|error|cancelled\"",
           "queryType": "range",
           "refId": "A"
         }

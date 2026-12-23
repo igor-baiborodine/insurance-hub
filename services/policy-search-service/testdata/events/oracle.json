@@ -84,7 +84,7 @@
     {
       "id": "C230-04-handler-failure",
       "sequence": ["registration", "writer-failure", "shutdown", "restart"],
-      "expected": "failed record is retried in place without a commit, and after shutdown it is redelivered with the remaining records"
+      "expected": "failed record is retried without a commit until its retries are exhausted, and after shutdown it is redelivered with the remaining records"
     },
     {
       "id": "C230-05",

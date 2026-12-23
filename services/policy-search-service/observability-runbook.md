@@ -321,10 +321,11 @@ matching configuration and zero in-flight age. Missing request samples alone can
 An available replica without `go_goroutine_count` for the alert window is missing telemetry.
 Rising shared exporter failures, drops, pending age or queue utilization is collection failure.
 Worker enabled with age above 30 seconds is an in-flight stall; disabled workers or enabled workers
-with age zero suppress the stall rule. A failed projection or commit is retried in place with a
-capped backoff and the service keeps running, so repeated `error` outcomes for one event type show
-a record that cannot be handled yet; inspect Elasticsearch and broker readiness and preserve offset
-and policy view evidence before any rollback.
+with age zero suppress the stall rule. A failed projection or commit is retried up to three times
+and the service keeps running, so `error` outcomes for one event type show a record that cannot be
+handled yet, and an `exhausted` outcome shows a skipped record whose policy view must be repaired
+from Policy; inspect Elasticsearch and broker readiness and preserve offset and policy view
+evidence before any rollback.
 
 For request error or latency alerts, verify the minimum 20-request gate, split outcome/transport,
 then follow a trace into Elasticsearch. For Elasticsearch failure or latency, check dependency
