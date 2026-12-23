@@ -709,7 +709,18 @@ kafka-delete: _env-check ## Delete Kafka cluster only (preserves PVCs and Strimz
 	@echo "🗑️ Kafka cluster deleted."
 
 .PHONY: kafka-purge
-kafka-purge: kafka-delete ## Delete Kafka cluster and permanently remove PVCs, NodePools, and StrimziPodSets
+kafka-purge: _env-check ## Delete KafkaTopics with their topics, then the Kafka cluster, and permanently remove PVCs, NodePools, and StrimziPodSets
+	@echo "Deleting Kafka-related KafkaTopics and their topics from namespace $(DATA_NS)..."
+	@kubectl --context "$(CUR_CTX)" delete kafkatopic -n "$(DATA_NS)" -l strimzi.io/cluster=$(ENV_NAME)-kafka --ignore-not-found --timeout=120s \
+		|| echo "⚠️ The Topic Operator did not finalize every KafkaTopic; clearing the remaining finalizers..."
+	@remaining=$$(kubectl --context "$(CUR_CTX)" get kafkatopic -n "$(DATA_NS)" -l strimzi.io/cluster=$(ENV_NAME)-kafka -o name) || exit 1; \
+		for topic in $$remaining; do \
+			kubectl --context "$(CUR_CTX)" patch "$$topic" -n "$(DATA_NS)" --type=merge -p '{"metadata":{"finalizers":null}}' || exit 1; \
+		done
+	@remaining=$$(kubectl --context "$(CUR_CTX)" get kafkatopic -n "$(DATA_NS)" -l strimzi.io/cluster=$(ENV_NAME)-kafka -o name) || exit 1; \
+		test -z "$$remaining" || { echo "ERROR: KafkaTopics remain in '$(DATA_NS)': $$remaining" >&2; exit 1; }
+	@$(MAKE) --no-print-directory kafka-delete
+
 	@echo "Deleting Kafka-related KafkaNodePools from namespace $(DATA_NS)..."
 	@kubectl --context "$(CUR_CTX)" delete kafkanodepool -n "$(DATA_NS)" -l strimzi.io/cluster=$(ENV_NAME)-kafka || true
 
@@ -719,7 +730,7 @@ kafka-purge: kafka-delete ## Delete Kafka cluster and permanently remove PVCs, N
 	@echo "Deleting Kafka-related PVCs from namespace $(DATA_NS)..."
 	@kubectl --context "$(CUR_CTX)" delete pvc -n "$(DATA_NS)" -l strimzi.io/cluster=$(ENV_NAME)-kafka || true
 
-	@echo "🗑️ Kafka-related NodePools, StrimziPodSets, and PVCs deleted."
+	@echo "🗑️ Kafka-related KafkaTopics, NodePools, StrimziPodSets, and PVCs deleted."
 
 .PHONY: kafka-topics-deploy
 kafka-topics-deploy: _env-check ## Deploy the policy event KafkaTopics and wait until they are Ready (requires a Ready Kafka cluster)
