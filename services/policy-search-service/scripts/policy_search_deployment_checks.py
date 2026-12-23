@@ -467,7 +467,7 @@ def validate_render(
         "ELASTICSEARCH_TIMEOUT": "5s",
         "STARTUP_TIMEOUT": "10s",
         "EVENT_WORKERS_ENABLED": "true",
-        "PROBE_TIMEOUT": "30s",
+        "PROBE_TIMEOUT": "2s",
         "KAFKA_BROKERS": (
             "local-dev-kafka-kafka-bootstrap:9093"
             if environment == "local-dev"
