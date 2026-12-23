@@ -78,7 +78,6 @@ func NewWriter(
 		Secure:       settings.Endpoint.Scheme == "https",
 		Transport:    transport,
 		BucketLookup: minio.BucketLookupPath,
-		MaxRetries:   1,
 	})
 	if err != nil {
 		transport.CloseIdleConnections()

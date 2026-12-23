@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,6 +115,50 @@ func TestWriter_UploadPDF_ClassifiesDependencyFailureSafely(t *testing.T) {
 	if !errors.Is(err, application.ErrUnavailable) || !errors.Is(err, cause) ||
 		strings.Contains(err.Error(), "private-secret") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestNewWriter_RetriesATransientObjectStoreFailure(t *testing.T) {
+	// given: the object store rejects the first upload as temporarily unavailable
+	var puts atomic.Int32
+	server := httptest.NewServer(
+		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodPut {
+				_, _ = io.WriteString(
+					writer,
+					"<LocationConstraint></LocationConstraint>",
+				)
+				return
+			}
+			if puts.Add(1) == 1 {
+				writer.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			writer.Header().Set("ETag", `"synthetic"`)
+		}),
+	)
+	defer server.Close()
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewWriter(
+		config.ObjectStore{Endpoint: endpoint, Bucket: "policies"},
+		5*time.Second,
+		1024,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	err = writer.UploadPDF(context.Background(), "2026/02/SYN-363.pdf", []byte("%PDF-SYN-363"))
+	// then
+	if err != nil {
+		t.Fatalf("upload after one transient failure = %v, want success", err)
+	}
+	if got := puts.Load(); got != 2 {
+		t.Fatalf("upload attempts = %d, want 2", got)
 	}
 }
 

@@ -241,9 +241,11 @@ for example after an unclean leader election, it resumes where the log diverged 
 logs one fixed `kafka data loss detected` warning and keeps running. Records below that point were
 already handled; the truncated records cannot be recovered from Kafka. Treat the warning as a
 data-loss incident: compare the policies registered in Policy for the affected window with the
-stored Document rows and PDFs, and do not reset or skip offsets to compensate. A generation
-failure stops the process without a commit, so the restart retries the same record; resolve the
-dependency failure rather than skipping the offset. A different context,
+stored Document rows and PDFs, and do not reset or skip offsets to compensate. A failed generation
+or commit is retried in place, with a backoff of 250 ms doubling to 5 s, and the process keeps
+running; each failed attempt logs `policy document generation failed` or
+`policy event offset commit failed`. Resolve the dependency failure rather than skipping the
+offset. A different context,
 namespace, image or live inventory is a stop condition; do not mutate shared resources or restore
 Java.
 

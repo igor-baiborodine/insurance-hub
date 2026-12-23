@@ -72,7 +72,6 @@ func NewReader(settings config.ObjectStore, maximumBytes int) (*Reader, error) {
 		Secure:       settings.Endpoint.Scheme == "https",
 		Transport:    transport,
 		BucketLookup: minio.BucketLookupPath,
-		MaxRetries:   1,
 	})
 	if err != nil {
 		transport.CloseIdleConnections()
