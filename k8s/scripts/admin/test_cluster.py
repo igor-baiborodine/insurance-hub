@@ -136,18 +136,27 @@ def test_manifest_operator_waits_for_authoritative_crd_and_workload(
 
 
 @pytest.mark.parametrize(
-    ("operator", "version", "namespace", "crd"),
+    ("operator", "version", "namespace", "crd", "ensured_namespaces"),
     [
-        ("kafka", "0.48.0", "kafka-system", "kafkas.kafka.strimzi.io"),
+        (
+            "kafka",
+            "0.48.0",
+            "kafka-system",
+            "kafkas.kafka.strimzi.io",
+            ["kafka-system", "qa-data"],
+        ),
         (
             "mongodb",
             "0.13.0",
             "qa-data",
             "mongodbcommunity.mongodbcommunity.mongodb.com",
+            ["qa-data"],
         ),
     ],
 )
-def test_helm_operator_preserves_version_namespace_and_crd(operator, version, namespace, crd):
+def test_helm_operator_preserves_version_namespace_and_crd(
+    operator, version, namespace, crd, ensured_namespaces
+):
     # given
     kube = FakeKubernetes()
 
@@ -160,8 +169,7 @@ def test_helm_operator_preserves_version_namespace_and_crd(operator, version, na
     assert helm[helm.index("--namespace") + 1] == namespace
     assert helm[helm.index("--kube-context") + 1] == "qa-insurance-hub"
     assert any(f"crd/{crd}" in call for call, _ in kube.kubectl_calls)
-    if operator == "mongodb":
-        assert kube.ensured_namespaces == [namespace]
+    assert kube.ensured_namespaces == ensured_namespaces
 
 
 def test_postgres_secret_uses_structured_input_and_copies_only_to_qa():
