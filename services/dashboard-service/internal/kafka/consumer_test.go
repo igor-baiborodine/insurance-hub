@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,39 @@ func TestWorker_HoldsFailedProjectionWithoutCommit(t *testing.T) {
 	if bytes.Contains(logs.Bytes(), []byte("Synthetic Holder A")) ||
 		bytes.Contains(logs.Bytes(), []byte("SYN-001")) {
 		t.Fatalf("diagnostic exposed event payload: %s", logs.String())
+	}
+}
+
+func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
+	// given
+	consumer := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Offset: 0, Value: []byte(`{"policy":{"number":"SYN-550-DEADLINE"}}`)},
+	}}}}
+	projection := &fakeProjection{
+		err: fmt.Errorf("project policy: %w", context.DeadlineExceeded),
+	}
+	var logs bytes.Buffer
+	worker := newWorker(consumer, projection, slog.New(slog.NewTextHandler(&logs, nil)))
+	outcomes := make(chan string, 1)
+	worker.observe = func(ctx context.Context, _ string) (context.Context, func(context.Context, string, error)) {
+		return ctx, func(_ context.Context, outcome string, _ error) { outcomes <- outcome }
+	}
+
+	// when
+	err := worker.Run(context.Background())
+
+	// then
+	if !errors.Is(err, ErrRegistrationHeld) {
+		t.Fatalf("Run() error = %v, want %v", err, ErrRegistrationHeld)
+	}
+	if outcome := <-outcomes; outcome != "error" {
+		t.Fatalf("outcome = %q, want error", outcome)
+	}
+	if got := consumer.committedOffsets(); len(got) != 0 {
+		t.Fatalf("committed offsets = %v, want none", got)
+	}
+	if strings.Count(logs.String(), "policy event projection failed") != 1 {
+		t.Fatalf("logs = %q, want one fixed handling-failure error", logs.String())
 	}
 }
 
