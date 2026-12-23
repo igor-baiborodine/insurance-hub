@@ -49,8 +49,8 @@ available Deployment as proof of retrievability.
 
 Worker state is also explicit. Disabled means `enabled=0`; enabled idle means `enabled=1` with no
 in-flight age; in-flight means the age grows; failed means `failed=1`. Missing samples are not an
-idle state. A failed handler or commit is retried in place with a capped backoff, without a
-commit, and the service keeps running; `failed=1` stays set until an attempt succeeds. The
+idle state. A failed handler or commit is retried up to three times, without a
+commit, and the service keeps running; an `exhausted` outcome marks a skipped record; `failed=1` stays set until an attempt succeeds. The
 commit-failure counter starts at zero for `registered`, so the alert sees the first failure.
 These signals do not prove exactly-once processing, backlog clearance or completeness.
 The final local-dev and QA desired states require `enabled=1`. Source validation does not activate a

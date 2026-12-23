@@ -318,6 +318,76 @@ func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
 	}
 }
 
+func TestWorker_SkipsARecordWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 0},
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 1},
+	}}}}
+	var logs bytes.Buffer
+	worker := newWorker(client, failingGenerator(4, errors.New("private dependency failure")),
+		slog.New(slog.NewTextHandler(&logs, nil)))
+	outcomes := recordOutcomes(worker)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 6)
+	cancel()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"error", "error", "error", "error", "exhausted", "success"}
+	if got := outcomes(); !slices.Equal(got, want) {
+		t.Fatalf("outcomes = %v, want %v", got, want)
+	}
+	if client.commitCount() != 2 || client.commits[0].Offset != 0 ||
+		client.commits[1].Offset != 1 {
+		t.Fatalf(
+			"commits = %d, want the skipped record and the next one",
+			client.commitCount(),
+		)
+	}
+	if got := strings.Count(logs.String(), "policy event skipped after retries"); got != 1 {
+		t.Fatalf("skip errors = %d, want 1", got)
+	}
+}
+
+func TestWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	client := &fakeClient{
+		polls: []pollResult{{records: []*kgo.Record{
+			{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 0},
+			{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 1},
+		}}},
+		commitFailures: 4,
+	}
+	worker := newWorker(client, failingGenerator(0, nil), slog.Default())
+	outcomes := recordOutcomes(worker)
+	failures := 0
+	worker.commitFailure = func(context.Context, string) { failures++ }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForOutcomes(t, outcomes, 5)
+	cancel()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"error", "error", "error", "error", "success"}
+	if got := outcomes(); !slices.Equal(got, want) || failures != 4 ||
+		client.commits[4].Offset != 1 {
+		t.Fatalf("outcomes = %v, commit failures = %d, want %v and 4", got, failures, want)
+	}
+}
+
 func TestWorker_RetriesFailedCommitWithoutRegenerating(t *testing.T) {
 	// given
 	client := &fakeClient{
@@ -477,35 +547,26 @@ func TestWorker_CheckStaysReadyWhileRetrying(t *testing.T) {
 	}
 }
 
-func TestNextRetryDelay_DoublesUpToTheCap(t *testing.T) {
-	// given
-	delay := retryInitial
-	got := []time.Duration{delay}
-
+func TestRetryDelay_DoublesFromTheInitialDelayForThreeRetries(t *testing.T) {
 	// when
-	for range 8 {
-		delay = nextRetryDelay(delay, retryCap)
-		got = append(got, delay)
+	got := []time.Duration{}
+	for retry := 1; retry <= maxRetries; retry++ {
+		got = append(got, retryDelay(retryInitial, retry))
 	}
 
 	// then
-	want := []time.Duration{
-		250 * time.Millisecond,
-		500 * time.Millisecond,
+	if want := []time.Duration{
 		time.Second,
 		2 * time.Second,
 		4 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-	}
-	if !slices.Equal(got, want) {
+	}; !slices.Equal(
+		got,
+		want,
+	) {
 		t.Fatalf("retry delays = %v, want %v", got, want)
 	}
 }
 
-// failingGenerator fails the first count generations with err, or every one when count is negative.
 func failingGenerator(count int, err error) *fakeGenerator {
 	var mu sync.Mutex
 	calls := 0
@@ -874,12 +935,8 @@ func TestNewWorker_DefersConsumerAndRejectsInvalidCA(t *testing.T) {
 	if err != nil || worker.client != nil || worker.preflight == nil {
 		t.Fatalf("deferred worker = (%v, %v)", worker, err)
 	}
-	if worker.retryInitial != 250*time.Millisecond || worker.retryCap != 5*time.Second {
-		t.Fatalf(
-			"retry backoff = %s..%s, want 250ms..5s",
-			worker.retryInitial,
-			worker.retryCap,
-		)
+	if worker.retryInitial != time.Second || maxRetries != 3 {
+		t.Fatalf("retry = %s x%d, want 1s x3", worker.retryInitial, maxRetries)
 	}
 	if invalid != nil || invalidErr == nil ||
 		!strings.Contains(invalidErr.Error(), "invalid CA") {

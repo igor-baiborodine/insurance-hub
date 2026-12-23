@@ -603,7 +603,7 @@
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_outcome=~\"malformed|error|cancelled\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_outcome=~\"malformed|exhausted|error|cancelled\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         },

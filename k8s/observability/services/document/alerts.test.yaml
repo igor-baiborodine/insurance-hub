@@ -140,6 +140,29 @@ tests:
         exp_samples:
           - labels: "{}"
             value: 0
+  - name: "exhausted registrations fire the failure alert and recover"
+    interval: "30s"
+    input_series:
+      - series: "insurance_hub_document_events_total{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\",insurance_hub_document_outcome=\"exhausted\"}"
+        values: "0+0x2 0+1x2 2+0x14"
+      - series: "insurance_hub_document_event_worker_enabled{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\"}"
+        values: "1x18"
+    promql_expr_test:
+      - expr: "count(ALERTS{alertname=\"DocumentEventFailure\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "30s"
+        exp_samples:
+          - labels: "{}"
+            value: 0
+      - expr: "count(ALERTS{alertname=\"DocumentEventFailure\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "2m"
+        exp_samples:
+          - labels: "{}"
+            value: 1
+      - expr: "count(ALERTS{alertname=\"DocumentEventFailure\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "9m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
   - name: "enabled registration stall fires after two minutes and recovers"
     interval: "30s"
     input_series:

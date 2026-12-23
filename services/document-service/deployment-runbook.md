@@ -242,8 +242,8 @@ logs one fixed `kafka data loss detected` warning and keeps running. Records bel
 already handled; the truncated records cannot be recovered from Kafka. Treat the warning as a
 data-loss incident: compare the policies registered in Policy for the affected window with the
 stored Document rows and PDFs, and do not reset or skip offsets to compensate. A failed generation
-or commit is retried in place, with a backoff of 250 ms doubling to 5 s, and the process keeps
-running; each failed attempt logs `policy document generation failed` or
+or commit is retried up to three times, after 1 s, 2 s and 4 s, and the process keeps running; a
+record that still fails is skipped as `exhausted` and repaired from Policy; each failed attempt logs `policy document generation failed` or
 `policy event offset commit failed`. Resolve the dependency failure rather than skipping the
 offset. A different context,
 namespace, image or live inventory is a stop condition; do not mutate shared resources or restore

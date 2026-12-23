@@ -50,7 +50,7 @@ groups:
       runbook_action: "Inspect the bounded registration outcome, failing stage, and Kafka readiness without exposing event values."
       summary: "A Document registration event failed"
     expr: >-
-      sum by (insurance_hub_document_event_type) (increase(insurance_hub_document_events_total{service_name="document-service",insurance_hub_document_outcome=~"malformed|error|cancelled"}[5m])) > 0 and on (insurance_hub_document_event_type) max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_enabled{service_name="document-service"}) == 1
+      sum by (insurance_hub_document_event_type) (increase(insurance_hub_document_events_total{service_name="document-service",insurance_hub_document_outcome=~"malformed|exhausted|error|cancelled"}[5m])) > 0 and on (insurance_hub_document_event_type) max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_enabled{service_name="document-service"}) == 1
     labels:
       service: document-service
       severity: warning

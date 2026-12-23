@@ -30,14 +30,15 @@ const (
 	maximumRecordBytes  = 64 * 1024
 	assignmentStability = 250 * time.Millisecond
 	coordinatorRetry    = 250 * time.Millisecond
-	retryInitial        = 250 * time.Millisecond
-	retryCap            = 5 * time.Second
+	retryInitial        = time.Second
+	maxRetries          = 3
 )
 
 var (
 	numericIdentityPattern = regexp.MustCompile(`^(?:0|[1-9][0-9]*)$`)
 
-	errAssignmentLost = errors.New("document registration worker: assignment lost")
+	errAssignmentLost   = errors.New("document registration worker: assignment lost")
+	errRetriesExhausted = errors.New("document registration worker: retries exhausted")
 
 	errCoordinatorUnavailable = errors.New(
 		"preflight Document registration worker: group coordinator unavailable",
@@ -109,7 +110,6 @@ type Worker struct {
 	observe       func(context.Context, string) (context.Context, func(context.Context, string, error))
 	commitFailure func(context.Context, string)
 	retryInitial  time.Duration
-	retryCap      time.Duration
 }
 
 // NewWorker constructs one independently owned Document group consumer after preflight.
@@ -171,7 +171,7 @@ func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Wo
 		generator: generator, logger: logger, assigned: assigned,
 		eventType: settings.EventType, propagator: settings.Propagator,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
-		retryInitial: retryInitial, retryCap: retryCap,
+		retryInitial: retryInitial,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := kgo.NewClient(baseOptions...)
@@ -318,7 +318,6 @@ func newWorker(client consumerClient, generator generator, logger *slog.Logger) 
 		assigned:     assigned,
 		eventType:    "registered",
 		retryInitial: time.Millisecond,
-		retryCap:     4 * time.Millisecond,
 	}
 }
 
@@ -367,7 +366,8 @@ func (worker *Worker) Check(ctx context.Context) error {
 
 // Run polls and processes one record at a time until cancellation. It commits each record only
 // after its document is generated or it is skipped as permanently malformed. A failed generation or
-// commit is retried in place with a capped backoff, so the process keeps running. A detected log
+// commit is retried up to three
+// times with backoff and then skipped, so the process keeps running. A detected log
 // truncation logs one fixed warning and polling continues.
 func (worker *Worker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
@@ -406,13 +406,13 @@ func (worker *Worker) Run(ctx context.Context) error {
 	return nil
 }
 
-// process generates and commits one record. A failed attempt is retried in place until it
-// succeeds, the worker stops or the partition is no longer assigned.
+// process generates and commits one record. A failed attempt is retried up to maxRetries times, unless the
+// worker stops or the partition is no longer assigned. A record whose handling still fails is
+// skipped, and a commit that still fails is given up; the next commit covers its offset.
 func (worker *Worker) process(ctx context.Context, record *kgo.Record) error {
 	registration, decodeErr := decode(record.Key, record.Value)
 	handled := false
-	delay := worker.retryInitial
-	for {
+	for retry := 1; ; retry++ {
 		if !worker.assigned.Load() {
 			return errAssignmentLost
 		}
@@ -422,13 +422,18 @@ func (worker *Worker) process(ctx context.Context, record *kgo.Record) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if retry > maxRetries {
+			if !handled {
+				worker.skip(ctx, record)
+			}
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			worker.cancelled(ctx, record)
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-time.After(retryDelay(worker.retryInitial, retry)):
 		}
-		delay = nextRetryDelay(delay, worker.retryCap)
 	}
 }
 
@@ -498,12 +503,24 @@ func (worker *Worker) cancelled(ctx context.Context, record *kgo.Record) {
 	finish(recordCtx, "cancelled", ctx.Err())
 }
 
-// nextRetryDelay doubles the wait before the next attempt, up to the cap.
-func nextRetryDelay(delay time.Duration, ceiling time.Duration) time.Duration {
-	if delay >= ceiling/2 {
-		return ceiling
+// skip commits a record whose handling failed on every retry, so the next record can be handled.
+// The skipped policy is repaired from Policy, the system of record.
+func (worker *Worker) skip(ctx context.Context, record *kgo.Record) {
+	recordCtx, finish := worker.start(ctx, record)
+	worker.logger.ErrorContext(recordCtx, "policy event skipped after retries")
+	if err := worker.client.CommitRecords(recordCtx, record); err != nil && ctx.Err() == nil {
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx, worker.eventType)
+		} else {
+			worker.logger.ErrorContext(recordCtx, "policy event offset commit failed")
+		}
 	}
-	return delay * 2
+	finish(recordCtx, "exhausted", errRetriesExhausted)
+}
+
+// retryDelay is the wait before a retry: 1, 2 and 4 times the initial delay.
+func retryDelay(initial time.Duration, retry int) time.Duration {
+	return initial << (retry - 1)
 }
 
 // resetLogger reports franz-go offset resets with one fixed warning. It drops every franz-go
