@@ -9,8 +9,10 @@ export INSURANCE_HUB_ROOT
 TOOLING_REPOSITORY_ROOT ?= $(abspath $(CURDIR)/../..)
 PYTHON_TOOLING_FILES := $(wildcard scripts/check_gateway_contract.py \
 	scripts/test_check_gateway_contract.py scripts/test_tooling.py \
-	scripts/deployment.py scripts/test_deployment.py)
-PYTHON_FAST_TEST_FILES := $(wildcard scripts/test_check_gateway_contract.py scripts/test_deployment.py)
+	scripts/deployment.py scripts/test_deployment.py \
+	scripts/resource_administration.py scripts/test_resource_administration.py)
+PYTHON_FAST_TEST_FILES := $(wildcard scripts/test_check_gateway_contract.py scripts/test_deployment.py \
+	scripts/test_resource_administration.py)
 
 include $(INSURANCE_HUB_ROOT)/scripts/python/toolchain.mk
 
@@ -292,7 +294,7 @@ test-tooling: verify-tools python-toolchain-check
 run:
 	GOWORK=off $(GO) run -mod=readonly ./cmd/server
 
-.PHONY: gen-sql check-sql-drift
+.PHONY: migration gen-sql check-sql-drift
 
 gen-sql: ## Regenerate sqlc Payment queries with the pinned sqlc
 	@test "$$($(SQLC) version)" = "$(SQLC_VERSION)"
@@ -313,6 +315,26 @@ check-sql-drift: verify-tools ## Verify sqlc output matches its schema and query
 		GENERATED_FILES="$(GENERATED_SQL_FILES)" \
 		"$(COMMON_GO_TOOLING_DIR)/check-generated-drift.sh"
 
+# The migrator runs from this checkout, never from the serving image or during startup. It reaches
+# the enrolled CNPG primary through an owned loopback port-forward with TLS name verification.
+migration: python-runtime-check ## Run PAYMENT_MIGRATION_OPERATION=migrate|status against the enrolled Payment target
+	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" GO="$(GO)" \
+		"$(PYTHON)" scripts/resource_administration.py migration
+
+.PHONY: resource-inspect resource-ensure resource-verify resource-test-fast
+
+resource-inspect: ## Inspect Payment database and Kafka trust resources without mutation
+resource-ensure: ## Ensure Payment database roles, grants, enrollment and workload Secrets (confirmed)
+resource-verify: ## Verify Payment grants, Kafka trust and SQL denials
+resource-inspect resource-ensure resource-verify: python-runtime-check
+	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
+		"$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
+
+resource-test-fast: python-toolchain-check ## Exercise Payment resource guards with fake adapters
+	@cd "$(CURDIR)" && PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
+		-p no:cacheprovider -c "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" --rootdir "$(CURDIR)" \
+		-m 'not integration and not acceptance' scripts/test_resource_administration.py
+
 .PHONY: help
 help: ## Show the explicit setup and validation entry points without installing tools
 	@printf '%s\n' 'Go service commands (see README.md for the full interface):' \
@@ -320,5 +342,9 @@ help: ## Show the explicit setup and validation entry points without installing 
 		'  make check            Validate the module without source mutation' \
 		'  make build            Compile the server and migrator' \
 		'  make test-integration Run service composition and disposable PostgreSQL/Kafka worker smoke tests' \
+		'  make migration        Run migrate/status through a tunnel to the enrolled target' \
 		'  make gen-sql          Regenerate sqlc queries; check-sql-drift verifies them' \
-		'  make run              Start the service with environment configuration'
+		'  make run              Start the service with environment configuration' \
+		'  make resource-inspect Inspect Payment database and Kafka trust resources' \
+		'  make resource-ensure  Confirmed role, grant, enrollment and Secret setup' \
+		'  make resource-verify  Verify effective grants, Kafka trust and SQL denials'

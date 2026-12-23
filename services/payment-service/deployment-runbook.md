@@ -9,9 +9,8 @@
     - [Registration progress and held records](#registration-progress-and-held-records)
     - [Statement importer operation](#statement-importer-operation)
   - [Dependency access](#dependency-access)
-    - [PostgreSQL login](#postgresql-login)
+    - [PostgreSQL resources and schema](#postgresql-resources-and-schema)
     - [MinIO reader](#minio-reader)
-    - [Kafka trust](#kafka-trust)
     - [Access checks](#access-checks)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -70,8 +69,9 @@ containers afterward; they do not use local-dev or QA data or the serving Kafka 
 
 ## Direct local-dev
 
-The [dependency access](#dependency-access) Secrets must exist in `local-dev-all` first. From the
-clean checkout of the approved image source, build and inspect its local image.
+The [dependency access](#dependency-access) Secrets and the migrated schema must exist in
+`local-dev-all` first. From the clean checkout of the approved image source, build and inspect its
+local image.
 
 ```bash
 export DEPLOY_IMAGE_SOURCE_REVISION="$(git rev-parse --verify 'HEAD^{commit}')"
@@ -262,41 +262,49 @@ identity, health, and the intended worker ownership before resuming traffic.
 
 ## Dependency access
 
-The workload reads three Secrets in its service namespace and nothing else. Create each value in a
-private directory (`umask 077`) and pass it with `--from-file`, never as a command argument; remove
-the directory afterwards. A missing or partial Secret blocks deployment; do not start the workload
-with a substitute credential. Set the coordinates once.
+The workload reads three Secrets in its service namespace and nothing else. A missing or partial
+Secret blocks deployment; do not start the workload with a substitute credential. The Payment
+resource targets own the PostgreSQL logins, the enrollment, both database Secrets and the Kafka
+trust copy. The MinIO reader is provisioned by hand below.
+
+### PostgreSQL resources and schema
+
+Every coordinate is explicit and must equal the selected environment's contract:
 
 ```bash
-export ENV=local-dev CTX=kind-local-dev-insurance-hub DATA_NS=local-dev-all SVC_NS=local-dev-all
-# QA: export ENV=qa CTX=qa-insurance-hub DATA_NS=qa-data SVC_NS=qa-svc
-export MINIO_NS="$ENV-minio-payment"
-umask 077 && work="$(mktemp -d)"
+export PAYMENT_RESOURCE_ENV=local-dev PAYMENT_RESOURCE_CONTEXT=kind-local-dev-insurance-hub \
+  PAYMENT_RESOURCE_DATA_NS=local-dev-all PAYMENT_RESOURCE_SVC_NS=local-dev-all \
+  PAYMENT_RESOURCE_CLUSTER=local-dev-postgres-payment \
+  PAYMENT_RESOURCE_DB_HOST=local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local
+make -C services/payment-service resource-inspect
+PAYMENT_RESOURCE_CONFIRM=ensure-local-dev-payment-resources \
+  make -C services/payment-service resource-ensure
+PAYMENT_MIGRATION_OPERATION=status make -C services/payment-service migration
+PAYMENT_MIGRATION_OPERATION=migrate PAYMENT_MIGRATION_CONFIRM=migrate-local-dev-payment-schema \
+  make -C services/payment-service migration
+make -C services/payment-service resource-verify
 ```
 
-### PostgreSQL login
+`resource-inspect` prints one JSON document and never mutates. `resource-ensure` publishes the
+target enrollment `<environment>-postgres-payment-admin-target`, the Payment Kafka CA
+`<environment>-payment-kafka-ca` copied from `<environment>-kafka-cluster-ca-cert`, and the
+`<environment>-postgres-payment-migrator-creds` and `<environment>-postgres-payment-writer-creds`
+Secrets before it creates the `go_payment_migrator` and `go_payment_writer` logins and the
+`payment_admin.target_identity` marker, so an interrupted run is retried with the same
+credentials. It then runs `resource-verify`. Each credential Secret holds only `database-url` and
+`ca.crt`. An existing role without its Secret, a Secret not owned by Payment, a changed CNPG
+cluster or a marker that differs from the enrollment stops it without a replacement.
 
-`go_payment_writer` is a managed login that can connect to `payment` and nothing more: it owns no
-object, is a member of no role and cannot create schemas or objects. The database owner `payment`
-keeps all schema authority. Run the statements on the primary as the cluster superuser.
+Migration status reports `uninitialized` on a fresh database; `migrate` returns `version=1` and
+status confirms it. The command runs the checkout's migrator through an owned port-forward to the
+primary and writes the enrollment, CA and tunnel URL only to a private temporary directory.
+`resource-verify` proves that the migrator can assume `payment` and that the writer reads every
+Payment table and is denied DDL, `DELETE`, history reads and the owner role with SQLSTATE `42501`.
 
-```bash
-primary="$(kubectl --context "$CTX" -n "$DATA_NS" get cluster.postgresql.cnpg.io \
-  "$ENV-postgres-payment" -o jsonpath='{.status.currentPrimary}')"
-openssl rand -hex 24 > "$work/password"
-printf "CREATE ROLE go_payment_writer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD '%s';\nGRANT CONNECT ON DATABASE payment TO go_payment_writer;\n" \
-  "$(cat "$work/password")" | kubectl --context "$CTX" -n "$DATA_NS" exec -i "$primary" \
-  -c postgres -- psql -v ON_ERROR_STOP=1 -d payment -q
-printf 'postgresql://go_payment_writer:%s@%s-postgres-payment-rw.%s.svc.cluster.local:5432/payment?sslmode=verify-full&sslrootcert=/etc/payment-service/postgres/ca.crt' \
-  "$(cat "$work/password")" "$ENV" "$DATA_NS" > "$work/database-url"
-kubectl --context "$CTX" -n "$DATA_NS" get secret "$ENV-postgres-payment-ca" \
-  -o jsonpath='{.data.ca\.crt}' | base64 -d > "$work/postgres-ca.crt"
-kubectl --context "$CTX" -n "$SVC_NS" create secret generic "$ENV-postgres-payment-writer-creds" \
-  --from-file=database-url="$work/database-url" --from-file=ca.crt="$work/postgres-ca.crt"
-```
-
-If the role already exists without its Secret, stop and inspect it; do not reuse an unknown
-password or widen its privileges.
+`go_payment_writer` connects to `payment` only: it owns no object, holds no role membership and
+cannot create schemas or objects. The database owner `payment` keeps all schema authority. QA's
+writer login and Secret were provisioned before these targets; `resource-ensure` refuses them
+rather than adopting them, so do not run it in QA without a separately authorized proposal.
 
 ### MinIO reader
 
@@ -316,6 +324,10 @@ uses the local forward's port instead; `mc --resolve` accepts a bare IP on the r
 port `19000` from that alias URL.
 
 ```bash
+export ENV=local-dev CTX=kind-local-dev-insurance-hub SVC_NS=local-dev-all
+# QA: export ENV=qa CTX=qa-insurance-hub SVC_NS=qa-svc
+export MINIO_NS="$ENV-minio-payment"
+umask 077 && work="$(mktemp -d)"
 port=80 scheme=http; [ "$ENV" = qa ] && port=443 scheme=https
 host="minio.$MINIO_NS.svc.cluster.local"
 endpoint="$scheme://$host:$port"
@@ -345,34 +357,12 @@ kubectl --context "$CTX" -n "$SVC_NS" create secret generic "$ENV-minio-payment-
 The local-dev `ca.crt` is empty because local-dev MinIO serves HTTP; the workload reads it only
 in QA through `MINIO_CA_FILE`.
 
-### Kafka trust
-
-```bash
-kubectl --context "$CTX" -n "$DATA_NS" get secret "$ENV-kafka-cluster-ca-cert" \
-  -o jsonpath='{.data.ca\.crt}' | base64 -d > "$work/kafka-ca.crt"
-kubectl --context "$CTX" -n "$SVC_NS" create secret generic "$ENV-payment-kafka-ca" \
-  --from-file=ca.crt="$work/kafka-ca.crt"
-```
-
 ### Access checks
 
-Check role attributes, membership and ownership, not only that the login connects. Every row must
-match before deployment.
+`resource-verify` covers the PostgreSQL logins. Check the MinIO reader and the Secret key names
+in the same shell before deployment.
 
 ```bash
-kubectl --context "$CTX" -n "$DATA_NS" exec -i "$primary" -c postgres -- \
-  psql -v ON_ERROR_STOP=1 -d payment -At <<'SQL'
-SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls
-  FROM pg_roles WHERE rolname = 'go_payment_writer';
-SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
-  WHERE r.rolname = 'go_payment_writer';
-SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'payment';
-SELECT (SELECT count(*) FROM pg_class WHERE relowner = 'go_payment_writer'::regrole)
-     + (SELECT count(*) FROM pg_namespace WHERE nspowner = 'go_payment_writer'::regrole);
-SELECT has_database_privilege('go_payment_writer', 'payment', 'CONNECT'),
-       has_database_privilege('go_payment_writer', 'payment', 'CREATE'),
-       has_schema_privilege('go_payment_writer', 'public', 'CREATE');
-SQL
 mc admin user info payment-admin payment-reader
 mc admin policy info payment-admin payment-reader --policy-file "$work/payment-reader-effective.json"
 jq -S '(.Statement[].Action) |= sort | (.Statement[].Resource) |= sort |
@@ -390,15 +380,14 @@ wait "$minio_forward_pid" || true
 rm -rf -- "$work"
 ```
 
-Expect `t|f|f|f|f|f`, `0` memberships, owner `payment`, `0` owned objects and `t|f|f`. The MinIO
-user must be enabled with only policy `payment-reader`, and the normalized effective policy must
-match the checked-in six-action policy byte for byte. Bucket versioning must report `Enabled`.
-Effective qualification must then use the workload Secret—not the administrative alias—to
-exercise GetBucketLocation, ListBucket, PutObject, GetObject and DeleteObjectVersion on one
-uniquely prefixed synthetic object. Capture the version ID returned by PutObject and delete that
-exact version. Verify the object is absent afterward and that ListBucket is denied on a known
-outside bucket. Do not repeat the known current-name delete capability; remove every owned
-synthetic resource before recording success. The Secrets must carry exactly
-`database-url,ca.crt`, `endpoint,access-key,secret-key,ca.crt` and `ca.crt`; read the key names
-only, never print the values. The workload's own startup checks then prove the connection, bucket
-list and topic metadata from inside the Pod.
+The MinIO user must be enabled with only policy `payment-reader`, and the normalized effective
+policy must match the checked-in six-action policy byte for byte. Bucket versioning must report
+`Enabled`. Effective qualification must then use the workload Secret—not the administrative alias—to
+exercise GetBucketLocation, ListBucket, PutObject, GetObject and DeleteObjectVersion on one uniquely
+prefixed synthetic object. Capture the version ID returned by PutObject and delete that exact
+version. Verify the object is absent afterward and that ListBucket is denied on a known outside
+bucket. Do not repeat the known current-name delete capability; remove every owned synthetic
+resource before recording success. The Secrets must carry exactly `database-url,ca.crt`,
+`endpoint,access-key,secret-key,ca.crt` and `ca.crt`; read the key names only, never print the
+values. The workload's own startup checks then prove the connection, bucket list and topic metadata
+from inside the Pod.

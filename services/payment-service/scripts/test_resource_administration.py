@@ -1,0 +1,407 @@
+"""Focused Payment resource administration guard and recovery tests with fake adapters."""
+
+from __future__ import annotations
+
+import base64
+import json
+from contextlib import contextmanager
+
+import pytest
+import resource_administration as resources
+from scripts.python.process_runner import CommandError
+
+CLUSTER_UID = "11111111-1111-4111-8111-111111111111"
+CA = b"-----BEGIN CERTIFICATE-----\nsynthetic\n"
+KAFKA_CA = b"-----BEGIN CERTIFICATE-----\nsynthetic-kafka\n"
+
+
+class FakeTarget:
+    """A CNPG target whose Secrets and administrator SQL are recorded in memory."""
+
+    environment = "local-dev"
+    context = "kind-local-dev-insurance-hub"
+    data_ns = "local-dev-all"
+    svc_ns = "local-dev-all"
+    cluster = "local-dev-postgres-payment"
+    cluster_uid = CLUSTER_UID
+    hostname = "local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local"
+    target_secret = "local-dev-postgres-payment-admin-target"
+    kafka_ca_secret = "local-dev-payment-kafka-ca"
+
+    def __init__(self, roles: str = ""):
+        self.secrets: dict[str, dict[str, bytes]] = {}
+        self.mutations: list[str] = []
+        self.role_statements: list[str] = []
+        self.roles = roles
+        self.fail_roles = False
+
+    def role_secret(self, role):
+        return f"local-dev-postgres-payment-{resources.SECRET_SUFFIX[role]}"
+
+    def get_secret(self, name, namespace):
+        assert namespace == self.svc_ns
+        return self.secrets.get(name)
+
+    def put_secret(self, name, _component, values):
+        assert name not in self.secrets
+        self.secrets[name] = values
+        self.mutations.append(name)
+
+    def ca(self):
+        return CA
+
+    def kafka_ca(self):
+        return KAFKA_CA
+
+    def admin(self, sql, *, sensitive=()):
+        if sql == resources.BOUNDARY_SQL:
+            return "t"
+        if sql == resources.ROLES_SQL:
+            return self.roles
+        if sql == resources.MARKER_PRESENT_SQL:
+            return "f"
+        assert "CREATE ROLE" in sql or "ALTER ROLE" in sql
+        assert set(sensitive) == {
+            resources.password_from_url(
+                role, self.secrets[self.role_secret(role)]["database-url"].decode(), self.hostname
+            )
+            for role in resources.ROLES
+        }
+        self.mutations.append("postgres")
+        self.role_statements.append(sql)
+        if self.fail_roles:
+            raise resources.ResourceError("psql failed; inspect the target safely")
+        return ""
+
+
+@pytest.mark.parametrize("environment, confirmation", [("production", ""), ("qa", "wrong")])
+def test_ensure_refuses_unconfirmed_target_before_access(monkeypatch, environment, confirmation):
+    # given
+    monkeypatch.setenv("PAYMENT_RESOURCE_ENV", environment)
+    monkeypatch.setenv("PAYMENT_RESOURCE_CONFIRM", confirmation)
+    monkeypatch.setattr(resources, "Kubernetes", lambda *_: pytest.fail("target accessed"))
+
+    # when / then
+    with pytest.raises(resources.ResourceError):
+        resources.main(["ensure"])
+
+
+def test_wrong_coordinates_fail_before_cluster_access(monkeypatch):
+    # given
+    for key, value in {
+        "PAYMENT_RESOURCE_CONTEXT": "kind-local-dev-insurance-hub",
+        "PAYMENT_RESOURCE_DATA_NS": "local-dev-all",
+        "PAYMENT_RESOURCE_SVC_NS": "local-dev-all",
+        "PAYMENT_RESOURCE_CLUSTER": "local-dev-postgres-pricing",
+        "PAYMENT_RESOURCE_DB_HOST": FakeTarget.hostname,
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(resources, "command", lambda *_, **__: pytest.fail("cluster accessed"))
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="PAYMENT_RESOURCE_CLUSTER"):
+        resources.Kubernetes("local-dev")
+
+
+def test_interrupted_ensure_retries_with_published_credentials(monkeypatch):
+    # given
+    target = FakeTarget()
+    target.fail_roles = True
+    verified = []
+    monkeypatch.setattr(resources, "verify", verified.append)
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="psql failed"):
+        resources.ensure(target)
+    published = dict(target.secrets)
+    assert target.mutations == [
+        target.target_secret,
+        target.kafka_ca_secret,
+        *(target.role_secret(role) for role in resources.ROLES),
+        "postgres",
+    ]
+
+    # when
+    target.fail_roles = False
+    resources.ensure(target)
+
+    # then
+    assert target.secrets == published
+    assert target.role_statements[0] == target.role_statements[1]
+    assert verified == [target]
+    stored = json.loads(published[target.target_secret]["target.json"])
+    assert stored["clusterUID"] == CLUSTER_UID
+    assert f"SET LOCAL payment.instance_id = '{stored['instanceID']}'" in target.role_statements[1]
+
+
+def test_existing_role_without_recoverable_secret_is_refused():
+    # given
+    target = FakeTarget(roles="go_payment_writer")
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="go_payment_writer exists without"):
+        resources.ensure(target)
+    assert target.mutations == []
+
+
+def test_existing_roles_keep_their_passwords():
+    # given
+    passwords = {role: "synthetic-sensitive-password" for role in resources.ROLES}
+    target = {"environment": "local-dev", "instanceID": "x", "clusterUID": CLUSTER_UID}
+
+    # when
+    sql = resources.role_sql(passwords, set(resources.ROLES), target)
+
+    # then
+    assert "synthetic-sensitive-password" not in sql
+    assert sql.count("ALTER ROLE") == 2 and "CREATE ROLE" not in sql
+    assert "GRANT payment TO go_payment_migrator WITH INHERIT FALSE, SET TRUE" in sql
+    assert "TO go_payment_writer" in sql and sql.rstrip().endswith("COMMIT;")
+    assert "IF to_regclass('public.statement_receipt') IS NOT NULL" in sql
+    assert "public.policy_account, public.accounting_entry TO go_payment_writer" in sql
+
+
+def test_secret_owned_by_another_service_is_refused(monkeypatch):
+    # given
+    manager = object.__new__(resources.Kubernetes)
+    manager.ca_name = "local-dev-postgres-payment-ca"
+    manager.kafka_public_ca_secret = "local-dev-kafka-cluster-ca-cert"
+    manager.data_ns = "local-dev-all"
+    manager.svc_ns = "local-dev-all"
+    record = {
+        "metadata": {
+            "name": "local-dev-postgres-payment-writer-creds",
+            "namespace": "local-dev-all",
+            "labels": {
+                "insurance-hub.io/owner": "pricing",
+                "app.kubernetes.io/name": "pricing-api",
+            },
+        },
+        "data": {"ca.crt": base64.b64encode(CA).decode()},
+    }
+    monkeypatch.setattr(manager, "kubectl", lambda *_, **__: json.dumps(record), raising=False)
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="not owned by Payment"):
+        manager.get_secret("local-dev-postgres-payment-writer-creds", "local-dev-all")
+
+
+def test_cnpg_ca_secret_does_not_require_application_labels(monkeypatch):
+    # given
+    manager = object.__new__(resources.Kubernetes)
+    manager.ca_name = "local-dev-postgres-payment-ca"
+    manager.kafka_public_ca_secret = "local-dev-kafka-cluster-ca-cert"
+    manager.data_ns = manager.svc_ns = "local-dev-all"
+    record = {
+        "metadata": {
+            "name": manager.ca_name,
+            "namespace": manager.data_ns,
+        },
+        "data": {"ca.crt": base64.b64encode(CA).decode()},
+    }
+    monkeypatch.setattr(manager, "kubectl", lambda *_, **__: json.dumps(record), raising=False)
+
+    # when
+    secret = manager.get_secret(manager.ca_name, manager.data_ns)
+
+    # then
+    assert secret == {"ca.crt": CA}
+
+
+def test_strimzi_public_ca_secret_does_not_require_application_labels(monkeypatch):
+    # given
+    manager = object.__new__(resources.Kubernetes)
+    manager.ca_name = "local-dev-postgres-payment-ca"
+    manager.kafka_public_ca_secret = "local-dev-kafka-cluster-ca-cert"
+    manager.data_ns = manager.svc_ns = "local-dev-all"
+    record = {
+        "metadata": {
+            "name": manager.kafka_public_ca_secret,
+            "namespace": manager.data_ns,
+        },
+        "data": {
+            "ca.crt": base64.b64encode(KAFKA_CA).decode(),
+            "ca.p12": base64.b64encode(b"synthetic-pkcs12").decode(),
+            "ca.password": base64.b64encode(b"synthetic-password").decode(),
+        },
+    }
+    monkeypatch.setattr(manager, "kubectl", lambda *_, **__: json.dumps(record), raising=False)
+
+    # when
+    secret = manager.kafka_ca()
+
+    # then
+    assert secret == KAFKA_CA
+
+
+def test_each_role_query_uses_a_fresh_owned_port_forward(monkeypatch):
+    # given
+    manager = object.__new__(resources.Kubernetes)
+    manager.context = "kind-local-dev-insurance-hub"
+    manager.data_ns = "local-dev-all"
+    manager.primary = "local-dev-postgres-payment-1"
+    manager.hostname = "local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local"
+    manager.kubectl_path = "kubectl"
+    ports = iter((21001, 21002))
+    forwards = []
+    commands = []
+
+    class Forward:
+        def __init__(self, spec, **_):
+            forwards.append(spec)
+
+        def __enter__(self):
+            return forwards[-1].local_port
+
+        def __exit__(self, *_):
+            return None
+
+    def command(argv, **options):
+        commands.append((argv, options))
+        return "go_payment_migrator", ""
+
+    monkeypatch.setattr(resources, "loopback_port", lambda: next(ports))
+    monkeypatch.setattr(resources, "OwnedPortForward", Forward)
+    monkeypatch.setattr(resources, "command", command)
+
+    # when
+    with manager.role_connection("go_payment_migrator", "synthetic-password", CA) as execute:
+        execute("SELECT current_user;")
+        execute("SET ROLE payment; SELECT current_user;")
+
+    # then
+    assert [item.local_port for item in forwards] == [21001, 21002]
+    assert all(item.resource == "pod/local-dev-postgres-payment-1" for item in forwards)
+    assert "port=21001" in commands[0][0][-1]
+    assert "port=21002" in commands[1][0][-1]
+    assert [item[1]["input_text"] for item in commands] == [
+        "SELECT current_user;",
+        "SET ROLE payment; SELECT current_user;",
+    ]
+
+
+def test_command_failure_redacts_subprocess_output(monkeypatch, capsys):
+    # given
+    sentinel = "synthetic-sensitive-value"
+
+    def failure(*_args, **_options):
+        raise CommandError("kubectl failed", stdout=sentinel, stderr=sentinel)
+
+    monkeypatch.setattr(resources, "run_command", failure)
+    monkeypatch.setenv("PAYMENT_RESOURCE_ENV", "local-dev")
+    monkeypatch.setattr(resources, "Kubernetes", lambda _: resources.command(["kubectl"]))
+
+    # when
+    result = resources.cli(["inspect"])
+
+    # then
+    output = capsys.readouterr()
+    assert result == 1
+    assert "kubectl failed; inspect the target safely" in output.err
+    assert sentinel not in output.out + output.err
+
+
+def test_verify_requires_permission_denied_sqlstate(monkeypatch):
+    # given
+    target = FakeTarget()
+    target.secrets[target.kafka_ca_secret] = {"ca.crt": KAFKA_CA}
+    stored = {role: {"ca.crt": CA} for role in resources.ROLES}
+    document = {"environment": "local-dev", "instanceID": "x", "clusterUID": CLUSTER_UID}
+    monkeypatch.setattr(
+        resources,
+        "read_inputs",
+        lambda _: (dict.fromkeys(resources.ROLES, "synthetic"), stored, document, True),
+    )
+    monkeypatch.setattr(resources, "read_marker", lambda _: resources.marker_document(document))
+    monkeypatch.setattr(
+        target, "admin", lambda sql, **_: "f" if sql == resources.MIGRATED_SQL else "t"
+    )
+
+    @contextmanager
+    def role_connection(role, *_):
+        def connection(sql):
+            if sql.startswith("SET ROLE"):
+                return "payment", ""
+            if "current_user" in sql:
+                return role, ""
+            # The probe reports success instead of the required privilege denial.
+            return "", "payment-probe-state:00000"
+
+        yield connection
+
+    monkeypatch.setattr(target, "role_connection", role_connection, raising=False)
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="SQLSTATE 42501"):
+        resources.verify(target)
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_service_specific_namespace_is_rejected(monkeypatch, environment):
+    # given
+    context = resources.ENVIRONMENTS[environment][0]
+    cluster = f"{environment}-postgres-payment"
+    namespace = "payment-specific-namespace"
+    for key, value in {
+        "PAYMENT_RESOURCE_CONTEXT": context,
+        "PAYMENT_RESOURCE_DATA_NS": namespace,
+        "PAYMENT_RESOURCE_SVC_NS": namespace,
+        "PAYMENT_RESOURCE_CLUSTER": cluster,
+        "PAYMENT_RESOURCE_DB_HOST": f"{cluster}-rw.{namespace}.svc.cluster.local",
+    }.items():
+        monkeypatch.setenv(key, value)
+    contacted = []
+
+    def stop_at_cluster(argv, **_options):
+        contacted.append(argv)
+        raise resources.ResourceError("stop before cluster contact")
+
+    monkeypatch.setattr(resources, "command", stop_at_cluster)
+
+    # when / then
+    with pytest.raises(resources.ResourceError) as raised:
+        resources.Kubernetes(environment)
+    assert "must explicitly equal" in str(raised.value) and not contacted
+
+
+@pytest.mark.parametrize(
+    ("operation", "confirmation", "message"),
+    [
+        ("drop", "", "must be migrate or status"),
+        ("migrate", "", "PAYMENT_MIGRATION_CONFIRM must equal migrate-local-dev-payment-schema"),
+        ("migrate", "migrate-qa-payment-schema", "PAYMENT_MIGRATION_CONFIRM"),
+    ],
+)
+def test_migration_requires_operation_and_confirmation_before_access(
+    monkeypatch, operation, confirmation, message
+):
+    # given
+    monkeypatch.setenv("PAYMENT_RESOURCE_ENV", "local-dev")
+    monkeypatch.setenv("PAYMENT_MIGRATION_OPERATION", operation)
+    monkeypatch.setenv("PAYMENT_MIGRATION_CONFIRM", confirmation)
+    monkeypatch.setattr(resources, "Kubernetes", lambda *_: pytest.fail("target accessed"))
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match=message):
+        resources.main(["migration"])
+
+
+def test_tunnel_url_keeps_enrolled_host_and_only_adds_loopback(tmp_path):
+    # given
+    password = "A" * 64
+    canonical = resources.database_url(resources.MIGRATOR, password, FakeTarget.hostname)
+
+    # when
+    url = resources.tunnel_url(canonical, FakeTarget.hostname, 15432, tmp_path / "ca.crt")
+
+    # then
+    parsed = resources.urlsplit(url)
+    query = dict(item.split("=", 1) for item in parsed.query.split("&"))
+    assert parsed.hostname == FakeTarget.hostname and parsed.port == 5432
+    assert parsed.username == resources.MIGRATOR and parsed.password == password
+    assert query == {
+        "sslmode": "verify-full",
+        "sslrootcert": resources.quote(str(tmp_path / "ca.crt"), safe=""),
+        "hostaddr": "127.0.0.1",
+        "port": "15432",
+    }
