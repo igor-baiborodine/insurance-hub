@@ -288,7 +288,7 @@ sum(increase(insurance_hub_dashboard_event_commit_failures_total{
 ```logql
 {service_name="dashboard-service",deployment_environment_name="qa",
  service_implementation="go"} | json |
- outcome=~"internal_error|deadline_exceeded|unavailable|malformed|error|cancelled"
+ outcome=~"internal_error|deadline_exceeded|unavailable|malformed|exhausted|error|cancelled"
 ```
 
 ```traceql
@@ -302,8 +302,10 @@ and Elasticsearch duration. Elasticsearch alerts require at least 20 operations.
 alerts require ten completions and an enabled worker; stall requires enabled state and in-flight
 age above 30 seconds for two minutes. Commit failure fires on any five-minute increase; the
 counter starts at zero for `registered`, so the alert sees the first failure. A failed projection
-or commit is retried in place with a backoff of 250 ms doubling to 5 s, and the service keeps
-running; each failed attempt counts as an `error` outcome. Resource, availability, telemetry
+or commit is retried up to three times, after 1 s, 2 s and 4 s, and the service keeps running;
+each failed attempt counts as an `error` outcome. A record whose retries are exhausted is
+committed with the `exhausted` outcome and one fixed `policy event skipped after retries` error;
+repair that policy from Policy. Resource, availability, telemetry
 absence/delivery/backlog and restart responses follow their accepted windows in
 `acceptance.json`.
 

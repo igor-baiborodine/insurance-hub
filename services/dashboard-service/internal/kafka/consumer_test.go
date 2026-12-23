@@ -104,6 +104,120 @@ func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
 	}
 }
 
+func TestWorker_SkipsARecordWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	consumer := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Offset: 0, Value: []byte(`{"policy":{"number":"SYN-EXHAUSTED"}}`)},
+		{Offset: 1, Value: []byte(`{"policy":{"number":"SYN-NEXT"}}`)},
+	}}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	var mu sync.Mutex
+	projected := []string{}
+	var logs bytes.Buffer
+	worker := newWorker(
+		consumer,
+		projectionFunc(func(_ context.Context, event application.PolicyEvent) error {
+			mu.Lock()
+			projected = append(projected, event.Number)
+			mu.Unlock()
+			if event.Number == "SYN-EXHAUSTED" {
+				return errors.New("writer unavailable")
+			}
+			cancel()
+			return nil
+		}),
+		slog.New(slog.NewTextHandler(&logs, nil)),
+	)
+	outcomes := recordOutcomes(worker)
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"SYN-EXHAUSTED",
+		"SYN-EXHAUSTED",
+		"SYN-EXHAUSTED",
+		"SYN-EXHAUSTED",
+		"SYN-NEXT",
+	}
+	if !slices.Equal(projected, want) {
+		t.Fatalf(
+			"projected = %v, want the first attempt and three retries, then the next record",
+			projected,
+		)
+	}
+	if got := consumer.committedOffsets(); !slices.Equal(got, []int64{0, 1}) {
+		t.Fatalf("committed offsets = %v, want the skipped record and the next one", got)
+	}
+	wantOutcomes := []string{"error", "error", "error", "error", "exhausted", "success"}
+	if got := outcomes(); !slices.Equal(got, wantOutcomes) {
+		t.Fatalf("outcomes = %v, want %v", got, wantOutcomes)
+	}
+	if got := strings.Count(logs.String(), "policy event skipped after retries"); got != 1 {
+		t.Fatalf("skip errors = %d, want 1: %s", got, logs.String())
+	}
+	if strings.Contains(logs.String(), "SYN-EXHAUSTED") {
+		t.Fatalf("skip diagnostic exposed the policy number: %s", logs.String())
+	}
+}
+
+func TestWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	consumer := &fakeClient{
+		polls: []pollResult{{records: []*kgo.Record{
+			{Offset: 0, Value: []byte(`{"policy":{"number":"SYN-COMMIT"}}`)},
+			{Offset: 1, Value: []byte(`{"policy":{"number":"SYN-NEXT"}}`)},
+		}}},
+		commitFailures: 4,
+	}
+	projection := &fakeProjection{}
+	worker := newWorker(consumer, projection, slog.Default())
+	outcomes := recordOutcomes(worker)
+	failures := 0
+	worker.commitFailure = func(context.Context, string) { failures++ }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForCommits(t, consumer, 1)
+	cancel()
+
+	// then
+	if err := waitForRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	numbers := []string{}
+	for _, event := range projection.events() {
+		numbers = append(numbers, event.Number)
+	}
+	if !slices.Equal(numbers, []string{"SYN-COMMIT", "SYN-NEXT"}) {
+		t.Fatalf("projected = %v, want each record once", numbers)
+	}
+	if got := consumer.committedOffsets(); !slices.Equal(got, []int64{1}) {
+		t.Fatalf(
+			"committed offsets = %v, want only the next record; it covers the first",
+			got,
+		)
+	}
+	wantOutcomes := []string{"error", "error", "error", "error", "success"}
+	if got := outcomes(); !slices.Equal(got, wantOutcomes) || failures != 4 {
+		t.Fatalf(
+			"outcomes = %v, commit failures = %d, want %v and 4",
+			got,
+			failures,
+			wantOutcomes,
+		)
+	}
+}
+
 func TestWorker_RetriesFailedCommitWithoutReprojecting(t *testing.T) {
 	// given
 	consumer := &fakeClient{
@@ -254,30 +368,22 @@ func TestWorker_CheckStaysReadyWhileRetrying(t *testing.T) {
 	}
 }
 
-func TestNextRetryDelay_DoublesUpToTheCap(t *testing.T) {
-	// given
-	delay := retryInitial
-	got := []time.Duration{delay}
-
+func TestRetryDelay_DoublesFromTheInitialDelayForThreeRetries(t *testing.T) {
 	// when
-	for range 8 {
-		delay = nextRetryDelay(delay, retryCap)
-		got = append(got, delay)
+	got := []time.Duration{}
+	for retry := 1; retry <= maxRetries; retry++ {
+		got = append(got, retryDelay(retryInitial, retry))
 	}
 
 	// then
-	want := []time.Duration{
-		250 * time.Millisecond,
-		500 * time.Millisecond,
+	if want := []time.Duration{
 		time.Second,
 		2 * time.Second,
 		4 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-	}
-	if !slices.Equal(got, want) {
+	}; !slices.Equal(
+		got,
+		want,
+	) {
 		t.Fatalf("retry delays = %v, want %v", got, want)
 	}
 }
@@ -653,12 +759,8 @@ func TestNewWorker_DefersGroupConsumerUntilPreflight(t *testing.T) {
 			worker.preflight != nil,
 		)
 	}
-	if worker.retryInitial != 250*time.Millisecond || worker.retryCap != 5*time.Second {
-		t.Fatalf(
-			"retry backoff = %s..%s, want 250ms..5s",
-			worker.retryInitial,
-			worker.retryCap,
-		)
+	if worker.retryInitial != time.Second || maxRetries != 3 {
+		t.Fatalf("retry = %s x%d, want 1s x3", worker.retryInitial, maxRetries)
 	}
 }
 

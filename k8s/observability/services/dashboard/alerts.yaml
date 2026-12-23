@@ -69,7 +69,7 @@ groups:
       runbook_action: Inspect bounded registration outcomes, writer and Kafka readiness,
         and a correlated trace without exposing event values.
       summary: Dashboard registration failure rate exceeds the pilot threshold
-    expr: sum(rate(insurance_hub_dashboard_events_total{service_name="dashboard-service",insurance_hub_dashboard_outcome=~"malformed|error|cancelled"}[5m]))
+    expr: sum(rate(insurance_hub_dashboard_events_total{service_name="dashboard-service",insurance_hub_dashboard_outcome=~"malformed|exhausted|error|cancelled"}[5m]))
       / clamp_min(sum(rate(insurance_hub_dashboard_events_total{service_name="dashboard-service"}[5m])),
       0.000001) > 0.1 and sum(increase(insurance_hub_dashboard_events_total{service_name="dashboard-service"}[5m]))
       >= 10 and max(insurance_hub_dashboard_event_worker_enabled{service_name="dashboard-service"})
