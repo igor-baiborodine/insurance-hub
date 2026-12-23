@@ -1054,6 +1054,12 @@ func TestRegistrationWorker_SkipsARegistrationWhoseRetriesAreExhausted(t *testin
 	if got := strings.Count(logs.String(), "policy event skipped after retries"); got != 1 {
 		t.Fatalf("skip errors = %d, want 1: %s", got, logs.String())
 	}
+	if got := strings.Count(logs.String(), "policy account registration failed"); got != 4 {
+		t.Fatalf("handling-failure errors = %d, want 4", got)
+	}
+	if strings.Contains(logs.String(), "synthetic storage failure") {
+		t.Fatalf("logs expose the raw error: %s", logs.String())
+	}
 }
 
 func TestRegistrationWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {

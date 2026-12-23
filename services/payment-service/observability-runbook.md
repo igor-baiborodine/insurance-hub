@@ -263,7 +263,8 @@ probe with all reached dependencies current and `/readyz` returning `200 ready`.
 
 `PaymentRegistrationHeld` fires on the bounded `error` outcome. A failed account operation or
 offset commit is retried up to three times, after 1 s, 2 s and 4 s, and each failed attempt
-records `error`; the service keeps running. A registration that still fails is skipped and raises
+records `error`; a failed account operation also logs one fixed
+`policy account registration failed` error. The service keeps running. A registration that still fails is skipped and raises
 `PaymentRegistrationExhausted`. A record from an unexpected topic stops the worker
 without a further commit. `PaymentRegistrationCommitFailure` records each failed commit attempt
 separately. The commit-failure counter starts at zero for `registered`, so the alert sees the first

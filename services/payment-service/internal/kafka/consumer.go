@@ -506,6 +506,7 @@ func (worker *RegistrationWorker) attempt(
 				return false
 			}
 			finish(recordCtx, "error", err)
+			worker.logger.ErrorContext(recordCtx, "policy account registration failed")
 			return false
 		}
 	}

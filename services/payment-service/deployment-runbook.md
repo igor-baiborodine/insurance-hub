@@ -226,7 +226,8 @@ to three times, after 1 s, 2 s and 4 s; the process keeps running and stays read
 that still fails is committed with the `exhausted` outcome and one fixed
 `policy event skipped after retries` error, and its policy has no account until it is repaired from
 Policy.
-Diagnose a record that keeps failing from the fixed `policy registration completed` outcome `error`,
+Diagnose a record that keeps failing from the fixed `policy account registration failed` error,
+the `policy registration completed` outcome `error`,
 `policy event offset commit failed`, the three bounded registration
 metrics documented in the service README, the group's committed next offset and the corresponding
 Payment database state. Diagnostics intentionally contain no event body, policy/account identifier,
