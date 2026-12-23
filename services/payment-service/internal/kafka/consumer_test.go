@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -977,47 +978,319 @@ func TestRegistrationWorker_CheckFailsWhenBrokerUnreachable(t *testing.T) {
 	}
 }
 
-func TestRegistrationWorker_HoldsRecordAcrossLaterFetchAndShutdown(t *testing.T) {
+func TestRegistrationWorker_RetriesFailedRegistrationInPlaceUntilItSucceeds(t *testing.T) {
 	// given
-	held := registrationRecord(t, 4)
-	later := registrationRecord(t, 5)
-	consumer := &fakeConsumer{polls: []pollResult{{records: []*kgo.Record{held, later}}}}
-	registrations := &fakeRegistrationOperation{err: errors.New("synthetic storage failure")}
-	worker := &RegistrationWorker{
-		client: consumer, registrations: registrations, topic: topic,
+	consumer := &fakeConsumer{
+		polls: []pollResult{{records: []*kgo.Record{registrationRecord(t, 4)}}},
 	}
-	var outcome string
-	worker.observe = func(ctx context.Context) (
-		context.Context,
-		func(context.Context, string, error),
-	) {
-		return ctx, func(_ context.Context, got string, _ error) { outcome = got }
+	registrations := &fakeRegistrationOperation{
+		failures: 2, failure: errors.New("synthetic storage failure"),
 	}
+	worker := retryingWorker(consumer, registrations)
+	outcomes := recordPaymentOutcomes(worker)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
 
 	// when
-	err := worker.Run(t.Context())
-	shutdownCtx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
+	go func() { done <- worker.Run(ctx) }()
+	waitForPaymentOutcomes(t, outcomes, 3)
+	cancel()
+
+	// then
+	if err := waitForPaymentRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if registrations.callCount() != 3 || consumer.commitCount() != 1 {
+		t.Fatalf(
+			"retried delivery = registration calls:%d commits:%d",
+			registrations.callCount(),
+			consumer.commitCount(),
+		)
+	}
+	if got := outcomes(); !slices.Equal(got, []string{"error", "error", "success"}) {
+		t.Fatalf("outcomes = %v, want [error error success]", got)
+	}
+}
+
+func TestRegistrationWorker_SkipsARegistrationWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	consumer := &fakeConsumer{polls: []pollResult{{records: []*kgo.Record{
+		registrationRecord(t, 4), registrationRecord(t, 5),
+	}}}}
+	registrations := &fakeRegistrationOperation{
+		failures: 4, failure: errors.New("synthetic storage failure"),
+	}
+	worker := retryingWorker(consumer, registrations)
+	var logs bytes.Buffer
+	worker.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	outcomes := recordPaymentOutcomes(worker)
+	ctx, cancel := context.WithCancel(t.Context())
+	consumer.commitHook = func() {
+		if consumer.commitCount() == 2 {
+			cancel()
+		}
+	}
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+
+	// then
+	if err := waitForPaymentRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if registrations.callCount() != 5 || consumer.commitCount() != 2 ||
+		consumer.committedRecord(0).Offset != 4 || consumer.committedRecord(1).Offset != 5 {
+		t.Fatalf(
+			"exhausted delivery = registration calls:%d commits:%d",
+			registrations.callCount(),
+			consumer.commitCount(),
+		)
+	}
+	want := []string{"error", "error", "error", "error", "exhausted", "success"}
+	if got := outcomes(); !slices.Equal(got, want) {
+		t.Fatalf("outcomes = %v, want %v", got, want)
+	}
+	if got := strings.Count(logs.String(), "policy event skipped after retries"); got != 1 {
+		t.Fatalf("skip errors = %d, want 1: %s", got, logs.String())
+	}
+}
+
+func TestRegistrationWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	consumer := &fakeConsumer{
+		polls: []pollResult{{records: []*kgo.Record{
+			registrationRecord(t, 4), registrationRecord(t, 5),
+		}}},
+		commitFailures: 4,
+	}
+	registrations := &fakeRegistrationOperation{}
+	worker := retryingWorker(consumer, registrations)
+	outcomes := recordPaymentOutcomes(worker)
+	failures := 0
+	worker.commitFailure = func(context.Context) { failures++ }
+	ctx, cancel := context.WithCancel(t.Context())
+	consumer.commitHook = func() {
+		if consumer.commitCount() == 5 {
+			cancel()
+		}
+	}
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+
+	// then
+	if err := waitForPaymentRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if registrations.callCount() != 2 || consumer.committedRecord(4).Offset != 5 ||
+		failures != 4 {
+		t.Fatalf(
+			"commit give-up = registration calls:%d commit attempts:%d failures:%d",
+			registrations.callCount(),
+			consumer.commitCount(),
+			failures,
+		)
+	}
+	want := []string{"error", "error", "error", "error", "success"}
+	if got := outcomes(); !slices.Equal(got, want) {
+		t.Fatalf("outcomes = %v, want %v", got, want)
+	}
+}
+
+func TestRegistrationWorker_ShutdownDuringRetryWaitCommitsNothing(t *testing.T) {
+	// given
+	consumer := &fakeConsumer{
+		polls: []pollResult{{records: []*kgo.Record{registrationRecord(t, 4)}}},
+	}
+	registrations := &fakeRegistrationOperation{err: errors.New("synthetic storage failure")}
+	worker := retryingWorker(consumer, registrations)
+	worker.retryInitial = time.Hour
+	outcomes := recordPaymentOutcomes(worker)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+	waitForPaymentOutcomes(t, outcomes, 1)
+	started := time.Now()
+	cancel()
+	err := waitForPaymentRun(t, done)
+	shutdownCtx, cancelShutdown := context.WithTimeout(t.Context(), time.Second)
+	defer cancelShutdown()
 	shutdownErr := worker.Shutdown(shutdownCtx)
 
 	// then
-	if !errors.Is(err, ErrRegistrationHeld) || shutdownErr != nil {
+	if err != nil || shutdownErr != nil {
 		t.Fatalf("Run() = %v, Shutdown() = %v", err, shutdownErr)
 	}
-	if registrations.callCount() != 1 || consumer.commitCount() != 0 || outcome != "error" {
-		t.Fatalf(
-			"held delivery = registration calls:%d commits:%d outcome:%q",
-			registrations.callCount(),
-			consumer.commitCount(),
-			outcome,
-		)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("shutdown took %s during a retry wait", elapsed)
 	}
-	if consumer.allowCount() < 2 || !consumer.isClosed() {
+	if consumer.commitCount() != 0 || !consumer.isClosed() {
 		t.Fatalf(
-			"held shutdown = rebalance releases:%d closed:%t",
-			consumer.allowCount(),
+			"retry shutdown = commits:%d closed:%t",
+			consumer.commitCount(),
 			consumer.isClosed(),
 		)
+	}
+	if got := outcomes(); !slices.Equal(got, []string{"error", "cancelled"}) {
+		t.Fatalf("outcomes = %v, want [error cancelled]", got)
+	}
+}
+
+func TestRegistrationWorker_LostAssignmentDropsTheRestOfTheBatch(t *testing.T) {
+	// given
+	consumer := &fakeConsumer{polls: []pollResult{
+		{records: []*kgo.Record{registrationRecord(t, 4), registrationRecord(t, 5)}},
+		{records: []*kgo.Record{registrationRecord(t, 9)}},
+	}}
+	registrations := &fakeRegistrationOperation{
+		failures: 1, failure: errors.New("synthetic storage failure"),
+	}
+	worker := retryingWorker(consumer, registrations)
+	registrations.hook = func() {
+		if registrations.callCount() == 1 {
+			worker.assigned.Store(false)
+		}
+	}
+	// The released rebalance completes and the partition is assigned again.
+	consumer.onAllow = func() { worker.assigned.Store(true) }
+	ctx, cancel := context.WithCancel(t.Context())
+	consumer.commitHook = cancel
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+
+	// then
+	if err := waitForPaymentRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if registrations.callCount() != 2 || consumer.commitCount() != 1 ||
+		consumer.committedRecord(0).Offset != 9 {
+		t.Fatalf(
+			"lost batch = registration calls:%d commits:%d, want only the next owner's record",
+			registrations.callCount(),
+			consumer.commitCount(),
+		)
+	}
+}
+
+func TestRegistrationWorker_CheckStaysReadyWhileRetrying(t *testing.T) {
+	// given
+	consumer := &fakeConsumer{
+		polls: []pollResult{{records: []*kgo.Record{registrationRecord(t, 4)}}},
+	}
+	worker := retryingWorker(
+		consumer,
+		&fakeRegistrationOperation{err: errors.New("synthetic storage failure")},
+	)
+	outcomes := recordPaymentOutcomes(worker)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = worker.Run(ctx) }()
+	waitForPaymentOutcomes(t, outcomes, 2)
+	checkCtx, cancelCheck := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelCheck()
+
+	// when
+	err := worker.Check(checkCtx)
+	// then
+	if err != nil {
+		t.Fatalf("readiness while retrying = %v, want ready", err)
+	}
+}
+
+func TestRetryDelay_DoublesFromTheInitialDelayForThreeRetries(t *testing.T) {
+	// when
+	got := []time.Duration{}
+	for retry := 1; retry <= maxRetries; retry++ {
+		got = append(got, retryDelay(retryInitial, retry))
+	}
+
+	// then
+	if want := []time.Duration{
+		time.Second,
+		2 * time.Second,
+		4 * time.Second,
+	}; !slices.Equal(
+		got,
+		want,
+	) {
+		t.Fatalf("retry delays = %v, want %v", got, want)
+	}
+}
+
+func TestNewRegistrationWorker_UsesTheSpecifiedRetryBackoff(t *testing.T) {
+	// when
+	worker, err := NewRegistrationWorker(
+		registrationSettings(t),
+		&fakeRegistrationOperation{},
+		slog.Default(),
+	)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.retryInitial != time.Second || maxRetries != 3 {
+		t.Fatalf("retry = %s x%d, want 1s x3", worker.retryInitial, maxRetries)
+	}
+}
+
+func retryingWorker(
+	consumer *fakeConsumer,
+	registrations *fakeRegistrationOperation,
+) *RegistrationWorker {
+	assigned := &atomic.Bool{}
+	assigned.Store(true)
+	worker := &RegistrationWorker{
+		client: consumer, registrations: registrations, topic: topic,
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), assigned: assigned,
+		retryInitial: time.Millisecond,
+	}
+	worker.state.Store(workerReady)
+	return worker
+}
+
+func recordPaymentOutcomes(worker *RegistrationWorker) func() []string {
+	var mu sync.Mutex
+	outcomes := []string{}
+	worker.observe = func(ctx context.Context) (context.Context, func(context.Context, string, error)) {
+		return ctx, func(_ context.Context, outcome string, _ error) {
+			mu.Lock()
+			outcomes = append(outcomes, outcome)
+			mu.Unlock()
+		}
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(outcomes)
+	}
+}
+
+func waitForPaymentOutcomes(t *testing.T, outcomes func() []string, count int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(outcomes()) >= count {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("outcomes = %v, want at least %d", outcomes(), count)
+}
+
+func waitForPaymentRun(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not stop within 2s")
+		return nil
 	}
 }
 
@@ -1047,51 +1320,39 @@ func TestRegistrationWorker_ShutdownIsBoundedWithoutFinalCommit(t *testing.T) {
 	}
 }
 
-func TestRegistrationWorker_CommitFailureStopsLaterRecord(t *testing.T) {
+func TestRegistrationWorker_RetriesFailedCommitWithoutRegisteringAgain(t *testing.T) {
 	// given
-	first := registrationRecord(t, 4)
-	later := registrationRecord(t, 5)
 	consumer := &fakeConsumer{
-		polls:     []pollResult{{records: []*kgo.Record{first, later}}},
-		commitErr: errors.New("synthetic commit failure"),
+		polls:          []pollResult{{records: []*kgo.Record{registrationRecord(t, 4)}}},
+		commitFailures: 1,
 	}
 	registrations := &fakeRegistrationOperation{}
-	worker := &RegistrationWorker{
-		client: consumer, registrations: registrations, topic: topic,
-	}
-	var outcome string
+	worker := retryingWorker(consumer, registrations)
+	outcomes := recordPaymentOutcomes(worker)
 	commitFailures := 0
-	worker.observe = func(ctx context.Context) (
-		context.Context,
-		func(context.Context, string, error),
-	) {
-		return ctx, func(_ context.Context, got string, _ error) { outcome = got }
-	}
 	worker.commitFailure = func(context.Context) { commitFailures++ }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
 
 	// when
-	err := worker.Run(t.Context())
+	go func() { done <- worker.Run(ctx) }()
+	waitForPaymentOutcomes(t, outcomes, 2)
+	cancel()
 
 	// then
-	if !errors.Is(err, ErrRegistrationCommitUncertain) {
-		t.Fatalf("Run() error = %v, want uncertain commit", err)
+	if err := waitForPaymentRun(t, done); err != nil {
+		t.Fatal(err)
 	}
-	if registrations.callCount() != 1 || consumer.commitCount() != 1 {
+	if registrations.callCount() != 1 || consumer.commitCount() != 2 {
 		t.Fatalf(
-			"uncertain delivery = registration calls:%d commit attempts:%d",
+			"commit retry = registration calls:%d commit attempts:%d",
 			registrations.callCount(),
 			consumer.commitCount(),
 		)
 	}
-	if outcome != "error" || commitFailures != 1 {
-		t.Fatalf(
-			"commit telemetry = outcome:%q failures:%d",
-			outcome,
-			commitFailures,
-		)
-	}
-	if err := worker.Check(t.Context()); err == nil {
-		t.Fatal("uncertain worker remained ready")
+	if got := outcomes(); !slices.Equal(got, []string{"error", "success"}) ||
+		commitFailures != 1 {
+		t.Fatalf("commit telemetry = outcomes:%v failures:%d", got, commitFailures)
 	}
 }
 
@@ -1201,6 +1462,10 @@ type fakeConsumer struct {
 	closed       bool
 	closeRelease <-chan struct{}
 	closeDone    chan<- struct{}
+	// commitFailures fails that many commit attempts before commitErr applies.
+	commitFailures int
+	// onAllow runs on each released rebalance, for example to complete a reassignment.
+	onAllow func()
 }
 
 func (client *fakeConsumer) Poll(ctx context.Context, _ int) pollResult {
@@ -1230,6 +1495,10 @@ func (client *fakeConsumer) CommitRecords(
 	client.commits = append(client.commits, records...)
 	hook := client.commitHook
 	err := client.commitErr
+	if client.commitFailures > 0 {
+		client.commitFailures--
+		err = errors.New("synthetic commit failure")
+	}
 	client.mu.Unlock()
 	if hook != nil {
 		hook()
@@ -1240,7 +1509,11 @@ func (client *fakeConsumer) CommitRecords(
 func (client *fakeConsumer) AllowRebalance() {
 	client.mu.Lock()
 	client.allowed++
+	onAllow := client.onAllow
 	client.mu.Unlock()
+	if onAllow != nil {
+		onAllow()
+	}
 }
 
 func (client *fakeConsumer) CloseAllowingRebalance() {
@@ -1283,6 +1556,10 @@ type fakeRegistrationOperation struct {
 	mu            sync.Mutex
 	registrations []application.PolicyRegistration
 	err           error
+	// failures fails that many registrations with failure before err applies.
+	failures int
+	failure  error
+	hook     func()
 }
 
 func (operation *fakeRegistrationOperation) RegisterPolicy(
@@ -1290,9 +1567,18 @@ func (operation *fakeRegistrationOperation) RegisterPolicy(
 	registration application.PolicyRegistration,
 ) error {
 	operation.mu.Lock()
-	defer operation.mu.Unlock()
 	operation.registrations = append(operation.registrations, registration)
-	return operation.err
+	err := operation.err
+	if operation.failures > 0 {
+		operation.failures--
+		err = operation.failure
+	}
+	hook := operation.hook
+	operation.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return err
 }
 
 func (operation *fakeRegistrationOperation) callCount() int {

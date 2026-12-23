@@ -29,6 +29,8 @@ const (
 	maxPollRecords          = 1
 	coordinatorRetry        = 250 * time.Millisecond
 	assignmentStability     = 250 * time.Millisecond
+	retryInitial            = time.Second
+	maxRetries              = 3
 	workerReady             = int32(1)
 	workerRunning           = int32(2)
 	workerFailed            = int32(3)
@@ -37,10 +39,12 @@ const (
 )
 
 var (
-	// ErrRegistrationHeld reports a record that cannot safely advance Kafka progress.
+	// ErrRegistrationHeld reports a record from a topic the worker does not consume. Retrying cannot
+	// change it, so the worker stops without advancing Kafka progress.
 	ErrRegistrationHeld = errors.New("payment registration held")
-	// ErrRegistrationCommitUncertain reports that durable work could not be acknowledged.
-	ErrRegistrationCommitUncertain = errors.New("payment registration commit uncertain")
+
+	errAssignmentLost   = errors.New("payment registration consumer: assignment lost")
+	errRetriesExhausted = errors.New("payment registration consumer: retries exhausted")
 
 	errCoordinatorUnavailable = errors.New(
 		"preflight Payment registration consumer: group coordinator unavailable",
@@ -146,6 +150,7 @@ type RegistrationWorker struct {
 	logger        *slog.Logger
 	assigned      *atomic.Bool
 	state         atomic.Int32
+	retryInitial  time.Duration
 }
 
 // NewWorker constructs the registration topic client without contacting Kafka.
@@ -268,6 +273,7 @@ func newRegistrationWorker(
 		commitFailure: settings.CommitFailure,
 		logger:        logger,
 		assigned:      assigned,
+		retryInitial:  retryInitial,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := factory.newInspector(baseOptions...)
@@ -391,10 +397,11 @@ func (worker *RegistrationWorker) Check(ctx context.Context) error {
 }
 
 // Run handles records in fetch order and acknowledges each durable result synchronously. It
-// commits each record only after it is handled or skipped as permanently malformed. An operation
-// failure holds the worker without a commit, so the record is redelivered after a restart. A
-// detected log truncation logs one fixed warning, any other fetch error logs one fixed error, and
-// polling continues.
+// commits each record only after it is handled or skipped as permanently malformed. A failed
+// operation or commit is retried up to three
+// times with backoff and then skipped, so the process keeps running. A
+// record from another topic stops the worker. A detected log truncation logs one fixed warning,
+// any other fetch error logs one fixed error, and polling continues.
 func (worker *RegistrationWorker) Run(ctx context.Context) error {
 	if worker == nil || worker.client == nil {
 		return errors.New("run Payment registration consumer: preflight is required")
@@ -427,63 +434,133 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 			}
 		}
 		for _, record := range result.records {
-			recordCtx := ctx
-			if worker.propagator != nil {
-				recordCtx = worker.propagator.Extract(
-					ctx,
-					kafkaHeaderCarrier(record.Headers),
-				)
-			}
-			finish := func(context.Context, string, error) {}
-			if worker.observe != nil {
-				recordCtx, finish = worker.observe(recordCtx)
-			}
 			if record.Topic != worker.topic {
+				recordCtx, finish := worker.start(ctx, record)
 				worker.client.AllowRebalance()
 				worker.state.Store(workerFailed)
-				failure := ErrRegistrationHeld
-				finish(recordCtx, "error", failure)
-				return failure
-			}
-			outcome := "success"
-			registration, err := decodeRegistration(record.Key, record.Value)
-			if err != nil {
-				outcome = "malformed"
-				worker.logger.WarnContext(
-					recordCtx,
-					"malformed policy event skipped",
-				)
-			} else if err := worker.registrations.RegisterPolicy(
-				recordCtx,
-				registration,
-			); err != nil {
-				worker.client.AllowRebalance()
-				if ctx.Err() != nil {
-					finish(recordCtx, "cancelled", ctx.Err())
-					return nil
-				}
-				worker.state.Store(workerFailed)
-				finish(recordCtx, "error", err)
+				finish(recordCtx, "error", ErrRegistrationHeld)
 				return ErrRegistrationHeld
 			}
-			if err := worker.client.CommitRecords(recordCtx, record); err != nil {
-				worker.client.AllowRebalance()
-				if ctx.Err() != nil {
-					finish(recordCtx, "cancelled", ctx.Err())
-					return nil
-				}
-				worker.state.Store(workerFailed)
-				if worker.commitFailure != nil {
-					worker.commitFailure(recordCtx)
-				}
-				finish(recordCtx, "error", err)
-				return ErrRegistrationCommitUncertain
+			// A record that is not committed must not be followed by a later commit, so a lost
+			// assignment drops the rest of the batch and the next owner receives it again.
+			if err := worker.process(ctx, record); err != nil {
+				break
 			}
-			finish(recordCtx, outcome, err)
 		}
 		worker.client.AllowRebalance()
 	}
 	return nil
+}
+
+// process handles and commits one record. A failed attempt is retried up to maxRetries times, unless the
+// worker stops or the partition is no longer assigned. A record whose handling still fails is
+// skipped, and a commit that still fails is given up; the next commit covers its offset.
+func (worker *RegistrationWorker) process(ctx context.Context, record *kgo.Record) error {
+	registration, decodeErr := decodeRegistration(record.Key, record.Value)
+	handled := false
+	for retry := 1; ; retry++ {
+		if worker.assigned != nil && !worker.assigned.Load() {
+			return errAssignmentLost
+		}
+		if worker.attempt(ctx, record, registration, decodeErr, &handled) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if retry > maxRetries {
+			if !handled {
+				worker.skip(ctx, record)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			worker.cancelled(ctx, record)
+			return ctx.Err()
+		case <-time.After(retryDelay(worker.retryInitial, retry)):
+		}
+	}
+}
+
+// attempt registers the record once, unless an earlier attempt already did, and commits it. It
+// reports whether the record is committed.
+func (worker *RegistrationWorker) attempt(
+	ctx context.Context,
+	record *kgo.Record,
+	registration application.PolicyRegistration,
+	decodeErr error,
+	handled *bool,
+) bool {
+	recordCtx, finish := worker.start(ctx, record)
+	outcome := "success"
+	if decodeErr != nil {
+		outcome = "malformed"
+		if !*handled {
+			worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
+		}
+	} else if !*handled {
+		if err := worker.registrations.RegisterPolicy(recordCtx, registration); err != nil {
+			if ctx.Err() != nil {
+				finish(recordCtx, "cancelled", ctx.Err())
+				return false
+			}
+			finish(recordCtx, "error", err)
+			return false
+		}
+	}
+	*handled = true
+	if err := worker.client.CommitRecords(recordCtx, record); err != nil {
+		if ctx.Err() != nil {
+			finish(recordCtx, "cancelled", ctx.Err())
+			return false
+		}
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx)
+		}
+		finish(recordCtx, "error", err)
+		return false
+	}
+	finish(recordCtx, outcome, decodeErr)
+	return true
+}
+
+func (worker *RegistrationWorker) start(
+	ctx context.Context,
+	record *kgo.Record,
+) (context.Context, func(context.Context, string, error)) {
+	recordCtx := ctx
+	if worker.propagator != nil {
+		recordCtx = worker.propagator.Extract(ctx, kafkaHeaderCarrier(record.Headers))
+	}
+	if worker.observe == nil {
+		return recordCtx, func(context.Context, string, error) {}
+	}
+	return worker.observe(recordCtx)
+}
+
+// cancelled records a shutdown that interrupted the wait before the next attempt.
+func (worker *RegistrationWorker) cancelled(ctx context.Context, record *kgo.Record) {
+	recordCtx, finish := worker.start(ctx, record)
+	finish(recordCtx, "cancelled", ctx.Err())
+}
+
+// skip commits a record whose handling failed on every retry, so the next record can be handled.
+// The skipped policy is repaired from Policy, the system of record.
+func (worker *RegistrationWorker) skip(ctx context.Context, record *kgo.Record) {
+	recordCtx, finish := worker.start(ctx, record)
+	worker.logger.ErrorContext(recordCtx, "policy event skipped after retries")
+	if err := worker.client.CommitRecords(recordCtx, record); err != nil && ctx.Err() == nil {
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx)
+		}
+	}
+	finish(recordCtx, "exhausted", errRetriesExhausted)
+}
+
+// retryDelay is the wait before a retry: 1, 2 and 4 times the initial delay.
+func retryDelay(initial time.Duration, retry int) time.Duration {
+	return initial << (retry - 1)
 }
 
 // Shutdown releases blocked rebalances and closes without committing fetched offsets.

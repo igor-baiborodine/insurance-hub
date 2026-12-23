@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -107,38 +106,54 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	}
 	assertPrivateReads(t, ctx, store, first.accountNumber)
 
-	t.Run("database rollback retains progress before acknowledgement", func(t *testing.T) {
-		// given
-		rollback := changedPolicyNumber(registration, "SYN-442-ROLLBACK")
-		database.Exec(
-			t,
-			ctx,
-			"REVOKE INSERT ON public.accounting_entry FROM go_payment_writer",
-		)
-		produce(t, ctx, kafka.client, rollback)
-		worker := qualificationWorker(t, kafka, registrations, observer)
+	t.Run(
+		"database failure is retried in place and recovers without a restart",
+		func(t *testing.T) {
+			// given
+			rollback := changedPolicyNumber(registration, "SYN-442-ROLLBACK")
+			database.Exec(
+				t,
+				ctx,
+				"REVOKE INSERT ON public.accounting_entry FROM go_payment_writer",
+			)
+			produce(t, ctx, kafka.client, rollback)
+			recorder := &recordingOperation{next: registrations}
+			worker := qualificationWorker(t, kafka, recorder, observer)
+			if err := worker.Preflight(ctx); err != nil {
+				t.Fatal(err)
+			}
+			runCtx, cancelRun := context.WithCancel(ctx)
+			result := make(chan error, 1)
+			go func() { result <- worker.Run(runCtx) }()
 
-		// when
-		runErr := runWorker(t, ctx, worker)
-		committed := readOffset(t, ctx, kafka.client)
-		database.Exec(
-			t,
-			ctx,
-			"GRANT INSERT ON public.accounting_entry TO go_payment_writer",
-		)
+			// when
+			waitForAttempts(t, ctx, recorder, 2)
+			committed := readOffset(t, ctx, kafka.client)
+			failedCounts := readRegistrationCounts(t, ctx, database, rollback.Key)
+			database.Exec(
+				t,
+				ctx,
+				"GRANT INSERT ON public.accounting_entry TO go_payment_writer",
+			)
+			waitForOffset(t, ctx, kafka.client, 2)
+			cancelRun()
+			runErr := receiveWorkerResult(t, ctx, result)
+			shutdownWorker(t, worker)
 
-		// then
-		if !errors.Is(runErr, paymentkafka.ErrRegistrationHeld) {
-			t.Fatalf("rollback worker error = %v", runErr)
-		}
-		if committed != 1 {
-			t.Fatalf("rollback committed offset = %d, want 1", committed)
-		}
-		assertRegistrationCounts(t, ctx, database, rollback.Key, 0, 0)
-		retry := qualificationWorker(t, kafka, registrations, observer)
-		runWorkerUntilOffset(t, ctx, retry, kafka.client, 2)
-		assertRegistrationCounts(t, ctx, database, rollback.Key, 1, 1)
-	})
+			// then
+			if runErr != nil {
+				t.Fatalf("recovered worker error = %v, want nil", runErr)
+			}
+			if committed != 1 || failedCounts != [2]int{0, 0} {
+				t.Fatalf(
+					"while failing = committed:%d counts:%v, want 1 and none",
+					committed,
+					failedCounts,
+				)
+			}
+			assertRegistrationCounts(t, ctx, database, rollback.Key, 1, 1)
+		},
+	)
 
 	t.Run(
 		"restart after database commit preserves identity before acknowledgement",
@@ -203,8 +218,9 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		if err := worker.Preflight(ctx); err != nil {
 			t.Fatal(err)
 		}
+		runCtx, cancelRun := context.WithCancel(ctx)
 		runResult := make(chan error, 1)
-		go func() { runResult <- worker.Run(ctx) }()
+		go func() { runResult <- worker.Run(runCtx) }()
 		select {
 		case <-started:
 		case <-ctx.Done():
@@ -225,8 +241,11 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 			close(rebalanceResult)
 		}()
 
-		// when
+		// when: the conflicting registration keeps failing, so the worker retries it in place and
+		// holds the partition until it shuts down.
 		close(release)
+		waitForBlockedAttempts(t, ctx, operation, 2)
+		cancelRun()
 		runErr := receiveWorkerResult(t, ctx, runResult)
 		shutdownWorker(t, worker)
 		var reassigned []*kgo.Record
@@ -241,8 +260,8 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		waitForInactiveGroup(t, ctx, kafka.client)
 
 		// then
-		if !errors.Is(runErr, paymentkafka.ErrRegistrationHeld) {
-			t.Fatalf("held worker error = %v", runErr)
+		if runErr != nil {
+			t.Fatalf("retrying worker error after shutdown = %v, want nil", runErr)
 		}
 		if reassigned[0].Offset != 4 {
 			t.Fatalf("reassigned first offset = %d, want 4", reassigned[0].Offset)
@@ -251,20 +270,21 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		assertRegistrationCounts(t, ctx, database, later.Key, 0, 0)
 		recorder := &recordingOperation{next: registrations}
 		restarted := qualificationWorker(t, kafka, recorder, observer)
-		if err := runWorker(t, ctx, restarted); !errors.Is(
-			err,
-			paymentkafka.ErrRegistrationHeld,
-		) {
-			t.Fatalf("restarted held worker error = %v", err)
+		if err := runWorkerUntil(t, ctx, restarted, func() bool {
+			return len(recorder.premiums()) >= 2
+		}); err != nil {
+			t.Fatalf("restarted retrying worker error = %v", err)
 		}
 		assertOffset(t, ctx, kafka.client, 4)
-		// Only the held record at the committed offset is handled: the restart resumes from
-		// committed progress and replays none of offsets 0-3.
-		if premiums := recorder.premiums(); !slices.Equal(premiums, []string{"121.00"}) {
-			t.Fatalf(
-				"restarted worker handled premiums %v, want only the held record",
-				premiums,
-			)
+		// Only the held record at the committed offset is handled, and retried: the restart
+		// resumes from committed progress and replays none of offsets 0-3.
+		for _, premium := range recorder.premiums() {
+			if premium != "121.00" {
+				t.Fatalf(
+					"restarted worker handled premiums %v, want only the held record",
+					recorder.premiums(),
+				)
+			}
 		}
 	})
 
@@ -277,12 +297,14 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		kafka.logs.Reset()
 		worker := qualificationWorker(t, kafka, registrations, observer)
 
-		// when
-		runErr := runWorker(t, ctx, worker)
+		// when: the replay stops at the conflicting registration at offset 4, which is retried
+		runErr := runWorkerUntil(t, ctx, worker, func() bool {
+			return readOffset(t, ctx, kafka.client) == 4
+		})
 
 		// then
-		if !errors.Is(runErr, paymentkafka.ErrRegistrationHeld) {
-			t.Fatalf("replayed worker error = %v, want the held record", runErr)
+		if runErr != nil {
+			t.Fatalf("replayed worker error = %v, want nil after shutdown", runErr)
 		}
 		assertOffset(t, ctx, kafka.client, 4)
 		if replayed := readRegistration(
@@ -418,10 +440,12 @@ func (operation *recordingOperation) premiums() []string {
 }
 
 type blockingFailure struct {
-	next    registrationOperation
-	started chan<- struct{}
-	release <-chan struct{}
-	once    sync.Once
+	next     registrationOperation
+	started  chan<- struct{}
+	release  <-chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	failures int
 }
 
 func (operation *blockingFailure) RegisterPolicy(
@@ -438,7 +462,32 @@ func (operation *blockingFailure) RegisterPolicy(
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	operation.mu.Lock()
+	operation.failures++
+	operation.mu.Unlock()
 	return err
+}
+
+func (operation *blockingFailure) failed() int {
+	operation.mu.Lock()
+	defer operation.mu.Unlock()
+	return operation.failures
+}
+
+func waitForBlockedAttempts(
+	t *testing.T,
+	ctx context.Context,
+	operation *blockingFailure,
+	count int,
+) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for operation.failed() < count {
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			t.Fatalf("failed attempts = %d, want %d", operation.failed(), count)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func qualificationWorker(
@@ -468,18 +517,48 @@ func qualificationWorker(
 	return worker
 }
 
-func runWorker(
+// runWorkerUntil runs the worker until the condition holds, then shuts it down and returns Run's
+// result.
+func runWorkerUntil(
 	t *testing.T,
 	ctx context.Context,
 	worker *paymentkafka.RegistrationWorker,
+	condition func() bool,
 ) error {
 	t.Helper()
 	if err := worker.Preflight(ctx); err != nil {
 		t.Fatal(err)
 	}
-	err := worker.Run(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	result := make(chan error, 1)
+	go func() { result <- worker.Run(runCtx) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for !condition() {
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			cancel()
+			t.Fatal("worker did not reach the expected state")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	err := receiveWorkerResult(t, ctx, result)
 	shutdownWorker(t, worker)
 	return err
+}
+
+func waitForAttempts(t *testing.T, ctx context.Context, recorder *recordingOperation, count int) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for len(recorder.premiums()) < count {
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			t.Fatalf(
+				"registration attempts = %d, want %d",
+				len(recorder.premiums()),
+				count,
+			)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func runWorkerUntilOffset(
@@ -771,14 +850,12 @@ GROUP BY a.id, a.policy_account_number, a.registered_premium, a.registered_cover
 	return result
 }
 
-func assertRegistrationCounts(
+func readRegistrationCounts(
 	t *testing.T,
 	ctx context.Context,
 	fixture *postgresfixture.Fixture,
 	policyNumber string,
-	wantAccounts int,
-	wantEntries int,
-) {
+) [2]int {
 	t.Helper()
 	var accounts, entries int
 	err := fixture.Admin.QueryRow(ctx, `
@@ -789,6 +866,20 @@ WHERE a.policy_number = $1`, policyNumber).Scan(&accounts, &entries)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return [2]int{accounts, entries}
+}
+
+func assertRegistrationCounts(
+	t *testing.T,
+	ctx context.Context,
+	fixture *postgresfixture.Fixture,
+	policyNumber string,
+	wantAccounts int,
+	wantEntries int,
+) {
+	t.Helper()
+	counts := readRegistrationCounts(t, ctx, fixture, policyNumber)
+	accounts, entries := counts[0], counts[1]
 	if accounts != wantAccounts || entries != wantEntries {
 		t.Fatalf(
 			"registration counts = (%d, %d), want (%d, %d)",
