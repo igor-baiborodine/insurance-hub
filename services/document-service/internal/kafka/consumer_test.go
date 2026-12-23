@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -285,6 +286,44 @@ func TestWorker_HandlerFailureHoldsRecordWithoutCommit(t *testing.T) {
 	}
 	if outcome != "error" {
 		t.Fatalf("outcome = %q, want error", outcome)
+	}
+}
+
+func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
+	// given
+	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
+	}}}}
+	var logs bytes.Buffer
+	worker := newWorker(client, &fakeGenerator{execute: func(
+		context.Context,
+		domain.PolicyRegistration,
+	) (application.GenerationResult, error) {
+		return application.GenerationResult{}, fmt.Errorf(
+			"render policy document: %w",
+			context.DeadlineExceeded,
+		)
+	}}, slog.New(slog.NewTextHandler(&logs, nil)))
+	var outcome string
+	worker.observe = func(ctx context.Context, _ string) (
+		context.Context,
+		func(context.Context, string, error),
+	) {
+		return ctx, func(_ context.Context, got string, _ error) { outcome = got }
+	}
+
+	// when
+	err := worker.Run(context.Background())
+
+	// then
+	if !errors.Is(err, ErrRegistrationHeld) || client.commitCount() != 0 {
+		t.Fatalf("Run() = %v, commits = %d", err, client.commitCount())
+	}
+	if outcome != "error" {
+		t.Fatalf("outcome = %q, want error", outcome)
+	}
+	if strings.Count(logs.String(), "policy document generation failed") != 1 {
+		t.Fatalf("logs = %q, want one fixed handling-failure error", logs.String())
 	}
 }
 
