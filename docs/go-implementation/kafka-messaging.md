@@ -136,6 +136,13 @@ Rules for the topic resources:
   the Topic Operator still runs. It clears the finalizer of a `KafkaTopic` that the operator can no
   longer process, then removes the cluster and its storage. After a purge, `make kafka-deploy` and
   `make kafka-topics-deploy` recreate empty topics.
+- Do not delete the Kafka cluster while Go services that use it are deployed. The cluster owns its
+  CA Secrets, so `make kafka-delete` and `make kafka-purge` remove them, and the redeployed cluster
+  issues a new cluster CA. Every deployed service's CA copy is then stale: the service fails TLS to
+  the brokers and stays unready, and its resource administration refuses to overwrite a differing
+  copy. If a deletion is unavoidable, then for each such service, delete its
+  `<environment>-<service>-kafka-ca` Secret, run its confirmed resource ensure (Dashboard: its
+  registration ensure) to copy the new CA, and restart its Pod.
 - No client creates a topic. No client requests topic auto-creation, and a consumer does not
   become ready while its topic is missing.
 
@@ -384,7 +391,8 @@ through that diagnosis.
   and group settings. Neither is broker-enforced authorization.
 - Each service mounts its own copy of the cluster CA, `<environment>-<service>-kafka-ca`, created
   from `<environment>-kafka-cluster-ca-cert` by the service's resource administration, or by
-  Dashboard's registration administration. Only the public `ca.crt` is used.
+  Dashboard's registration administration. Only the public `ca.crt` is used. A new cluster CA,
+  after the cluster is deleted and redeployed, makes every copy stale (see the topic rules).
 - No credential, Secret value or event payload appears in targets, logs or evidence.
 
 ## Testing
