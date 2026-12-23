@@ -230,7 +230,7 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 	if committed != end || end != 4 {
 		t.Fatalf("committed offset = %d, log end = %d, want both 4", committed, end)
 	}
-	verifyHandlerFailureHoldsCommit(
+	verifyHandlerFailureRetriesWithoutCommit(
 		t, ctx, producer, writerClient, httpClient, environment, oracle.Events.Registration,
 	)
 	_, end = eventGroupPosition(t, ctx, producer, environment.Topic, environment.ConsumerGroup)
@@ -409,7 +409,7 @@ func (projection *failingProjection) waitForCalls(t *testing.T, count int) {
 	t.Fatalf("projection calls did not reach %d", count)
 }
 
-func verifyHandlerFailureHoldsCommit(
+func verifyHandlerFailureRetriesWithoutCommit(
 	t *testing.T,
 	ctx context.Context,
 	producer *kgo.Client,
@@ -441,24 +441,24 @@ func verifyHandlerFailureHoldsCommit(
 		cancelWorker()
 		t.Fatal(err)
 	}
-	projection.waitForCalls(t, 1)
-	if err := <-result; !errors.Is(err, dashboardkafka.ErrRegistrationHeld) {
-		cancelWorker()
-		t.Fatalf("failed projection result = %v, want held", err)
-	}
+	// The worker retries the failed record in place instead of stopping.
+	projection.waitForCalls(t, 2)
 	cancelWorker()
-	projection.mu.Lock()
-	calls, numbers := projection.calls, slices.Clone(projection.numbers)
-	projection.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("held worker projected %d records, want 1", calls)
+	if err := <-result; err != nil {
+		t.Fatalf("retrying worker result after shutdown = %v, want nil", err)
 	}
-	// The group is committed at offset 4, so a resumed worker starts at SYN-FAIL-1, not offset 0.
-	if !slices.Equal(numbers, []string{"SYN-FAIL-1"}) {
-		t.Fatalf(
-			"held worker received %v, want the record at the committed offset",
-			numbers,
-		)
+	projection.mu.Lock()
+	numbers := slices.Clone(projection.numbers)
+	projection.mu.Unlock()
+	// The group is committed at offset 4, so every attempt is SYN-FAIL-1, not offset 0, and
+	// SYN-FAIL-2 is never reached while SYN-FAIL-1 fails.
+	for _, number := range numbers {
+		if number != "SYN-FAIL-1" {
+			t.Fatalf(
+				"retrying worker received %v, want only the committed-offset record",
+				numbers,
+			)
+		}
 	}
 	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := worker.Shutdown(shutdownContext); err != nil {

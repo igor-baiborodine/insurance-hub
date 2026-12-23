@@ -301,8 +301,9 @@ For request errors or latency, verify the minimum 20-request gate, then correlat
 and Elasticsearch duration. Elasticsearch alerts require at least 20 operations. Event-failure
 alerts require ten completions and an enabled worker; stall requires enabled state and in-flight
 age above 30 seconds for two minutes. Commit failure fires on any five-minute increase; the
-counter starts at zero for `registered`, and because a commit failure stops the worker, that
-baseline lets the alert see the first failure. Resource, availability, telemetry
+counter starts at zero for `registered`, so the alert sees the first failure. A failed projection
+or commit is retried in place with a backoff of 250 ms doubling to 30 s, and the service keeps
+running; each failed attempt counts as an `error` outcome. Resource, availability, telemetry
 absence/delivery/backlog and restart responses follow their accepted windows in
 `acceptance.json`.
 

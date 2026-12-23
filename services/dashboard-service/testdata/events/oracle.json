@@ -61,7 +61,7 @@
     {
       "id": "C05-E06",
       "sequence": ["two-record-batch", "writer-failure", "inspect-offsets-and-documents"],
-      "expected": "a writer failure holds the worker without committing the failed record, and a restart redelivers it"
+      "expected": "a writer failure is retried in place without committing the failed record or reaching the next one, and a worker that resumes after shutdown starts at the failed record"
     },
     {
       "id": "C05-E07",
