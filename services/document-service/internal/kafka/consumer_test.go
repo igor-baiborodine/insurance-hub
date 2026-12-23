@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -288,6 +289,93 @@ func TestWorker_HandlerFailureHoldsRecordWithoutCommit(t *testing.T) {
 	}
 }
 
+func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
+	// given
+	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
+		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
+	}}}}
+	var logs bytes.Buffer
+	worker := newWorker(client, &fakeGenerator{execute: func(
+		context.Context,
+		domain.PolicyRegistration,
+	) (application.GenerationResult, error) {
+		return application.GenerationResult{}, fmt.Errorf(
+			"render policy document: %w",
+			context.DeadlineExceeded,
+		)
+	}}, slog.New(slog.NewTextHandler(&logs, nil)))
+	var outcome string
+	worker.observe = func(ctx context.Context, _ string) (
+		context.Context,
+		func(context.Context, string, error),
+	) {
+		return ctx, func(_ context.Context, got string, _ error) { outcome = got }
+	}
+
+	// when
+	err := worker.Run(context.Background())
+
+	// then
+	if !errors.Is(err, ErrRegistrationHeld) || client.commitCount() != 0 {
+		t.Fatalf("Run() = %v, commits = %d", err, client.commitCount())
+	}
+	if outcome != "error" {
+		t.Fatalf("outcome = %q, want error", outcome)
+	}
+	if strings.Count(logs.String(), "policy document generation failed") != 1 {
+		t.Fatalf("logs = %q, want one fixed handling-failure error", logs.String())
+	}
+}
+
+func TestWorker_FetchErrorLogsFixedErrorAndKeepsRunning(t *testing.T) {
+	// given
+	ctx, cancel := context.WithCancel(context.Background())
+	sentinel := "SENTINEL-550-FETCH"
+	client := &fakeClient{polls: []pollResult{
+		{errors: []error{errors.New(sentinel)}},
+		{
+			records: []*kgo.Record{
+				{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
+			},
+		},
+	}}
+	generated := 0
+	generator := &fakeGenerator{execute: func(
+		context.Context,
+		domain.PolicyRegistration,
+	) (application.GenerationResult, error) {
+		generated++
+		cancel()
+		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
+	}}
+	var output bytes.Buffer
+	worker := newWorker(client, generator, slog.New(slog.NewTextHandler(&output, nil)))
+
+	// when
+	err := worker.Run(ctx)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if generated != 1 || client.commitCount() != 1 {
+		t.Fatalf(
+			"after fetch error = generated:%d commits:%d, want the next record handled",
+			generated,
+			client.commitCount(),
+		)
+	}
+	logs := output.String()
+	if strings.Count(logs, "policy event fetch failed") != 1 ||
+		strings.Contains(logs, "kafka data loss detected") {
+		t.Fatalf("fetch error logs = %q, want one fixed error", logs)
+	}
+	for _, private := range []string{sentinel, "SYN-363"} {
+		if strings.Contains(logs, private) {
+			t.Fatalf("fetch error log exposes %q", private)
+		}
+	}
+}
+
 func TestWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
 	// given
 	ctx, cancel := context.WithCancel(context.Background())
@@ -375,10 +463,11 @@ func TestWorker_CheckRequiresReachableKafkaAndStableAssignment(t *testing.T) {
 	t.Run("Kafka unavailable", func(t *testing.T) {
 		// given
 		client := &fakeClient{pingErr: errors.New("private broker failure")}
+		var output bytes.Buffer
 		worker := newWorker(
 			client,
 			&fakeGenerator{},
-			slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+			slog.New(slog.NewTextHandler(&output, nil)),
 		)
 		// when
 		err := worker.Check(context.Background())
@@ -386,6 +475,16 @@ func TestWorker_CheckRequiresReachableKafkaAndStableAssignment(t *testing.T) {
 		// then
 		if err == nil || !strings.Contains(err.Error(), "Kafka unavailable") {
 			t.Fatalf("readiness error = %v", err)
+		}
+		logs := output.String()
+		failures := strings.Count(logs, "policy event worker readiness failed")
+		reasons := strings.Count(logs, "reason=kafka_unavailable")
+		if failures != 1 || reasons != 1 ||
+			strings.Contains(logs, "private broker failure") {
+			t.Fatalf(
+				"readiness logs = %q, want one fixed kafka_unavailable reason",
+				logs,
+			)
 		}
 	})
 
