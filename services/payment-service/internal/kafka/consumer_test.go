@@ -1448,10 +1448,7 @@ func TestDecodeRegistration_RejectsInvalidContract(t *testing.T) {
 
 func policyRegistrationFixture(t *testing.T) ([]byte, []byte) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(
-		"..", "..", "..", "policy-service", "testdata", "events",
-		"consumer-compatibility.json",
-	))
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "events", "oracle.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1466,7 +1463,7 @@ func policyRegistrationFixture(t *testing.T) ([]byte, []byte) {
 	}
 	registration, ok := fixture.Events["registration"]
 	if !ok {
-		t.Fatal("Policy compatibility fixture has no registration event")
+		t.Fatal("registration oracle has no registration event")
 	}
 	return []byte(registration.Key), registration.Value
 }
