@@ -978,14 +978,15 @@ def _http(url: str, body: bytes | None = None) -> tuple[int, bytes]:
         return error.code, error.read()
 
 
-def validate_deployed_search(status: int, body: bytes) -> None:
+def validate_deployed_search(status: int, body: bytes, *, require_results: bool = True) -> None:
+    """Check the search contract; a live index may be empty, a seeded fixture may not."""
     try:
         response = json.loads(body)
     except json.JSONDecodeError as error:
         raise DeploymentError("deployed search response is malformed") from error
-    policies = response.get("policies", []) if isinstance(response, dict) else None
+    policies = response.get("policies") if isinstance(response, dict) else None
     require(
-        status == 200 and isinstance(policies, list) and bool(policies),
+        status == 200 and isinstance(policies, list) and (bool(policies) or not require_results),
         "deployed search differs",
     )
 
@@ -1027,7 +1028,7 @@ def verify(target: Target, items: list[dict[str, Any]]) -> None:
         else:
             raise DeploymentError("deployed readiness was not reachable")
         status, body = _http(f"http://127.0.0.1:{http_port}/policies?q=Synthetic%20Person")
-        validate_deployed_search(status, body)
+        validate_deployed_search(status, body, require_results=False)
 
 
 def stop(target: Target, _items: list[dict[str, Any]]) -> None:

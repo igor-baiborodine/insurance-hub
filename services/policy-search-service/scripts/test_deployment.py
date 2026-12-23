@@ -196,6 +196,19 @@ def test_deployed_search_requires_nonempty_canonical_results() -> None:
             checks.validate_deployed_search(200, body)
 
 
+def test_live_search_accepts_an_empty_index_but_not_a_broken_response() -> None:
+    # given
+    empty = b'{"policies":[]}'
+
+    # when
+    checks.validate_deployed_search(200, empty, require_results=False)
+
+    # then
+    for status, body in ((200, b"{}"), (500, empty), (200, b'{"policies":{}}')):
+        with pytest.raises(checks.DeploymentError, match="deployed search differs"):
+            checks.validate_deployed_search(status, body, require_results=False)
+
+
 def test_target_renders_steady_state_contract() -> None:
     target = object.__new__(checks.Target)
     target.environment = "local-dev"
