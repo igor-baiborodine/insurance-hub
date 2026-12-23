@@ -161,3 +161,35 @@ def test_inspect_image_contract_rejects_wrong_configured_ports(
 
     with pytest.raises(image.ImageError, match="exposed ports"):
         image.inspect_image_contract(config, environment)
+
+
+def test_wait_for_liveness_retries_reset_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    # given
+    attempts: list[str] = []
+
+    class Response:
+        status = 200
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b"ok"
+
+    def fake_urlopen(url: str, timeout: float) -> Response:
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return Response()
+
+    monkeypatch.setattr(image.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(image.time, "sleep", lambda _seconds: None)
+
+    # when
+    image.wait_for_liveness("http://127.0.0.1:1/livez", b"ok")
+
+    # then
+    assert len(attempts) == 2

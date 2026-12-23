@@ -216,7 +216,7 @@ def wait_for_liveness(url: str, expected: bytes, deadline_seconds: float = 30) -
                 if response.status == 200 and body == expected:
                     return
                 last_status = f"HTTP {response.status} body={body!r}"
-        except (urllib.error.URLError, TimeoutError) as error:
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
             last_status = type(error).__name__
         time.sleep(0.1)
     raise ImageError(f"image liveness exceeded {deadline_seconds:g}s: {last_status}")
