@@ -219,6 +219,7 @@ def deploy_operator(kube: Kubernetes, operator: str) -> None:
         return
     if operator == "kafka":
         kube.ensure_namespace("kafka-system")
+        kube.ensure_namespace(kube.target.data_namespace)
         kube.commands.run(
             ["helm", "repo", "add", "strimzi", "https://strimzi.io/charts/", "--force-update"],
             timeout=120,
