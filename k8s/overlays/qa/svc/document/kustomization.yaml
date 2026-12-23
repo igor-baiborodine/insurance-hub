@@ -12,8 +12,8 @@ resources:
 images:
   - name: insurance-hub-document-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/document-api
-    newTag: 1.5.5
-    digest: sha256:9077a601776026d9019a738751b22482b74b1b16f1ab197f7c164d779180d473
+    newTag: 1.5.6
+    digest: sha256:fddcf1afeff1dfcc8a6b4dcfa7a0c3457d38b1655498099678e7c28d858854b5
 configMapGenerator:
   - name: document-config
     behavior: merge
@@ -21,7 +21,7 @@ configMapGenerator:
       - OTEL_ENABLED=true
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - DEPLOYMENT_ENVIRONMENT=qa
-      - SERVICE_VERSION=git-3e3e613bed3d
+      - SERVICE_VERSION=git-a41e5a8be845
       - MINIO_CA_FILE=/etc/document-service/minio/ca.crt
       - EVENT_WORKERS_ENABLED=true
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
