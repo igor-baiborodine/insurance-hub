@@ -314,22 +314,12 @@ func run(
 		settings.ProbeTimeout,
 		deps.preflight,
 	); err != nil {
-		logger.ErrorContext(
-			context.Background(),
-			"event worker startup failed",
-			slog.String("reason", "preflight_failed"),
-		)
 		return fail(fmt.Errorf("run service: event workers not startable: %w", err))
 	}
 	runtime.startWorkers(ctx)
 	// The first group assignment can outlast one probe, so it uses the startup budget.
 	err = runtime.checkWorkers(startupCtx)
 	if err != nil {
-		logger.ErrorContext(
-			context.Background(),
-			"event worker startup failed",
-			slog.String("reason", "dependency_check_failed"),
-		)
 		return fail(fmt.Errorf("run service: event workers not ready: %w", err))
 	}
 	if len(runtime.workers) > 0 {

@@ -225,8 +225,7 @@ without a database constraint.
 
 Policy Search's two workers share one group, so it runs one preflight for both topics before either
 worker creates its consumer; a worker that joined first would otherwise make the group look active
-to the second. A running instance therefore shows two group members, one per worker. A failed
-preflight logs `event worker startup failed` with the fixed reason `preflight_failed`. With
+to the second. A running instance therefore shows two group members, one per worker. With
 `Recreate`, the new Pod never has to win the partitions from an old Pod that is still a member;
 search requests fail while the Pod is replaced.
 
@@ -361,16 +360,12 @@ Policy alerts on publication failures and on broker readiness.
 
 Logs, metric labels and spans never carry an event body, topic, group, partition, offset, policy or
 customer value, credential or raw error. Every consumer continues the producer's trace from the
-record headers.
+record headers. A failed startup preflight stops the service with `service failed`, whose error
+carries the fixed preflight reason, such as `group is not inactive`.
 
-Two diagnostics are service-specific:
-
-- A handling failure logs one fixed error: `policy event projection failed` in Policy Search and
-  Dashboard, `policy document generation failed` in Document, and
-  `policy account registration failed` in Payment.
-- A failed startup preflight logs `event worker startup failed` with the reason `preflight_failed`
-  in Policy Search. Dashboard, Payment and Document stop with `service failed`, whose error carries
-  the fixed preflight reason, such as `group is not inactive`.
+A handling failure logs one fixed error, named after the service's handling: `policy event
+projection failed` in Policy Search and Dashboard, `policy document generation failed` in
+Document, and `policy account registration failed` in Payment.
 
 To inspect a group's progress, describe only that group from a broker Pod over the plain listener:
 

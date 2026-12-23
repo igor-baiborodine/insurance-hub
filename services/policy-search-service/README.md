@@ -479,8 +479,8 @@ When event workers are enabled, composition checks the dedicated writer, then ru
 preflight for both workers, because they share one group: each topic must exist, with
 auto-creation disabled, and the group must have no active member. A group that does not exist yet
 counts as inactive, and a retriable coordinator error is retried every 250 ms within
-`PROBE_TIMEOUT`. A failed preflight logs `event worker startup failed` with the fixed reason
-`preflight_failed` and stops startup before either worker creates its consumer. Composition then
+`PROBE_TIMEOUT`. A failed preflight stops startup before either worker creates its consumer, and
+the service exits with `service failed`, whose error carries the fixed preflight reason. Composition then
 starts one synchronous worker per topic and requires Kafka reachability and an assignment for both
 workers. Each
 worker decodes the existing envelope and invokes the same projection use case; the dedicated
