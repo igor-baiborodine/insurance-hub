@@ -366,8 +366,8 @@ record headers.
 Two diagnostics are service-specific:
 
 - A handling failure logs one fixed error: `policy event projection failed` in Policy Search and
-  Dashboard, and `policy document generation failed` in Document. Payment logs no separate error;
-  its `policy registration completed` line carries the outcome `error`.
+  Dashboard, `policy document generation failed` in Document, and
+  `policy account registration failed` in Payment.
 - A failed startup preflight logs `event worker startup failed` with the reason `preflight_failed`
   in Policy Search. Dashboard, Payment and Document stop with `service failed`, whose error carries
   the fixed preflight reason, such as `group is not inactive`.

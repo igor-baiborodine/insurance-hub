@@ -325,9 +325,11 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		}
 		assertRegistrationCounts(t, ctx, database, "SYN-442-ROLLBACK", 1, 1)
 		logs := kafka.logs.String()
+		// The conflicting registration may log fixed handling failures before shutdown.
+		failures := strings.Count(logs, "policy account registration failed")
 		if strings.Count(logs, "kafka offset reset to earliest") != 1 ||
-			strings.Count(strings.TrimSpace(logs), "\n") != 0 {
-			t.Fatalf("reset logs = %q, want one fixed warning", logs)
+			strings.Count(strings.TrimSpace(logs), "\n") != failures {
+			t.Fatalf("reset logs = %q, want one fixed warning and fixed failures", logs)
 		}
 		for _, private := range []string{kafkaTopic, kafkaGroup, registration.Key, "1006"} {
 			if strings.Contains(logs, private) {
@@ -354,9 +356,11 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		// then
 		assertRegistrationCounts(t, ctx, database, belowStart.Key, 1, 1)
 		logs := kafka.logs.String()
+		// The conflicting registration may log fixed handling failures before shutdown.
+		failures := strings.Count(logs, "policy account registration failed")
 		if strings.Count(logs, "kafka offset reset to earliest") != 1 ||
-			strings.Count(strings.TrimSpace(logs), "\n") != 0 {
-			t.Fatalf("reset logs = %q, want one fixed warning", logs)
+			strings.Count(strings.TrimSpace(logs), "\n") != failures {
+			t.Fatalf("reset logs = %q, want one fixed warning and fixed failures", logs)
 		}
 		for _, private := range []string{kafkaTopic, kafkaGroup, belowStart.Key} {
 			if strings.Contains(logs, private) {
