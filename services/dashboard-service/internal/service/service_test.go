@@ -412,6 +412,75 @@ func TestRun_EnabledWorkerUsesExactSettingsAndBoundedLifecycle(t *testing.T) {
 	}
 }
 
+func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
+	// given
+	settings := testSettings(t)
+	caFile := t.TempDir() + "/ca.crt"
+	if err := os.WriteFile(caFile, []byte("test CA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings.Events = config.Events{
+		Enabled:         true,
+		Brokers:         []string{"kafka.example:9093"},
+		Group:           "dashboard-service",
+		RegisteredTopic: "policy-registered",
+		CAFile:          caFile,
+		Writer:          config.Elasticsearch{Index: "policy_stats", Timeout: time.Second},
+	}
+	settings.ProbeTimeout = 25 * time.Millisecond
+	settings.StartupTimeout = time.Second
+	search := &fakeSearch{}
+	worker := &delayedAssignmentWorker{delay: 100 * time.Millisecond}
+	deps := productionDependencies()
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return fakeTelemetry{}, nil
+	}
+	deps.newSearch = func(config.Elasticsearch, *time.Location) (salesReader, searchDependency, error) {
+		return search, search, nil
+	}
+	deps.newProjection = func(
+		config.Elasticsearch,
+		*telemetry.DependencyObserver,
+	) (projectionRuntime, error) {
+		return &fakeProjectionRuntime{}, nil
+	}
+	deps.newWorker = func(dashboardkafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+		return worker, nil
+	}
+	var listenerMu sync.Mutex
+	addresses := make([]string, 0, 3)
+	deps.listen = func(network, _ string) (net.Listener, error) {
+		listener, err := net.Listen(network, "127.0.0.1:0")
+		if err == nil {
+			listenerMu.Lock()
+			addresses = append(addresses, listener.Addr().String())
+			listenerMu.Unlock()
+		}
+		return listener, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	started := time.Now()
+	go func() { done <- run(ctx, settings, slog.Default(), deps) }()
+	_, _, healthAddress := waitForAddresses(t, &listenerMu, &addresses)
+
+	// when
+	waitForReady(t, healthAddress)
+
+	// then
+	if elapsed := time.Since(started); elapsed < worker.delay {
+		t.Fatalf(
+			"service became ready after %s, before assignment delay %s",
+			elapsed,
+			worker.delay,
+		)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRun_EnabledWorkerConstructionFailureCleansProjection(t *testing.T) {
 	settings := testSettings(t)
 	caFile := t.TempDir() + "/ca.crt"
@@ -565,6 +634,35 @@ func (worker *fakeEventWorker) Shutdown(ctx context.Context) error {
 	return ctx.Err()
 }
 
+type delayedAssignmentWorker struct {
+	delay    time.Duration
+	assigned atomic.Bool
+}
+
+func (*delayedAssignmentWorker) Preflight(context.Context) error { return nil }
+
+func (worker *delayedAssignmentWorker) Check(ctx context.Context) error {
+	if worker.assigned.Load() {
+		return nil
+	}
+	timer := time.NewTimer(worker.delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		worker.assigned.Store(true)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (*delayedAssignmentWorker) Run(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+func (*delayedAssignmentWorker) Shutdown(context.Context) error { return nil }
+
 type fakeTelemetry struct{}
 
 func (fakeTelemetry) MeterProvider() metric.MeterProvider  { return metricnoop.NewMeterProvider() }
@@ -655,7 +753,8 @@ func testSettings(t *testing.T) config.Config {
 			RequestTimeout: time.Second, ProbeTimeout: time.Second,
 			ShutdownTimeout: 3 * time.Second,
 		},
-		GRPC: kitconfig.DefaultGRPC(),
+		StartupTimeout: 5 * time.Second,
+		GRPC:           kitconfig.DefaultGRPC(),
 		HTTPServer: kitconfig.HTTPServer{
 			ReadHeaderTimeout: time.Second, ReadTimeout: 2 * time.Second,
 			WriteTimeout: 2 * time.Second, IdleTimeout: 2 * time.Second,

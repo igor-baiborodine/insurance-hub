@@ -29,6 +29,7 @@ const (
 	EnvWriterUsername           = "ELASTICSEARCH_WRITER_USERNAME"
 	EnvWriterPassword           = "ELASTICSEARCH_WRITER_PASSWORD"
 	EnvSalesTrendsTimeZone      = "SALES_TRENDS_TIME_ZONE"
+	EnvStartupTimeout           = "STARTUP_TIMEOUT"
 	defaultElasticsearchURL     = "http://127.0.0.1:9200"
 	defaultElasticsearchIndex   = "policy_stats"
 	defaultElasticsearchTimeout = 5 * time.Second
@@ -51,6 +52,7 @@ type Config struct {
 	Elasticsearch       Elasticsearch
 	Events              Events
 	SalesTrendsTimeZone *time.Location
+	StartupTimeout      time.Duration
 }
 
 // Elasticsearch contains the bounded read-only dependency settings.
@@ -202,6 +204,10 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	startupTimeout, err := kitconfig.LoadPositiveDuration(lookup, EnvStartupTimeout, "10s")
+	if err != nil {
+		return Config{}, err
+	}
 	grpc, err := kitconfig.LoadGRPC(lookup)
 	if err != nil {
 		return Config{}, err
@@ -317,6 +323,7 @@ func load(lookup lookupEnv) (Config, error) {
 		Elasticsearch:       elasticsearchSettings,
 		Events:              eventSettings,
 		SalesTrendsTimeZone: salesTrendsTimeZone,
+		StartupTimeout:      startupTimeout,
 		Telemetry:           telemetry,
 	}, nil
 }

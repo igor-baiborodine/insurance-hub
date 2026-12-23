@@ -247,9 +247,14 @@ func run(
 		settings.ExporterTimeout >= settings.ShutdownTimeout {
 		return errors.New("run service: shutdown budgets must be positive and reserved")
 	}
+	if settings.StartupTimeout <= 0 {
+		return errors.New("run service: startup timeout must be positive")
+	}
+	startupCtx, cancelStartup := context.WithTimeout(ctx, settings.StartupTimeout)
+	defer cancelStartup()
 
 	runtime := &runningService{}
-	provider, err := deps.newTelemetry(ctx, settings.ServiceName, settings.Telemetry)
+	provider, err := deps.newTelemetry(startupCtx, settings.ServiceName, settings.Telemetry)
 	if err != nil {
 		return fmt.Errorf("run service: %w", err)
 	}
@@ -358,7 +363,7 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
 	}
-	readyContext, cancelReady := context.WithTimeout(ctx, settings.ProbeTimeout)
+	readyContext, cancelReady := context.WithTimeout(startupCtx, settings.ProbeTimeout)
 	err = lifecycle.WaitForConnection(readyContext, runtime.connection)
 	if err == nil {
 		err = runtime.search.Check(readyContext)
@@ -371,7 +376,8 @@ func run(
 	}
 	if err == nil {
 		runtime.startWorker(ctx)
-		err = runtime.checkWorker(readyContext)
+		// The first group assignment can outlast one probe, so it uses the startup budget.
+		err = runtime.checkWorker(startupCtx)
 	}
 	cancelReady()
 	if err != nil {
