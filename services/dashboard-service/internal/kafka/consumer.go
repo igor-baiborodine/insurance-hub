@@ -29,7 +29,7 @@ const (
 	assignmentStability = 250 * time.Millisecond
 	coordinatorRetry    = 250 * time.Millisecond
 	retryInitial        = 250 * time.Millisecond
-	retryCap            = 30 * time.Second
+	retryCap            = 5 * time.Second
 )
 
 var (

@@ -272,10 +272,10 @@ func TestNextRetryDelay_DoublesUpToTheCap(t *testing.T) {
 		time.Second,
 		2 * time.Second,
 		4 * time.Second,
-		8 * time.Second,
-		16 * time.Second,
-		30 * time.Second,
-		30 * time.Second,
+		5 * time.Second,
+		5 * time.Second,
+		5 * time.Second,
+		5 * time.Second,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("retry delays = %v, want %v", got, want)
@@ -653,9 +653,9 @@ func TestNewWorker_DefersGroupConsumerUntilPreflight(t *testing.T) {
 			worker.preflight != nil,
 		)
 	}
-	if worker.retryInitial != 250*time.Millisecond || worker.retryCap != 30*time.Second {
+	if worker.retryInitial != 250*time.Millisecond || worker.retryCap != 5*time.Second {
 		t.Fatalf(
-			"retry backoff = %s..%s, want 250ms..30s",
+			"retry backoff = %s..%s, want 250ms..5s",
 			worker.retryInitial,
 			worker.retryCap,
 		)
