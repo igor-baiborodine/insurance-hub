@@ -577,6 +577,90 @@ def test_kafka_topics_deploy_reports_topics_that_do_not_become_ready(tmp_path):
     assert not any(" delete " in line for line in calls.read_text().splitlines())
 
 
+def _run_kafka_purge(tmp_path, kubectl_cases):
+    recorder = tmp_path / "kubectl"
+    calls = tmp_path / "kubectl-calls"
+    recorder.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        'case "$*" in\n'
+        '  "config current-context") echo kind-local-dev-insurance-hub ;;\n'
+        f"{kubectl_cases}"
+        "esac\n"
+    )
+    recorder.chmod(0o755)
+    environment = os.environ.copy()
+    environment["PATH"] = f"{tmp_path}:{environment['PATH']}"
+    result = subprocess.run(
+        ["make", "kafka-purge", f"PYTHON={sys.executable}"],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return result, calls.read_text().splitlines()
+
+
+KAFKA_SELECTOR = "-n local-dev-all -l strimzi.io/cluster=local-dev-kafka"
+
+
+def _first_call(calls, fragment):
+    return next(index for index, call in enumerate(calls) if fragment in call)
+
+
+def test_kafka_purge_deletes_the_topics_before_the_cluster_and_its_storage(tmp_path):
+    # given: the Topic Operator finalizes every KafkaTopic
+    cases = ""
+
+    # when
+    result, calls = _run_kafka_purge(tmp_path, cases)
+
+    # then
+    assert result.returncode == 0, result.stderr
+    topics = _first_call(calls, f" delete kafkatopic {KAFKA_SELECTOR}")
+    cluster = _first_call(calls, " delete kafka local-dev-kafka ")
+    storage = _first_call(calls, f" delete pvc {KAFKA_SELECTOR}")
+    assert topics < cluster < storage
+    assert not any(" patch " in call for call in calls)
+
+
+def test_kafka_purge_clears_the_finalizer_of_a_topic_the_operator_cannot_delete(tmp_path):
+    # given: the cluster is already gone, so the delete times out and one KafkaTopic is left once
+    marker = tmp_path / "listed"
+    cases = (
+        '  *" delete kafkatopic "*) exit 1 ;;\n'
+        f'  *" get kafkatopic "*) if [ ! -e "{marker}" ]; then touch "{marker}"; '
+        "echo kafkatopic.kafka.strimzi.io/policy-registered; fi ;;\n"
+    )
+
+    # when
+    result, calls = _run_kafka_purge(tmp_path, cases)
+
+    # then
+    assert result.returncode == 0, result.stderr
+    patched = [call for call in calls if " patch " in call]
+    assert len(patched) == 1
+    assert "kafkatopic.kafka.strimzi.io/policy-registered" in patched[0]
+    assert '{"metadata":{"finalizers":null}}' in patched[0]
+    assert _first_call(calls, " patch ") < _first_call(calls, " delete kafka local-dev-kafka ")
+
+
+def test_kafka_purge_stops_before_the_cluster_when_a_topic_remains(tmp_path):
+    # given: a KafkaTopic survives even without its finalizer
+    cases = '  *" get kafkatopic "*) echo kafkatopic.kafka.strimzi.io/policy-registered ;;\n'
+
+    # when
+    result, calls = _run_kafka_purge(tmp_path, cases)
+
+    # then
+    assert result.returncode != 0
+    assert "KafkaTopics remain in 'local-dev-all'" in result.stderr
+    assert not any(" delete kafka local-dev-kafka " in call for call in calls)
+    assert not any(" delete pvc " in call for call in calls)
+
+
 def test_minio_tenant_waits_for_operator_to_create_pod(monkeypatch):
     # given
     kube = FakeKubernetes(target=TARGETS["local-dev"])

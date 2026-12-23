@@ -115,11 +115,16 @@ Compression and segment size stay with the broker configuration.
 Rules for the topic resources:
 
 - Never delete a `KafkaTopic` to clean up or to retry. Strimzi's Topic Operator deletes the Kafka
-  topic, with all its records, when its resource is deleted.
+  topic, with all its records, when its resource is deleted. The only exception is
+  `make kafka-purge`, the full teardown.
 - The Topic Operator cannot decrease partitions and reports a replica change as an error. Change the
   shape only through a reviewed plan.
-- `make kafka-delete` and `make kafka-purge` remove the cluster, and `kafka-purge` also removes its
-  storage, but both leave the `KafkaTopic` resources in place.
+- `make kafka-delete` removes the cluster and leaves its storage and the `KafkaTopic` resources in
+  place.
+- `make kafka-purge` first deletes every `KafkaTopic` of the cluster, and with it the topic, while
+  the Topic Operator still runs. It clears the finalizer of a `KafkaTopic` that the operator can no
+  longer process, then removes the cluster and its storage. After a purge, `make kafka-deploy` and
+  `make kafka-topics-deploy` recreate empty topics.
 - No client creates a topic. No client requests topic auto-creation, and a consumer does not
   become ready while its topic is missing.
 
