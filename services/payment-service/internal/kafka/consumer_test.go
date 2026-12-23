@@ -1012,6 +1012,93 @@ func TestRegistrationWorker_RetriesFailedRegistrationInPlaceUntilItSucceeds(t *t
 	}
 }
 
+func TestRegistrationWorker_SkipsARegistrationWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	consumer := &fakeConsumer{polls: []pollResult{{records: []*kgo.Record{
+		registrationRecord(t, 4), registrationRecord(t, 5),
+	}}}}
+	registrations := &fakeRegistrationOperation{
+		failures: 4, failure: errors.New("synthetic storage failure"),
+	}
+	worker := retryingWorker(consumer, registrations)
+	var logs bytes.Buffer
+	worker.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	outcomes := recordPaymentOutcomes(worker)
+	ctx, cancel := context.WithCancel(t.Context())
+	consumer.commitHook = func() {
+		if consumer.commitCount() == 2 {
+			cancel()
+		}
+	}
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+
+	// then
+	if err := waitForPaymentRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if registrations.callCount() != 5 || consumer.commitCount() != 2 ||
+		consumer.committedRecord(0).Offset != 4 || consumer.committedRecord(1).Offset != 5 {
+		t.Fatalf(
+			"exhausted delivery = registration calls:%d commits:%d",
+			registrations.callCount(),
+			consumer.commitCount(),
+		)
+	}
+	want := []string{"error", "error", "error", "error", "exhausted", "success"}
+	if got := outcomes(); !slices.Equal(got, want) {
+		t.Fatalf("outcomes = %v, want %v", got, want)
+	}
+	if got := strings.Count(logs.String(), "policy event skipped after retries"); got != 1 {
+		t.Fatalf("skip errors = %d, want 1: %s", got, logs.String())
+	}
+}
+
+func TestRegistrationWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {
+	// given
+	consumer := &fakeConsumer{
+		polls: []pollResult{{records: []*kgo.Record{
+			registrationRecord(t, 4), registrationRecord(t, 5),
+		}}},
+		commitFailures: 4,
+	}
+	registrations := &fakeRegistrationOperation{}
+	worker := retryingWorker(consumer, registrations)
+	outcomes := recordPaymentOutcomes(worker)
+	failures := 0
+	worker.commitFailure = func(context.Context) { failures++ }
+	ctx, cancel := context.WithCancel(t.Context())
+	consumer.commitHook = func() {
+		if consumer.commitCount() == 5 {
+			cancel()
+		}
+	}
+	done := make(chan error, 1)
+
+	// when
+	go func() { done <- worker.Run(ctx) }()
+
+	// then
+	if err := waitForPaymentRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if registrations.callCount() != 2 || consumer.committedRecord(4).Offset != 5 ||
+		failures != 4 {
+		t.Fatalf(
+			"commit give-up = registration calls:%d commit attempts:%d failures:%d",
+			registrations.callCount(),
+			consumer.commitCount(),
+			failures,
+		)
+	}
+	want := []string{"error", "error", "error", "error", "success"}
+	if got := outcomes(); !slices.Equal(got, want) {
+		t.Fatalf("outcomes = %v, want %v", got, want)
+	}
+}
+
 func TestRegistrationWorker_ShutdownDuringRetryWaitCommitsNothing(t *testing.T) {
 	// given
 	consumer := &fakeConsumer{
@@ -1116,30 +1203,22 @@ func TestRegistrationWorker_CheckStaysReadyWhileRetrying(t *testing.T) {
 	}
 }
 
-func TestNextRetryDelay_DoublesUpToTheCap(t *testing.T) {
-	// given
-	delay := retryInitial
-	got := []time.Duration{delay}
-
+func TestRetryDelay_DoublesFromTheInitialDelayForThreeRetries(t *testing.T) {
 	// when
-	for range 8 {
-		delay = nextRetryDelay(delay, retryCap)
-		got = append(got, delay)
+	got := []time.Duration{}
+	for retry := 1; retry <= maxRetries; retry++ {
+		got = append(got, retryDelay(retryInitial, retry))
 	}
 
 	// then
-	want := []time.Duration{
-		250 * time.Millisecond,
-		500 * time.Millisecond,
+	if want := []time.Duration{
 		time.Second,
 		2 * time.Second,
 		4 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-		5 * time.Second,
-	}
-	if !slices.Equal(got, want) {
+	}; !slices.Equal(
+		got,
+		want,
+	) {
 		t.Fatalf("retry delays = %v, want %v", got, want)
 	}
 }
@@ -1155,12 +1234,8 @@ func TestNewRegistrationWorker_UsesTheSpecifiedRetryBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if worker.retryInitial != 250*time.Millisecond || worker.retryCap != 5*time.Second {
-		t.Fatalf(
-			"retry backoff = %s..%s, want 250ms..5s",
-			worker.retryInitial,
-			worker.retryCap,
-		)
+	if worker.retryInitial != time.Second || maxRetries != 3 {
+		t.Fatalf("retry = %s x%d, want 1s x3", worker.retryInitial, maxRetries)
 	}
 }
 
@@ -1173,7 +1248,7 @@ func retryingWorker(
 	worker := &RegistrationWorker{
 		client: consumer, registrations: registrations, topic: topic,
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), assigned: assigned,
-		retryInitial: time.Millisecond, retryCap: 4 * time.Millisecond,
+		retryInitial: time.Millisecond,
 	}
 	worker.state.Store(workerReady)
 	return worker

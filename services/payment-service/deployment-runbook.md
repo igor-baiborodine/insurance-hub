@@ -221,8 +221,11 @@ the `malformed` outcome and one fixed `malformed policy event skipped` warning, 
 Redelivery cannot change such a record, so it is not held. Only a failure of the account operation
 holds the record.
 
-A failed account operation or Kafka acknowledgement keeps the record uncommitted and is retried in
-place, with a backoff of 250 ms doubling to 5 s; the process keeps running and stays ready.
+A failed account operation or Kafka acknowledgement keeps the record uncommitted and is retried up
+to three times, after 1 s, 2 s and 4 s; the process keeps running and stays ready. A registration
+that still fails is committed with the `exhausted` outcome and one fixed
+`policy event skipped after retries` error, and its policy has no account until it is repaired from
+Policy.
 Diagnose a record that keeps failing from the fixed `policy registration completed` outcome `error`,
 `policy event offset commit failed`, the three bounded registration
 metrics documented in the service README, the group's committed next offset and the corresponding

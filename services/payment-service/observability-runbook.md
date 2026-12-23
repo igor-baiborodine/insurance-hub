@@ -13,6 +13,7 @@
     - [Missing or failing telemetry](#missing-or-failing-telemetry)
     - [Database readiness](#database-readiness)
     - [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit)
+    - [Exhausted registration skip](#exhausted-registration-skip)
     - [Malformed registration skip](#malformed-registration-skip)
     - [Statement review and archive recovery](#statement-review-and-archive-recovery)
     - [Statement dependency failures](#statement-dependency-failures)
@@ -261,8 +262,9 @@ probe with all reached dependencies current and `/readyz` returning `200 ready`.
 ### Registration hold and uncertain commit
 
 `PaymentRegistrationHeld` fires on the bounded `error` outcome. A failed account operation or
-offset commit is retried in place with a backoff of 250 ms doubling to 5 s, and each failed attempt
-records `error`; the service keeps running. A record from an unexpected topic stops the worker
+offset commit is retried up to three times, after 1 s, 2 s and 4 s, and each failed attempt
+records `error`; the service keeps running. A registration that still fails is skipped and raises
+`PaymentRegistrationExhausted`. A record from an unexpected topic stops the worker
 without a further commit. `PaymentRegistrationCommitFailure` records each failed commit attempt
 separately. The commit-failure counter starts at zero for `registered`, so the alert sees the first
 failure. Both preserve the serving group position. An
@@ -287,6 +289,19 @@ protected database existence check owned by the Payment database operator. Retai
 partition, bounded offsets and boolean result. If the broker and database facts disagree or the
 database fact cannot be established without exposing an identifier, stop and escalate. This
 runbook does not authorize live offset changes.
+
+### Exhausted registration skip
+
+`PaymentRegistrationExhausted` means the account operation for a registration still failed after
+three retries, so the worker committed the record with the `exhausted` outcome and one fixed
+`policy event skipped after retries` error, and handled the next one. Readiness is unaffected. The
+skipped policy has no account and no expected debit.
+
+The error and the outcome carry no record contents. Resolve the database condition first, using
+the `error` outcomes and `PaymentDatabaseNotReady`. Then compare the policies registered in Policy
+for the alert window with Payment's accounts and debits to find the skipped policy. Creating its
+account is a separately authorized operation. Do not reset or move the group offset. The alert
+clears when no further record is skipped in five minutes.
 
 ### Malformed registration skip
 
@@ -395,6 +410,7 @@ statement controls must produce no worker alert.
 | `PaymentStatementDependencyFailure` | [Statement dependency failures](#statement-dependency-failures). |
 | `PaymentRegistrationHeld`, `PaymentRegistrationCommitFailure` | [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit). |
 | `PaymentRegistrationMalformed` | [Malformed registration skip](#malformed-registration-skip). |
+| `PaymentRegistrationExhausted` | [Exhausted registration skip](#exhausted-registration-skip). |
 | `PaymentRegistrationStalled`, `PaymentStatementStalled` | [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls). |
 | `PaymentStatementReview`, `PaymentStatementPendingArchive` | [Statement review and archive recovery](#statement-review-and-archive-recovery). |
 

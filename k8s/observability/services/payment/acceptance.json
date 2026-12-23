@@ -38,6 +38,9 @@
       "malformed_outcomes": [
         "malformed"
       ],
+      "exhausted_outcomes": [
+        "exhausted"
+      ],
       "outcome_window": "5m",
       "stalled_seconds": 120,
       "disabled_control": "worker enabled equals zero suppresses the stalled alert"

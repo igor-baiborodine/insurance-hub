@@ -39,6 +39,12 @@
         "[5m]",
         "> 0"
       ],
+      "PaymentRegistrationExhausted": [
+        "insurance_hub_payment_events_total",
+        "insurance_hub_payment_outcome=\"exhausted\"",
+        "[5m]",
+        "> 0"
+      ],
       "PaymentRegistrationStalled": [
         "insurance_hub_payment_event_worker_enabled",
         "insurance_hub_payment_event_worker_in_flight_age_seconds",
@@ -108,6 +114,7 @@
       "PaymentRegistrationCommitFailure": null,
       "PaymentRegistrationHeld": null,
       "PaymentRegistrationMalformed": null,
+      "PaymentRegistrationExhausted": null,
       "PaymentRegistrationStalled": "2m",
       "PaymentResourcePressure": "5m",
       "PaymentServiceErrorRate": "2m",
@@ -146,6 +153,7 @@
         "events": [
           "PaymentRegistrationHeld",
           "PaymentRegistrationMalformed",
+          "PaymentRegistrationExhausted",
           "PaymentRegistrationCommitFailure",
           "PaymentRegistrationStalled"
         ],

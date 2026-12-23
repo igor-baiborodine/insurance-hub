@@ -29,8 +29,8 @@ const (
 	maxPollRecords          = 1
 	coordinatorRetry        = 250 * time.Millisecond
 	assignmentStability     = 250 * time.Millisecond
-	retryInitial            = 250 * time.Millisecond
-	retryCap                = 5 * time.Second
+	retryInitial            = time.Second
+	maxRetries              = 3
 	workerReady             = int32(1)
 	workerRunning           = int32(2)
 	workerFailed            = int32(3)
@@ -43,7 +43,8 @@ var (
 	// change it, so the worker stops without advancing Kafka progress.
 	ErrRegistrationHeld = errors.New("payment registration held")
 
-	errAssignmentLost = errors.New("payment registration consumer: assignment lost")
+	errAssignmentLost   = errors.New("payment registration consumer: assignment lost")
+	errRetriesExhausted = errors.New("payment registration consumer: retries exhausted")
 
 	errCoordinatorUnavailable = errors.New(
 		"preflight Payment registration consumer: group coordinator unavailable",
@@ -150,7 +151,6 @@ type RegistrationWorker struct {
 	assigned      *atomic.Bool
 	state         atomic.Int32
 	retryInitial  time.Duration
-	retryCap      time.Duration
 }
 
 // NewWorker constructs the registration topic client without contacting Kafka.
@@ -274,7 +274,6 @@ func newRegistrationWorker(
 		logger:        logger,
 		assigned:      assigned,
 		retryInitial:  retryInitial,
-		retryCap:      retryCap,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := factory.newInspector(baseOptions...)
@@ -399,7 +398,8 @@ func (worker *RegistrationWorker) Check(ctx context.Context) error {
 
 // Run handles records in fetch order and acknowledges each durable result synchronously. It
 // commits each record only after it is handled or skipped as permanently malformed. A failed
-// operation or commit is retried in place with a capped backoff, so the process keeps running. A
+// operation or commit is retried up to three
+// times with backoff and then skipped, so the process keeps running. A
 // record from another topic stops the worker. A detected log truncation logs one fixed warning,
 // any other fetch error logs one fixed error, and polling continues.
 func (worker *RegistrationWorker) Run(ctx context.Context) error {
@@ -452,13 +452,13 @@ func (worker *RegistrationWorker) Run(ctx context.Context) error {
 	return nil
 }
 
-// process handles and commits one record. A failed attempt is retried in place until it succeeds,
-// the worker stops or the partition is no longer assigned.
+// process handles and commits one record. A failed attempt is retried up to maxRetries times, unless the
+// worker stops or the partition is no longer assigned. A record whose handling still fails is
+// skipped, and a commit that still fails is given up; the next commit covers its offset.
 func (worker *RegistrationWorker) process(ctx context.Context, record *kgo.Record) error {
 	registration, decodeErr := decodeRegistration(record.Key, record.Value)
 	handled := false
-	delay := worker.retryInitial
-	for {
+	for retry := 1; ; retry++ {
 		if worker.assigned != nil && !worker.assigned.Load() {
 			return errAssignmentLost
 		}
@@ -468,13 +468,18 @@ func (worker *RegistrationWorker) process(ctx context.Context, record *kgo.Recor
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if retry > maxRetries {
+			if !handled {
+				worker.skip(ctx, record)
+			}
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			worker.cancelled(ctx, record)
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-time.After(retryDelay(worker.retryInitial, retry)):
 		}
-		delay = nextRetryDelay(delay, worker.retryCap)
 	}
 }
 
@@ -540,12 +545,22 @@ func (worker *RegistrationWorker) cancelled(ctx context.Context, record *kgo.Rec
 	finish(recordCtx, "cancelled", ctx.Err())
 }
 
-// nextRetryDelay doubles the wait before the next attempt, up to the cap.
-func nextRetryDelay(delay time.Duration, ceiling time.Duration) time.Duration {
-	if delay >= ceiling/2 {
-		return ceiling
+// skip commits a record whose handling failed on every retry, so the next record can be handled.
+// The skipped policy is repaired from Policy, the system of record.
+func (worker *RegistrationWorker) skip(ctx context.Context, record *kgo.Record) {
+	recordCtx, finish := worker.start(ctx, record)
+	worker.logger.ErrorContext(recordCtx, "policy event skipped after retries")
+	if err := worker.client.CommitRecords(recordCtx, record); err != nil && ctx.Err() == nil {
+		if worker.commitFailure != nil {
+			worker.commitFailure(recordCtx)
+		}
 	}
-	return delay * 2
+	finish(recordCtx, "exhausted", errRetriesExhausted)
+}
+
+// retryDelay is the wait before a retry: 1, 2 and 4 times the initial delay.
+func retryDelay(initial time.Duration, retry int) time.Duration {
+	return initial << (retry - 1)
 }
 
 // Shutdown releases blocked rebalances and closes without committing fetched offsets.
