@@ -21,7 +21,7 @@ implementation service-local and proportionate to this learning project.
 
 The implemented references are Dashboard's
 [reader administration](../../../services/dashboard-service/scripts/reader_administration.py) and
-[registration administration](../../../services/dashboard-service/scripts/registration_administration.py),
+[resource administration](../../../services/dashboard-service/scripts/resource_administration.py),
 and Policy Search's
 [resource administration](../../../services/policy-search-service/scripts/resource_administration.py).
 Product adopts the same public interface through its

@@ -6,7 +6,7 @@ import os
 from unittest.mock import Mock, patch
 
 import pytest
-import registration_administration as administration
+import resource_administration as administration
 
 
 def environment(name: str = "local-dev") -> dict[str, str]:
@@ -83,10 +83,25 @@ def test_ensure_requires_confirmation_before_target_selection() -> None:
     with (
         patch.dict(os.environ, environment(), clear=True),
         patch.object(administration, "Target") as selected,
-        pytest.raises(administration.AdministrationError, match="DASHBOARD_REGISTRATION_CONFIRM"),
+        pytest.raises(administration.AdministrationError, match="DASHBOARD_RESOURCE_CONFIRM"),
     ):
         administration.execute("ensure")
     selected.assert_not_called()
+
+
+def test_ensure_accepts_the_environment_resource_confirmation() -> None:
+    confirmed = environment() | {
+        "DASHBOARD_RESOURCE_CONFIRM": "ensure-local-dev-dashboard-resources"
+    }
+    with (
+        patch.dict(os.environ, confirmed, clear=True),
+        patch.object(
+            administration, "Target", side_effect=administration.AdministrationError("selected")
+        ) as selected,
+        pytest.raises(administration.AdministrationError, match="selected"),
+    ):
+        administration.execute("ensure")
+    selected.assert_called_once_with()
 
 
 def test_registration_writer_role_targets_only_policy_stats() -> None:

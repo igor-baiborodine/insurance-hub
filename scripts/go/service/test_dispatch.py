@@ -150,7 +150,7 @@ def test_dashboard_supports_only_its_capabilities_and_target_data_coordinates() 
     assert paths == ["services/dashboard-service"] * len(expected)
     for unsupported in (
         "resource-ensure",
-        "registration-inspect",
+        "resource-inspect",
         "deploy-test",
         "initialize",
     ):

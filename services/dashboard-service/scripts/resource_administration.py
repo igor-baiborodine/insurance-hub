@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect, ensure, and verify ordinary Dashboard registration resources."""
+"""Inspect, ensure, and verify the ordinary Dashboard resources."""
 
 from __future__ import annotations
 
@@ -705,9 +705,9 @@ def execute(operation: str) -> None:
     if operation == "ensure":
         environment = os.environ.get("DEPLOY_ENV", "")
         require(
-            os.environ.get("DASHBOARD_REGISTRATION_CONFIRM")
-            == f"ensure-{environment}-dashboard-{OWNER}",
-            "DASHBOARD_REGISTRATION_CONFIRM differs",
+            os.environ.get("DASHBOARD_RESOURCE_CONFIRM")
+            == f"ensure-{environment}-dashboard-resources",
+            "DASHBOARD_RESOURCE_CONFIRM differs",
         )
     definition = load_definition()["mapping"]
     target = Target()
@@ -809,7 +809,7 @@ def cli(argv: list[str] | None = None) -> int:
         UnicodeDecodeError,
         ValueError,
     ) as error:
-        print(f"dashboard-registration: {error}", file=sys.stderr)
+        print(f"dashboard-resources: {error}", file=sys.stderr)
         return 1
     return 0
 

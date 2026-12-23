@@ -212,8 +212,8 @@ mutation requires the environment-specific `DASHBOARD_READER_CONFIRM` value docu
 owner never creates or changes `policy_stats`, prints credentials, or places credentials on a host
 command line.
 
-Ordinary registration administration is owned by the service-local `registration-inspect`,
-`registration-ensure` and `registration-verify` targets. It inspects the existing index and
+Ordinary resource administration is owned by the service-local `resource-inspect`,
+`resource-ensure` and `resource-verify` targets. It inspects the existing index and
 stable Kafka topic/group progress, reuses the issue-287 reader, and provisions the issue-293
 exact-index writer plus ordinary workload and Kafka-trust Secrets. Ensure creates the exact empty
 mapping, roles and trust only when absent, preserves compatible populated state, and rejects
