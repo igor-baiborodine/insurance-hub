@@ -74,13 +74,14 @@ telemetry through the internal Alloy OTLP/gRPC endpoint and requires a fixed ide
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | `2s` default | `2s` |
 | `DEPLOYMENT_ENVIRONMENT` | `development` | `qa` |
 | `SERVICE_NAME` | `product-service` default | `product-service` |
-| `SERVICE_VERSION` | `development` | Immutable `git-<first 12 lowercase source-revision characters>` |
+| `SERVICE_VERSION` | `development` | Immutable `git-<first 12 lowercase image source revision characters>` |
 | `SERVICE_INSTANCE_ID` | Pod UID from the base Deployment; local process identity outside Kubernetes | Pod UID from the Downward API |
 
-Product release preparation derives the QA version from the verified full source commit and gives
-it to the API Flux owner as `PRODUCT_SERVICE_VERSION`. The QA overlay maps that one value to
-`SERVICE_VERSION` and the Deployment and Pod version labels. The image digest and full source
-revision remain separate release evidence.
+Product release preparation derives the QA version from the image source revision, which it
+verifies against the image's OCI revision. It gives that version to the API Flux owner as
+`PRODUCT_SERVICE_VERSION`. The QA overlay maps that one value to `SERVICE_VERSION` and the
+Deployment and Pod version labels. A manifest-only promotion keeps the version. The image digest
+and the configuration revision that Flux applies remain separate release evidence.
 
 The Go SDK emits six application-owned resource values. Alloy adds the cluster, namespace, Pod,
 and container identity. The active Product identity is `service.name=product-service` with

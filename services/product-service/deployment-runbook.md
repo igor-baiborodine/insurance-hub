@@ -9,7 +9,7 @@
   - [Provision and verify roles, marker, and Secrets](#provision-and-verify-roles-marker-and-secrets)
   - [Build and initialize local-dev](#build-and-initialize-local-dev)
   - [Publish and stage the QA release](#publish-and-stage-the-qa-release)
-    - [Advance a manifest-only QA source](#advance-a-manifest-only-qa-source)
+    - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
     - [Retry the same QA release](#retry-the-same-qa-release)
   - [Operate and verify QA](#operate-and-verify-qa)
   - [Verify API access](#verify-api-access)
@@ -45,9 +45,10 @@ the selected environment. Merging repository changes does not authorize manual c
 | QA release tuple | **Go Service Release**; immutable Product source, exact image digest, release-specific prerequisite, and stable API dependency |
 | QA release owner | `./releases/product/release.yaml` in `k8s/flux/qa/kustomization.yaml`; exact source, initialization prerequisite, and stable API owner |
 
-Release identity is the SHA-256 of the full source commit, image digest, migration and catalog
-SHA-256 values, target-contract revision, credential revision, and normalized migration timeout.
-Resource names use its collision-checked 16-hex prefix. Equivalent timeout spellings such as
+Release identity is the SHA-256 of the full configuration revision (source commit), image digest,
+migration and catalog SHA-256 values, target-contract revision, credential revision, and normalized
+migration timeout. The image source revision is recorded beside it but is not an identity input,
+because the digest already fixes the image. Resource names use its collision-checked 16-hex prefix. Equivalent timeout spellings such as
 `120s` and `2m` produce the same identity. A changed effective input produces a new identity.
 
 The release-specific source is `qa-product-release-<id>`. QA initialization is
@@ -238,9 +239,23 @@ semantic and source tags, resolves the immutable image digest, and prepares the 
 in `scripts/go/service/catalog.json`; its target configuration owns the bundle path, resource names,
 time budgets, target/credential revisions and retry attempt.
 
-For a target with `initialization`, release preparation writes its source/init/API bundle. For a
-target without initialization, the same tooling updates the configured overlay's semantic image
-tag. This capability choice is explicit catalog data, not a service-name special case.
+For a target with a `bundle`, release preparation writes that bundle: its source, its
+initialization owner when the target has `initialization`, and its stable API owner. For a target
+without a bundle, the same tooling updates the configured overlay's semantic image tag. This
+capability choice is explicit catalog data, not a service-name special case.
+
+Before writing anything, release preparation checks the image's OCI revision against its source.
+Every bundle document then records two revisions:
+
+- **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
+  It identifies the executable. `PRODUCT_SERVICE_VERSION`, and so `SERVICE_VERSION`, the version
+  labels and the telemetry `service.version`, is always `git-<first 12 hex of the image source>`.
+- **Configuration revision** (GitRepository `spec.ref.commit` and
+  `insurance-hub.io/source-revision`). It identifies the manifests and release assets Flux applies.
+  Flux reports it as `qa-product-api`'s `lastAppliedRevision`.
+
+An image release sets both to the same commit. A manifest-only promotion advances only the
+configuration revision.
 
 The shared implementation lives in `scripts/go/service/release.py` and
 `scripts/go/service/deployment.py`. Product's entry point delegates to that lifecycle engine;
@@ -253,18 +268,19 @@ The administration Kustomize roots are `k8s/apps/svc/product/base/administration
 exclude those directories from `resources`; directory nesting does not enroll a Job in API rollout.
 
 The [QA Flux root](../../k8s/flux/qa/kustomization.yaml) includes the Product bundle. Before
-advancing it, confirm the release source SHA, image digest, migration/catalog hashes, normalized
-timeout, target and credential revisions, Job name, source references, API dependency, and absence
-of mutable tags. A successful release workflow does not prove QA can pull the image.
+advancing it, confirm the configuration and image source revisions, image digest, migration/catalog
+hashes, normalized timeout, target and credential revisions, Job name, source references, API
+dependency, and absence of mutable tags. A successful release workflow does not prove QA can pull the image.
 
-### Advance a manifest-only QA source
+### Promote a manifest-only QA change
 
 **Go Service Release** runs only when a qualifying Go service build input changes. A reviewed
 change limited to Kubernetes manifests, initialization configuration, or other release assets does
 not publish an image or advance the immutable QA tuple automatically. If the existing Product image
-is still the intended executable, advance the tuple manually after the manifest change is merged to
-canonical `main`. This creates a new release identity from the later full source commit while
-retaining the previously published immutable image digest as a separate identity input.
+is still the intended executable, promote the change through a reviewed pull request after it is
+merged to canonical `main`. The promotion creates a new release identity from the later
+configuration revision. It keeps the published version, the immutable image digest and the runtime
+version.
 
 Use a clean checkout at the exact canonical commit that owns the desired manifests. Fetch `main`,
 resolve its full commit, and require that the checkout contains no tracked change:
@@ -278,26 +294,40 @@ test -z "$(git status --porcelain --untracked-files=no)"
 
 Select the image from the currently reviewed and qualified Product tuple, not from a mutable tag.
 In `k8s/flux/qa/releases/product/release.yaml`, require the stable `qa-product-api` owner, its exact
-prerequisite, and their release annotations to agree on `insurance-hub.io/image-digest`. Record the
-semantic Product version that originally published that digest. Resolve the version in the registry
-again and require the registry result to equal the recorded digest:
+prerequisite, and their release annotations to agree on `insurance-hub.io/image-digest`. Take
+`qa-product-api`'s `images[0].newTag`, `images[0].digest` and
+`insurance-hub.io/image-source-revision`. Then run the stop checks:
 
 ```sh
 image='ghcr.io/igor-baiborodine/insurance-hub/product-api'
-release_version='<existing-published-1.x-version>'
-image_digest='sha256:<recorded-64-hex-digest>'
+release_version='<images[0].newTag of qa-product-api>'
+image_digest='<images[0].digest of qa-product-api>'
+image_source='<insurance-hub.io/image-source-revision of qa-product-api>'
+# The registry still resolves the published version to the pinned digest.
 resolved_digest="$(docker buildx imagetools inspect "$image:$release_version" \
   --format '{{json .Manifest.Digest}}' | tr -d '"')"
 test "$resolved_digest" = "$image_digest"
+# The pinned image was built from the recorded image source.
+test "$(docker buildx imagetools inspect "$image@$image_digest" \
+  --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')" = "$image_source"
+# No Product build input changed since the image source; such a change needs a release instead.
+test -z "$(git diff --name-only "$image_source" "$source_commit" -- \
+  services/product-service/Dockerfile services/product-service/.dockerignore \
+  services/product-service/go.mod services/product-service/go.sum \
+  services/product-service/cmd services/product-service/gen services/product-service/internal \
+  ':(exclude,glob)services/product-service/**/*_test.go' \
+  ':(exclude)services/product-service/internal/testing' \
+  ':(exclude)services/product-service/internal/postgres/sql')"
 ```
 
-Stop if the active tuple is unavailable, its source/init/API annotations disagree, the registry
-digest differs, the image is no longer qualified for the desired manifests, or the source commit
-contains a Go build change that needs a normal published release. Do not substitute `latest`, a
-source tag, or a locally built image.
+Stop if the active tuple is unavailable, its source/init/API annotations disagree, any check fails,
+or the image is no longer qualified for the desired manifests. Do not substitute `latest`, a source
+tag, or a locally built image.
 
 Generate the new tuple through the existing generic interface. `RELEASE_VERSION` identifies the
-already published image version, which the bundle keeps as the image tag beside the pinned digest:
+already published image version, which the bundle keeps as the image tag beside the pinned digest.
+Preparation reads the image's OCI revision again and stops before writing if it differs from
+`RELEASE_IMAGE_SOURCE_COMMIT`:
 
 ```sh
 make go-svc-release-prepare \
@@ -305,6 +335,7 @@ make go-svc-release-prepare \
   RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
   RELEASE_VERSION="$release_version" \
   RELEASE_SOURCE_COMMIT="$source_commit" \
+  RELEASE_IMAGE_SOURCE_COMMIT="$image_source" \
   RELEASE_IMAGE_DIGEST="$image_digest" \
   RELEASE_OUTPUT=/tmp/product-release-paths
 ```
@@ -321,6 +352,8 @@ make go-svc-release-test
 Require all of the following before proposing the tuple:
 
 - the new source annotation and GitRepository `spec.ref.commit` equal `source_commit`;
+- every new `insurance-hub.io/image-source-revision` equals `image_source`, and
+  `PRODUCT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
 - the init and API image digests equal the previously published `image_digest`, with
   `release_version` as their tag;
 - the migration and catalog annotation hashes equal the files at `source_commit`;
@@ -334,7 +367,7 @@ Require all of the following before proposing the tuple:
 Regenerating with the same inputs must be idempotent. The emitted NUL-delimited path list is for
 exact Git staging; it is not approval to commit, push, or activate. Those actions remain separately
 reviewed and authorized. After activation, use the QA checks below to prove that Flux applied the
-new source while the running image digest remained the selected immutable digest.
+new configuration revision while the running image digest and runtime version stayed unchanged.
 
 ### Retry the same QA release
 
@@ -346,10 +379,17 @@ make go-svc-release-prepare \
   RELEASE_SERVICE=product RELEASE_TARGET=qa \
   RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
   RELEASE_VERSION='<1.x-semantic-version>' \
-  RELEASE_SOURCE_COMMIT='<full-source-sha>' \
+  RELEASE_SOURCE_COMMIT='<full-configuration-revision>' \
+  RELEASE_IMAGE_SOURCE_COMMIT='<full-image-source-revision>' \
   RELEASE_IMAGE_DIGEST='sha256:<64-hex-digest>' \
   RELEASE_OUTPUT=/tmp/product-release-paths
 ```
+
+Take both revisions and the digest from the release being retried: its GitRepository
+`spec.ref.commit`, its `insurance-hub.io/image-source-revision` and its `images[0].digest`. A release
+whose documents lack `insurance-hub.io/image-source-revision` cannot be regenerated
+byte-equivalently. Its retry stops with "release bundle document conflicts" before writing, and the
+correction needs a new promotion or release instead.
 
 `RELEASE_TARGET` optionally selects one registered target; omitting it uses `releaseTargets`.
 `RELEASE_OUTPUT` receives the exact NUL-delimited path list consumed by Git staging. It is not the
@@ -357,9 +397,10 @@ bundle destination: destinations come from the validated catalog. The local prep
 files only; commit/push and live activation remain separately authorized actions.
 
 Do this only after inspecting the retained failed Job and proving the correction. Do not change
-source commit, image digest, assets, revisions, or timeout while calling the result a retry of the
-same release. A manifest-only advance changes the source commit and release identity; a retry keeps
-those identities fixed and changes only the configured attempt.
+configuration revision, image source, image digest, assets, revisions, or timeout while calling
+the result a retry of the same release. A manifest-only promotion changes the configuration
+revision and release identity; a retry keeps those identities fixed and changes only the configured
+attempt.
 
 ## Operate and verify QA
 
@@ -384,14 +425,19 @@ digest, role proof, schema/history, accepted catalog identity, gateway reads, Ne
 stable resource UIDs. Then run the guarded QA status and verification commands with the complete QA
 selection. Direct QA deployment, image load, and stop remain forbidden.
 
-Set `DEPLOY_SOURCE_REVISION` to the full Product release source commit reported by Flux,
-`RELEASE_VERSION` to `qa-product-api`'s `images[0].newTag` and `DEPLOY_IMAGE_DIGEST` to its
-`images[0].digest`. The image is pinned as `<registry>:<version>@<digest>`. Every running,
-non-terminating `product-api` Pod must report that digest as its `imageID`, either bare or
-repository-qualified (`<repository>@<digest>`):
+Set `DEPLOY_SOURCE_REVISION` to the full configuration revision reported by Flux, which equals
+`qa-product-api`'s `insurance-hub.io/source-revision`. Set `DEPLOY_IMAGE_SOURCE_REVISION` to its
+`insurance-hub.io/image-source-revision`, `RELEASE_VERSION` to its `images[0].newTag`, and
+`DEPLOY_IMAGE_DIGEST` to its `images[0].digest`. The image is pinned as
+`<registry>:<version>@<digest>`. Status and verification require these:
+
+- the substituted runtime version is `git-<first 12 hex of DEPLOY_IMAGE_SOURCE_REVISION>`;
+- every running, non-terminating `product-api` Pod reports that digest as its `imageID`, either
+  bare or repository-qualified (`<repository>@<digest>`).
 
 ```sh
-export DEPLOY_SOURCE_REVISION='<full-product-release-source-commit>'
+export DEPLOY_SOURCE_REVISION='<full-configuration-revision>'
+export DEPLOY_IMAGE_SOURCE_REVISION='<full-image-source-revision>'
 export RELEASE_VERSION='<published-1.x-version>'
 export DEPLOY_IMAGE_DIGEST='sha256:<64-hex-release-digest>'
 export DEPLOY_IMAGE_REF="ghcr.io/igor-baiborodine/insurance-hub/product-api:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
