@@ -738,27 +738,55 @@ def test_collision_rejected_and_read_only_identity_cli(tmp_path: Path, monkeypat
         )
 
 
-@pytest.mark.parametrize("initialization", [False, True])
-def test_catalog_requires_bundle_exactly_with_initialization(
-    tmp_path: Path, initialization: bool
-) -> None:
-    # given
-    create_service(tmp_path, "claims", environment="staging", initialization=initialization)
-    path = tmp_path / "scripts/go/service/catalog.json"
+def staging_flux(root: Path, change) -> None:
+    path = root / "scripts/go/service/catalog.json"
     catalog = json.loads(path.read_text())
-    flux = catalog["services"]["claims"]["deploymentTargets"]["staging"]["flux"]
-    if initialization:
-        del flux["bundle"]
-    else:
-        flux["bundle"] = "k8s/flux/staging/releases/claims/release.yaml"
+    change(catalog["services"]["claims"]["deploymentTargets"]["staging"]["flux"])
     path.write_text(json.dumps(catalog))
 
+
+def test_catalog_rejects_initialization_without_bundle(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "claims", environment="staging", initialization=True)
+    staging_flux(tmp_path, lambda flux: flux.pop("bundle"))
+
     # when / then
-    with pytest.raises(release.ConfigurationError, match="bundle must be configured exactly"):
+    with pytest.raises(release.ConfigurationError, match="initialization requires a bundle"):
         release.prepare_release(
             tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
         )
     assert not (tmp_path / "k8s/flux").exists()
+
+
+def test_catalog_accepts_bundle_without_initialization(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "claims", environment="staging")
+    bundle = "k8s/flux/staging/releases/claims/release.yaml"
+    staging_flux(tmp_path, lambda flux: flux.update(bundle=bundle))
+
+    # when
+    target = release.target_record(tmp_path, release.service_record(tmp_path, "claims"), "staging")
+
+    # then
+    assert target["flux"]["bundle"] == bundle
+    assert "initialization" not in target
+
+
+def test_catalog_rejects_activated_bundle_target(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "claims", environment="staging")
+    staging_flux(
+        tmp_path,
+        lambda flux: flux.update(
+            bundle="k8s/flux/staging/releases/claims/release.yaml",
+            activationKustomization="k8s/overlays/staging/svc/kustomization.yaml",
+            activationResource="./claims",
+        ),
+    )
+
+    # when / then
+    with pytest.raises(release.ConfigurationError, match="cannot be activated"):
+        release.target_record(tmp_path, release.service_record(tmp_path, "claims"), "staging")
 
 
 @pytest.mark.parametrize("bad", ["../outside.yaml", "/tmp/outside.yaml"])

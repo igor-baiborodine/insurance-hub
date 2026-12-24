@@ -149,12 +149,12 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
             require(
                 bool(re.fullmatch(r"[a-z][a-z0-9-]{0,40}", flux.get(field, ""))), f"invalid {field}"
             )
-        # Only initialized targets release through a per-service bundle; the others are
-        # activated in the shared aggregate.
+        # Initialization runs only from a per-service bundle; a target without a bundle is
+        # still activated in the shared aggregate.
         bundle = flux.get("bundle")
         require(
-            (bundle is not None) == (target.get("initialization") is not None),
-            "bundle must be configured exactly when the target has initialization",
+            bundle is not None or target.get("initialization") is None,
+            "initialization requires a bundle",
         )
         if bundle is not None:
             checkout_path(root, bundle)
@@ -173,6 +173,7 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
             "activationKustomization and activationResource must be configured together",
         )
         if activation_path is not None:
+            require(bundle is None, "a bundle target cannot be activated in the shared aggregate")
             checkout_path(root, activation_path)
             require(
                 isinstance(activation_resource, str)
