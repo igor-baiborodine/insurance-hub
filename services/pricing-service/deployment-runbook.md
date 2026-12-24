@@ -5,7 +5,7 @@
   - [Candidate checks](#candidate-checks)
   - [Direct local-dev](#direct-local-dev)
   - [Flux-owned QA](#flux-owned-qa)
-    - [Advance a manifest-only QA source](#advance-a-manifest-only-qa-source)
+    - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Private smoke](#private-smoke)
   - [Stop conditions and recovery](#stop-conditions-and-recovery)
   - [PostgreSQL resource administration](#postgresql-resource-administration)
@@ -87,29 +87,44 @@ make go-svc-deploy-verify SVC_NAME=pricing
 
 The [release workflow](../../.github/workflows/go-release-svc.yml) builds once, pushes the
 semantic and source tags, and resolves the registry digest before calling
-`go-svc-release-prepare`. Release preparation records the immutable digest and source-derived
-runtime version in `k8s/flux/qa/releases/pricing/release.yaml`. Its initialization owner runs the
-target-guarded migrator first and seeder second with `backoffLimit: 0`, bounded deadlines and
-retained failure evidence. Inspect a failed Job and prepare an explicit next attempt; do not delete
-or automatically retry it. The stable API owner depends on that exact successful attempt. Keep
-image source and Flux configuration commits separate.
+`go-svc-release-prepare`. Release preparation checks the image's OCI revision against its source
+before it writes anything. It records the immutable digest and the runtime version
+`git-<first 12 hex of the image source>` in `k8s/flux/qa/releases/pricing/release.yaml`. Its
+initialization owner runs the target-guarded migrator first and seeder second with
+`backoffLimit: 0`, bounded deadlines and retained failure evidence. Inspect a failed Job and
+prepare an explicit next attempt; do not delete or automatically retry it. The stable API owner
+depends on that exact successful attempt.
+
+Every bundle document records two revisions:
+
+- **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
+  It identifies the executable. `SERVICE_VERSION`, `app.kubernetes.io/version` and the telemetry
+  `service.version` always derive from it.
+- **Configuration revision** (GitRepository `spec.ref.commit` and
+  `insurance-hub.io/source-revision`). It identifies the manifests Flux applies. Flux reports it
+  as `qa-pricing-api`'s `lastAppliedRevision`.
+
+An image release sets both to the same commit. A manifest-only promotion advances only the
+configuration revision.
 
 The release workflow starts automatically only for a `main` push that changes Pricing build inputs.
-Every Pricing QA owner reads manifests from the release source commit. A manifest-only Pricing
-change therefore reaches QA only when the bundle is advanced to a later source commit. See
-[Advance a manifest-only QA source](#advance-a-manifest-only-qa-source).
+Every Pricing QA owner reads manifests from the configuration revision. A manifest-only Pricing
+change therefore reaches QA only through a reviewed promotion. See
+[Promote a manifest-only QA change](#promote-a-manifest-only-qa-change).
 
-From the checkout of the applied release configuration, set `DEPLOY_IMAGE_SOURCE_REVISION`
-and `DEPLOY_SOURCE_REVISION` to the full release source commit recorded in the bundle's
-`insurance-hub.io/source-revision` annotation. Record the Flux-applied configuration commit
-separately; it is not an input. Set `RELEASE_VERSION` to the published semantic version and
-`DEPLOY_IMAGE_DIGEST` to the digest recorded by the release workflow. The bundle pins the image as
-`<registry>:<version>@<digest>`. Status and verification require the ready Pod's `imageID` to be
-that digest, optionally repository-qualified.
+From the checkout of the applied release configuration, read the stable API owner
+`qa-pricing-api` in the bundle. Set `DEPLOY_IMAGE_SOURCE_REVISION` to its
+`insurance-hub.io/image-source-revision`, and `DEPLOY_SOURCE_REVISION` to its
+`insurance-hub.io/source-revision`. Set `RELEASE_VERSION` to its `images[0].newTag`, and
+`DEPLOY_IMAGE_DIGEST` to its `images[0].digest`. The bundle pins the image as
+`<registry>:<version>@<digest>`. Status and verification require these:
+
+- the ready Pod's `imageID` is that digest, optionally repository-qualified;
+- the runtime version is `git-<first 12 hex of DEPLOY_IMAGE_SOURCE_REVISION>`.
 
 ```bash
-: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source commit}"
-: "${DEPLOY_SOURCE_REVISION:?set the full release source commit from the bundle}"
+: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source revision from the bundle}"
+: "${DEPLOY_SOURCE_REVISION:?set the full configuration revision from the bundle}"
 : "${RELEASE_VERSION:?set the published semantic version}"
 : "${DEPLOY_IMAGE_DIGEST:?set the immutable digest recorded by the release workflow}"
 export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION DEPLOY_IMAGE_DIGEST
@@ -133,20 +148,18 @@ Status checks the exact deployment, ready Pod, Pod UID, version and running imag
 digest-qualified image reference for OCI revision and version checks. Status and verification
 inspect that pulled image and require the published digest to match the ready Pod image ID.
 
-### Advance a manifest-only QA source
+### Promote a manifest-only QA change
 
 Use this when a reviewed change merged to `main` touches only Pricing manifests, initialization
-configuration or release assets, and the published image is still the intended executable. It
-generates a new release identity from the later source commit and keeps the published image
-digest. No image is built and no semantic version is published.
+configuration or release assets, and the published image is still the intended executable. The
+promotion advances the configuration revision to the later commit. It keeps the published version,
+digest and runtime version. No image is built and no semantic version is published.
 
-Start from a clean checkout at the canonical commit that owns the desired manifests. Read the
-current image from the stable API owner in `k8s/flux/qa/releases/pricing/release.yaml`. Its source
-GitRepository, initialization owner and `qa-pricing-api` must agree on
-`insurance-hub.io/image-digest`. Take the semantic version that published that digest from the
-matching `chore(k8s): update pricing Go release to <version>` commit or GitHub release. Confirm
-that the registry still resolves that version to the digest, and record the image's own source
-commit from its OCI label:
+Start from a clean checkout at the canonical commit that owns the desired manifests. Take the
+current image from the stable API owner `qa-pricing-api` in
+`k8s/flux/qa/releases/pricing/release.yaml`: its `images[0].newTag`, its `images[0].digest`, and
+its `insurance-hub.io/image-source-revision`. The source GitRepository, the initialization owner
+and `qa-pricing-api` must agree on `insurance-hub.io/image-digest`. Then run the stop checks:
 
 ```bash
 git fetch origin main
@@ -154,18 +167,28 @@ source_commit="$(git rev-parse 'origin/main^{commit}')"
 test "$(git rev-parse 'HEAD^{commit}')" = "$source_commit"
 test -z "$(git status --porcelain --untracked-files=no)"
 image=ghcr.io/igor-baiborodine/insurance-hub/pricing-api
-release_version='<existing-published-1.x-version>'
-image_digest='sha256:<digest-from-the-current-bundle>'
+release_version='<images[0].newTag of qa-pricing-api>'
+image_digest='<images[0].digest of qa-pricing-api>'
+image_source='<insurance-hub.io/image-source-revision of qa-pricing-api>'
+# The registry still resolves the published version to the pinned digest.
 test "$(docker buildx imagetools inspect "$image:$release_version" \
   --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$image_digest"
-docker pull "$image@$image_digest"
-image_source="$(docker image inspect "$image@$image_digest" \
-  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+# The pinned image was built from the recorded image source.
+test "$(docker buildx imagetools inspect "$image@$image_digest" \
+  --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')" = "$image_source"
+# No Pricing build input changed since the image source; such a change needs a release instead.
+test -z "$(git diff --name-only "$image_source" "$source_commit" -- \
+  services/pricing-service/Dockerfile services/pricing-service/.dockerignore \
+  services/pricing-service/go.mod services/pricing-service/go.sum \
+  services/pricing-service/cmd services/pricing-service/gen services/pricing-service/internal \
+  ':(exclude,glob)services/pricing-service/**/*_test.go' \
+  ':(exclude)services/pricing-service/internal/testing' \
+  ':(exclude)services/pricing-service/internal/postgres/sql')"
 ```
 
-Stop if the owners disagree, the registry digest differs, or `origin/main` contains a Pricing
-build-input change. A build-input change needs the normal automatic release instead. Generate
-the bundle through the generic interface, then review it:
+Stop if any check fails or the owners disagree on the digest. Generate the bundle through the
+generic interface, then review it. Preparation reads the image's OCI revision again, and stops
+before writing if it differs from `RELEASE_IMAGE_SOURCE_COMMIT`:
 
 ```bash
 make go-svc-release-prepare \
@@ -173,6 +196,7 @@ make go-svc-release-prepare \
   RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
   RELEASE_VERSION="$release_version" \
   RELEASE_SOURCE_COMMIT="$source_commit" \
+  RELEASE_IMAGE_SOURCE_COMMIT="$image_source" \
   RELEASE_IMAGE_DIGEST="$image_digest" \
   RELEASE_OUTPUT=/tmp/pricing-release-paths
 git diff --check -- k8s/flux/qa/releases/pricing/release.yaml
@@ -181,17 +205,24 @@ make go-svc-deploy-check SVC_NAME=pricing
 make go-svc-release-test
 ```
 
-The new GitRepository `spec.ref.commit` and every new `insurance-hub.io/source-revision` must equal
-`source_commit`. The init and API images must keep `image_digest`, with `release_version` as their
-tag. Asset hashes must match the
-files at `source_commit`. `PRICING_SERVICE_VERSION` must become `git-<first 12 hex of source_commit>`.
-`qa-pricing-api` must depend on the new initialization owner. Earlier sources and initialization
-owners must remain byte-equivalent. Commit only the emitted bundle path through a reviewed pull
-request. Merging it is a separately authorized QA activation.
+Require all of the following before proposing the bundle:
+
+- the new GitRepository `spec.ref.commit` and every new `insurance-hub.io/source-revision` equal
+  `source_commit`;
+- every new `insurance-hub.io/image-source-revision` equals `image_source`;
+- the init and API images keep `image_digest`, and the API image keeps `release_version` as its
+  tag;
+- the asset hashes match the files at `source_commit`;
+- `PRICING_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
+- `qa-pricing-api` depends on the new initialization owner;
+- earlier sources and initialization owners remain byte-equivalent.
+
+Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
+authorized QA activation.
 
 After Flux applies the bundle, the new initialization Job reruns against the existing QA database.
 The migration should report schema `version=1` with no new migration, and the first seed result
-should be `inserted=0 existing=4`. Then run the QA checks above with the split identity:
+should be `inserted=0 existing=4`. Then run the QA checks above with these values:
 
 ```bash
 export DEPLOY_IMAGE_SOURCE_REVISION="$image_source"
@@ -199,10 +230,17 @@ export DEPLOY_SOURCE_REVISION="$source_commit"
 export RELEASE_VERSION="$release_version" DEPLOY_IMAGE_DIGEST="$image_digest"
 ```
 
-The OCI revision and version labels keep the image's source, while the workload version label,
-startup record and telemetry report `git-<first 12 hex of source_commit>`. Record both commits,
-the unchanged digest and the Flux-applied configuration commit as the release identity, with the
-retained digest named as a scoped exception.
+These must all report `git-<first 12 hex of image_source>`:
+
+- the OCI revision and version labels;
+- the workload version label;
+- `SERVICE_VERSION`;
+- the startup record;
+- the telemetry `service.version`.
+
+`qa-pricing-api` must report `source_commit` as its `lastAppliedRevision`. Record the release
+identity: both revisions, the unchanged digest and the applied revision. The published tag kept
+beside the digest is the scoped exception.
 
 ## Private smoke
 
@@ -265,8 +303,8 @@ stage.
 
 Classify a failure from Pricing-owned evidence before changing the target:
 
-- Run `make go-svc-deploy-status SVC_NAME=pricing` to compare the release source, workload version,
-  image ID, ready Pod and private exposure with the recorded release.
+- Run `make go-svc-deploy-status SVC_NAME=pricing` to compare the configuration revision, workload
+  version, image ID, ready Pod and private exposure with the recorded release.
 - Inspect `flux-system/qa-pricing-api` and its referenced GitRepository with the read-only commands
   in [Flux-owned QA](#flux-owned-qa) when QA source or ownership differs.
 - Run `make -C services/pricing-service resource-inspect` with the exact variables in
@@ -318,7 +356,7 @@ kubectl --context qa-insurance-hub -n qa-svc get deployment qa-pricing-api --ign
 
 After recovery, verify:
 
-- **Release owner.** It reports the reviewed release source as applied and ready.
+- **Release owner.** It reports the reviewed configuration revision as applied and ready.
 - **Status.** `make go-svc-deploy-status SVC_NAME=pricing` matches the ready Pod's image ID to the
   release digest.
 - **Probes and quote.** `make go-svc-deploy-verify SVC_NAME=pricing` passes the probes, the TRI
