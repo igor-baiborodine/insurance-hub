@@ -156,10 +156,19 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
             bundle is not None or target.get("initialization") is None,
             "initialization requires a bundle",
         )
+        runtime_version_variable = flux.get("runtimeVersionVariable")
         if bundle is not None:
             checkout_path(root, bundle)
+            # The bundle substitutes the runtime version, so the overlay never commits one.
+            require(
+                runtime_version_variable is not None,
+                "a bundle target requires runtimeVersionVariable",
+            )
+            require(
+                bool(re.fullmatch(r"[1-9][0-9]*[smh]", str(flux.get("apiTimeout", "")))),
+                "invalid apiTimeout",
+            )
         checkout_path(root, flux.get("sharedPath", ""))
-        runtime_version_variable = flux.get("runtimeVersionVariable")
         if runtime_version_variable is not None:
             require(
                 bool(re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", runtime_version_variable)),

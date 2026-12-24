@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
@@ -30,6 +31,7 @@ REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 RELEASE_ROOT_FILES = frozenset({".dockerignore", "Dockerfile", "go.mod", "go.sum"})
 RELEASE_DIRECTORIES = frozenset({"cmd", "gen", "internal"})
 GIT_TIMEOUT_SECONDS = 30
+REGISTRY_TIMEOUT_SECONDS = 60
 DURATION = re.compile(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)")
 
 
@@ -49,11 +51,13 @@ class Selection:
 class ServiceRelease:
     source_commit: str
     image_digest: str
-    asset_hashes: dict[str, str]
-    target_revision: str
-    credential_revision: str
-    migration_timeout: str
+    image_source_commit: str
     identity_sha256: str
+    # Initialization facts; a release without initialization leaves them unset.
+    asset_hashes: dict[str, str] | None = None
+    target_revision: str = ""
+    credential_revision: str = ""
+    migration_timeout: str = ""
 
     @property
     def release_id(self) -> str:
@@ -204,7 +208,7 @@ def overlay_tag(
     record: dict,
     target: dict,
     version: str,
-    source_commit: str,
+    image_source_commit: str,
     image_digest: str,
 ) -> tuple[Path, str]:
     require(bool(VERSION.fullmatch(version)), "release version must be a 1.x semantic version")
@@ -232,7 +236,9 @@ def overlay_tag(
         version_index = version_indices[0]
         indent = lines[version_index].split("-", 1)[0]
         newline = "\n" if lines[version_index].endswith("\n") else ""
-        lines[version_index] = f"{indent}- SERVICE_VERSION={source_version(source_commit)}{newline}"
+        lines[version_index] = (
+            f"{indent}- SERVICE_VERSION={source_version(image_source_commit)}{newline}"
+        )
     return path, "".join(lines)
 
 
@@ -311,59 +317,82 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def release_identity(payload: dict) -> str:
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def service_release(
     root: Path,
     service: str,
     target_name: str,
     source_commit: str,
     image_digest: str,
+    image_source_commit: str = "",
 ) -> ServiceRelease:
+    """Identify a release; the image source defaults to the source commit of an image release."""
+    image_source_commit = image_source_commit or source_commit
     source_version(source_commit)
+    source_version(image_source_commit)
     require(bool(re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest)), "image digest is invalid")
     record = service_record(root, service)
     target = target_record(root, record, target_name)
     runtime_version_variable(root, target)
+    # The digest fixes the image source, so neither the tag nor the image source is identity.
+    payload = {
+        "service": service,
+        "target": target_name,
+        "sourceCommit": source_commit,
+        "imageDigest": image_digest,
+    }
     initialization = target.get("initialization")
-    require(initialization is not None, "target has no initialization capability")
+    if initialization is None:
+        return ServiceRelease(
+            source_commit, image_digest, image_source_commit, release_identity(payload)
+        )
     policy = record["administration"]
     hashes = {
         name: sha256_file(checkout_path(root, path)) for name, path in policy["assets"].items()
     }
     timeout = normalized_timeout(initialization["migrationTimeout"], policy)
-    payload = {
-        "service": service,
-        "target": target_name,
-        "assets": hashes,
-        "sourceCommit": source_commit,
-        "imageDigest": image_digest,
-        "targetRevision": initialization["targetRevision"],
-        "credentialRevision": initialization["credentialRevision"],
-        "migrationTimeout": timeout,
-    }
-    identity = hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    payload.update(
+        {
+            "assets": hashes,
+            "targetRevision": initialization["targetRevision"],
+            "credentialRevision": initialization["credentialRevision"],
+            "migrationTimeout": timeout,
+        }
+    )
     return ServiceRelease(
         source_commit,
         image_digest,
+        image_source_commit,
+        release_identity(payload),
         hashes,
         payload["targetRevision"],
         payload["credentialRevision"],
         timeout,
-        identity,
     )
 
 
 def release_annotations(release: ServiceRelease) -> dict[str, str]:
-    return {
+    annotations = {
         "insurance-hub.io/release-identity": release.identity_sha256,
         "insurance-hub.io/source-revision": release.source_commit,
         "insurance-hub.io/image-digest": release.image_digest,
-        "insurance-hub.io/asset-hashes": json.dumps(release.asset_hashes, sort_keys=True),
-        "insurance-hub.io/target-revision": release.target_revision,
-        "insurance-hub.io/credential-revision": release.credential_revision,
-        "insurance-hub.io/migration-timeout": release.migration_timeout,
+        "insurance-hub.io/image-source-revision": release.image_source_commit,
     }
+    if release.asset_hashes is not None:
+        annotations.update(
+            {
+                "insurance-hub.io/asset-hashes": json.dumps(release.asset_hashes, sort_keys=True),
+                "insurance-hub.io/target-revision": release.target_revision,
+                "insurance-hub.io/credential-revision": release.credential_revision,
+                "insurance-hub.io/migration-timeout": release.migration_timeout,
+            }
+        )
+    return annotations
 
 
 def release_documents(
@@ -372,10 +401,7 @@ def release_documents(
     require(bool(REPOSITORY.fullmatch(repository)), "repository must use owner/name format")
     require(bool(VERSION.fullmatch(version)), "release version must be a 1.x semantic version")
     flux = target["flux"]
-    initialization = target["initialization"]
-    suffix = f"-{release.release_id}-a{initialization['attempt']}"
     source_name = f"{flux['sourcePrefix']}-{release.release_id}"
-    init_name = initialization["jobName"] + suffix
     annotations = release_annotations(release)
     source = {
         "apiVersion": "source.toolkit.fluxcd.io/v1",
@@ -416,6 +442,16 @@ def release_documents(
             },
         }
 
+    api = owner(flux["apiName"], target["overlay"], flux["apiTimeout"])
+    # Catalog validation requires the variable for every bundle target.
+    api["spec"]["postBuild"] = {
+        "substitute": {flux["runtimeVersionVariable"]: source_version(release.image_source_commit)}
+    }
+    initialization = target.get("initialization")
+    if initialization is None:
+        return [source, api]
+    suffix = f"-{release.release_id}-a{initialization['attempt']}"
+    init_name = initialization["jobName"] + suffix
     initialize = owner(init_name, initialization["overlay"], flux["initializationTimeout"])
     initialize["spec"].update(
         {
@@ -432,13 +468,7 @@ def release_documents(
             ],
         }
     )
-    api = owner(flux["apiName"], target["overlay"], flux["apiTimeout"])
     api["spec"]["dependsOn"] = [{"name": init_name}]
-    version_variable = flux.get("runtimeVersionVariable")
-    if version_variable is not None:
-        api["spec"]["postBuild"] = {
-            "substitute": {version_variable: source_version(release.source_commit)}
-        }
     return [source, initialize, api]
 
 
@@ -589,6 +619,47 @@ def retained_release_documents(
     return [*retained, api]
 
 
+def replaced_release_documents(
+    existing: list[object], generated: list[dict], target: dict
+) -> list[dict]:
+    """Replace a bundle without initialization; it retains no earlier release."""
+    flux = target["flux"]
+    source_pattern = re.compile(rf"{re.escape(flux['sourcePrefix'])}-[0-9a-f]{{16}}")
+    for document in existing:
+        require(isinstance(document, dict), "release bundle contains a non-document value")
+        metadata = document.get("metadata")
+        require(isinstance(metadata, dict), "release bundle document metadata is missing")
+        name = metadata.get("name", "")
+        kind = document.get("kind", "")
+        require(
+            metadata.get("namespace") == flux["namespace"]
+            and (
+                (kind == "GitRepository" and source_pattern.fullmatch(str(name)) is not None)
+                or (kind == "Kustomization" and name == flux["apiName"])
+            ),
+            f"release bundle contains unmanaged document: {kind}/{name}",
+        )
+    return generated
+
+
+def registry_image_revision(reference: str) -> str:
+    """Read a published image's OCI source revision from the registry without pulling it."""
+    result = subprocess.run(
+        ["docker", "buildx", "imagetools", "inspect", reference, "--format", "{{json .Image}}"],
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=REGISTRY_TIMEOUT_SECONDS,
+    )
+    image = json.loads(result.stdout)
+    require(
+        isinstance(image, dict) and isinstance(image.get("config"), dict),
+        "published image must resolve to one platform configuration",
+    )
+    labels = image["config"].get("Labels") or {}
+    return str(labels.get("org.opencontainers.image.revision", ""))
+
+
 def prepare_release(
     root: Path,
     service: str,
@@ -597,10 +668,20 @@ def prepare_release(
     source_commit: str,
     image_digest: str,
     target_name: str = "",
+    image_source_commit: str = "",
+    image_revision: Callable[[str], str] | None = None,
 ) -> list[Path]:
+    """Prepare release files at source_commit for the image built from image_source_commit.
+
+    An image release builds from its source commit, so the image source defaults to it. A
+    manifest-only promotion passes the published image's own source. When image_revision is
+    given, the image's OCI revision must equal the image source before any file is written.
+    """
+    image_source_commit = image_source_commit or source_commit
     require(bool(VERSION.fullmatch(version)), "release version must be a 1.x semantic version")
     require(bool(REPOSITORY.fullmatch(repository)), "repository must use owner/name format")
     require(bool(SHA.fullmatch(source_commit)), "source commit must be a full SHA")
+    require(bool(SHA.fullmatch(image_source_commit)), "image source commit must be a full SHA")
     require(bool(re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest)), "image digest is invalid")
     record = service_record(root, service)
     targets = [target_name] if target_name else record.get("releaseTargets", [])
@@ -609,8 +690,11 @@ def prepare_release(
     for name in targets:
         target = target_record(root, record, name)
         require(target["mode"] == "flux", "release target must be Flux owned")
-        if target.get("initialization") is None:
-            path, content = overlay_tag(root, record, target, version, source_commit, image_digest)
+        if target["flux"].get("bundle") is None:
+            runtime_version_variable(root, target)
+            path, content = overlay_tag(
+                root, record, target, version, image_source_commit, image_digest
+            )
             activation = activated_kustomization(root, target.get("flux", {}))
             if activation is not None:
                 activation_path, activation_content = activation
@@ -620,14 +704,16 @@ def prepare_release(
                 )
                 planned[activation_path] = activation_content
         else:
-            release = service_release(root, service, name, source_commit, image_digest)
+            release = service_release(
+                root, service, name, source_commit, image_digest, image_source_commit
+            )
             path = checkout_path(root, target["flux"]["bundle"])
             existing = list(yaml.safe_load_all(path.read_text())) if path.exists() else []
-            documents = retained_release_documents(
-                existing,
-                release_documents(release, record, target, repository, version),
-                target,
-            )
+            generated = release_documents(release, record, target, repository, version)
+            if target.get("initialization") is None:
+                documents = replaced_release_documents(existing, generated, target)
+            else:
+                documents = retained_release_documents(existing, generated, target)
             content = yaml.safe_dump_all(
                 documents,
                 explicit_start=True,
@@ -635,6 +721,12 @@ def prepare_release(
             )
         require(path not in planned, "release targets share an output path")
         planned[path] = content
+    if image_revision is not None:
+        revision = image_revision(f"{record['registryImage']}@{image_digest}")
+        require(
+            revision == image_source_commit,
+            "image source commit differs from the published image's OCI revision",
+        )
     # Validate every target before writing any output; replace each complete file atomically.
     for path, content in planned.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -664,6 +756,11 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--target", default="", required=command is identity)
     prepare.add_argument("--repository", required=True)
     prepare.add_argument("--version", required=True)
+    prepare.add_argument(
+        "--image-source-commit",
+        default="",
+        help="source commit of the published image; defaults to --source-commit",
+    )
     prepare.add_argument(
         "--output",
         required=True,
@@ -702,6 +799,8 @@ def main(argv: list[str] | None = None) -> int:
             arguments.source_commit,
             arguments.image_digest,
             arguments.target,
+            arguments.image_source_commit,
+            registry_image_revision,
         )
         arguments.output.write_bytes(
             b"".join(str(path.relative_to(ROOT)).encode() + b"\0" for path in paths)
@@ -714,7 +813,9 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except subprocess.TimeoutExpired:
-        print("go-service-release: Git command exceeded its 30-second deadline", file=sys.stderr)
+        print(
+            "go-service-release: a Git or registry command exceeded its deadline", file=sys.stderr
+        )
         raise SystemExit(1) from None
     except (
         OSError,
