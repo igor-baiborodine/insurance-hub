@@ -38,6 +38,8 @@ COMMON_LABELS = {
 }
 VERSION_LABEL = "app.kubernetes.io/version"
 PLACEHOLDER = "git-000000000000"
+# The QA overlay commits the variable that its release bundle substitutes.
+RELEASE_VERSION = "${POLICY_SERVICE_VERSION}"
 # Rendered resources by role, with their kind and unprefixed name. The ConfigMap name is hashed.
 RESOURCES = {
     "ConfigMap": ("ConfigMap", "policy-config"),
@@ -418,7 +420,10 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         )
     require(
         data == expected_data
-        and bool(re.fullmatch(r"git-[0-9a-f]{12}", version))
+        and (
+            (environment == "qa" and version == RELEASE_VERSION)
+            or bool(re.fullmatch(r"git-[0-9a-f]{12}", version))
+        )
         and all(
             metadata["labels"].get(VERSION_LABEL) == version
             for metadata in (deployment["metadata"], template["metadata"])
@@ -428,15 +433,23 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
     image = container["image"]
     if environment == "qa":
         registry = "ghcr.io/igor-baiborodine/insurance-hub/policy-api"
+        # A pinned release renders either its committed tag and digest or its substituted tag;
+        # the bundle's image then selects the published version and digest.
         require(
-            (version == PLACEHOLDER and image == f"{registry}:0.0.0-unpublished")
+            (version == RELEASE_VERSION and image == f"{registry}:{RELEASE_VERSION}")
             or (
-                version != PLACEHOLDER
-                and re.fullmatch(
-                    rf"{re.escape(registry)}:1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{{64}}", image
+                version not in {RELEASE_VERSION, PLACEHOLDER}
+                and (
+                    bool(
+                        re.fullmatch(
+                            rf"{re.escape(registry)}:1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{{64}}",
+                            image,
+                        )
+                    )
+                    or image == f"{registry}:{version}"
                 )
             ),
-            "QA image must be the placeholder or a digest-pinned release",
+            "QA image must be the release variable or a digest-pinned release",
         )
     else:
         # The direct deploy path injects the source-derived version and image.
@@ -472,22 +485,48 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
     return items
 
 
-def qa_activation(resources: list[str], items: dict[str, dict]) -> None:
-    version = items["ConfigMap"]["data"]["SERVICE_VERSION"]
+def qa_release_ownership() -> None:
+    """Require Policy's QA workload to be owned only by its release bundle."""
+    resources = yaml.safe_load((ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text())[
+        "resources"
+    ]
     require(
-        resources.count("./policy") == int(version != PLACEHOLDER),
-        "QA Policy activation and published release must agree",
+        isinstance(resources, list) and all(isinstance(item, str) for item in resources),
+        "QA service aggregate resources are invalid",
+    )
+    require(
+        "./policy" not in resources
+        and not [item for item in resources if item.startswith("./policy/")],
+        "shared QA ownership must not activate Policy",
+    )
+    flux_resources = yaml.safe_load((ROOT / "k8s/flux/qa/kustomization.yaml").read_text())[
+        "resources"
+    ]
+    require(
+        flux_resources.count("./releases/policy/release.yaml") == 1,
+        "QA Policy release owner must be included exactly once",
+    )
+    bundle = list(
+        yaml.safe_load_all((ROOT / "k8s/flux/qa/releases/policy/release.yaml").read_text())
+    )
+    owners = [item for item in bundle if item.get("kind") == "Kustomization"]
+    sources = [item for item in bundle if item.get("kind") == "GitRepository"]
+    require(
+        len(bundle) == 2
+        and len(owners) == 1
+        and len(sources) == 1
+        and owners[0]["metadata"]["name"] == "qa-policy-api"
+        and owners[0]["spec"]["sourceRef"]
+        == {"kind": "GitRepository", "name": sources[0]["metadata"]["name"]}
+        and not owners[0]["spec"].get("dependsOn"),
+        "QA Policy release bundle must contain one source and its API owner",
     )
 
 
 def check_render() -> None:
-    resources = yaml.safe_load((ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text())[
-        "resources"
-    ]
     for environment in ("local-dev", "qa"):
-        items = validate_render(environment, render(environment))
-        if environment == "qa":
-            qa_activation(resources, items)
+        validate_render(environment, render(environment))
+    qa_release_ownership()
 
 
 class Target:
@@ -530,7 +569,17 @@ class Target:
         )
 
     def rendered(self) -> tuple[str, dict[str, dict], str]:
-        items = validate_render(self.environment, render(self.environment))
+        if self.configuration["mode"] == "flux":
+            # Flux applies the overlay at the bundle's configuration revision.
+            text = lifecycle.release_render(
+                self,
+                lambda overlay: run(
+                    [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(overlay)]
+                ),
+            )
+        else:
+            text = render(self.environment)
+        items = validate_render(self.environment, text)
         version = source_version(os.environ.get("DEPLOY_IMAGE_SOURCE_REVISION", ""))
         deployment = items["Deployment"]
         template = deployment["spec"]["template"]
@@ -547,10 +596,11 @@ class Target:
             for metadata in (deployment["metadata"], template["metadata"]):
                 metadata["labels"][VERSION_LABEL] = version
         else:
-            require(not os.environ.get("DEPLOY_IMAGE_REF"), "image override is local-dev only")
-            require(
-                config["SERVICE_VERSION"] == version, "QA Policy release is inactive or differs"
-            )
+            requested = os.environ.get("DEPLOY_IMAGE_REF", "")
+            require("@sha256:" in requested, "select the immutable reviewed QA image")
+            container["image"] = lifecycle.release_image(self)
+            require(container["image"] == requested, "QA image differs from the reviewed release")
+            require(config["SERVICE_VERSION"] == version, "QA Policy release version differs")
         self.template_labels = template["metadata"]["labels"]
         return yaml.safe_dump_all(items.values(), explicit_start=True), items, container["image"]
 
@@ -654,14 +704,14 @@ class Target:
 
     def verify_flux_inventory(self, items: dict[str, dict]) -> None:
         flux = self.configuration["flux"]
-        owner = self.json("get", "kustomization", flux["sharedOwner"], "-n", flux["namespace"])
+        owner = self.json("get", "kustomization", flux["apiName"], "-n", flux["namespace"])
         status = owner.get("status", {})
         revision = os.environ.get("DEPLOY_SOURCE_REVISION", "")
         require(
             lifecycle.ready(owner)
             and bool(re.fullmatch(r"[0-9a-f]{40}", revision))
             and status.get("lastAppliedRevision", "").rsplit(":", 1)[-1] == revision,
-            "shared Flux inventory is not ready at the selected revision",
+            "release Flux inventory is not ready at the selected revision",
         )
         observed = {
             (entry["id"], entry["v"]) for entry in status.get("inventory", {}).get("entries", [])
@@ -672,7 +722,7 @@ class Target:
             metadata = item["metadata"]
             identity = f"{metadata['namespace']}_{metadata['name']}_{group}_{item['kind']}"
             expected.add((identity, version))
-        require(expected <= observed, "shared Flux inventory does not own all Policy resources")
+        require(expected <= observed, "release Flux inventory does not own all Policy resources")
 
 
 def running_image_matches(mode: str, image: str, digest: str, running: str) -> bool:

@@ -145,7 +145,7 @@ requires `preflight.ok`; when it is missing, discard the evidence directory, res
 identity error and rerun the whole preflight. Before a live operation, record:
 
 - the full reviewed commit containing the monitoring assets;
-- the Flux `insurance-hub` source and `qa-svc` applied revisions;
+- the `qa-policy-api` configuration and applied revisions;
 - the running Policy image reference, registry digest, Pod image ID and runtime `service.version`;
 - the UIDs and source hashes of `qa-policy-service` and `qa-policy-dashboard`, or their verified
   absence for a first installation.
@@ -385,8 +385,8 @@ disposable harnesses.
 #### Release/Pod mismatch
 
 1. Run `make go-svc-deploy-status SVC_NAME=policy` with the QA coordinates from
-   [Flux-owned QA](deployment-runbook.md#flux-owned-qa).
-2. Compare the Flux `qa-svc` applied revision, the release digest, the ready Pod image ID, its
+   [Observe QA](deployment-runbook.md#observe-qa).
+2. Compare the Flux `qa-policy-api` applied revision, the release digest, the ready Pod image ID, its
    `service.version` and Pod UID with the recorded release. Read **Readiness and restarts**.
 3. A mismatch in identity, or a stuck rollout (`PolicyUnavailable`) while all three readiness
    gauges are 1, is a release problem rather than a dependency failure. When Flux, DNS or

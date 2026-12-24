@@ -5,6 +5,8 @@
   - [Candidate checks](#candidate-checks)
   - [Direct local-dev](#direct-local-dev)
   - [Flux-owned QA](#flux-owned-qa)
+    - [Observe QA](#observe-qa)
+    - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Private smoke and recovery](#private-smoke-and-recovery)
   - [Provider access](#provider-access)
   - [Kafka producer access](#kafka-producer-access)
@@ -37,7 +39,7 @@ Product and Pricing over private gRPC (see [Provider access](#provider-access)).
 | Target | Context | Namespace | Owner |
 | --- | --- | --- | --- |
 | local-dev | `kind-local-dev-insurance-hub` | `local-dev-all` | Guarded direct deployment into Kind cluster `local-dev-insurance-hub` |
-| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-svc` reconciles `./k8s/overlays/qa/svc` from `flux-system/insurance-hub` on `main` |
+| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-policy-api` from the release bundle `k8s/flux/qa/releases/policy/release.yaml`, pinned to a full commit |
 
 Use the companion [observability runbook](observability-runbook.md) for Policy monitoring assets,
 alerts and incident investigation, including delayed publication and stalled consumers.
@@ -52,8 +54,10 @@ make go-svc-deploy-render SVC_NAME=policy DEPLOY_ENV=local-dev
 make go-svc-deploy-render SVC_NAME=policy DEPLOY_ENV=qa
 ```
 
-The active QA overlay must retain a digest-pinned Policy release; a placeholder or unpinned image
-fails the check. Local-dev requires an explicit, source-matched image to perform operations. For
+The QA overlay commits `${POLICY_SERVICE_VERSION}` as its image tag and runtime version; the
+release bundle supplies the value with the published tag and digest. The check rejects a shared QA
+activation of Policy, a bundle without exactly one source and its API owner, and a placeholder or
+unpinned release. Local-dev requires an explicit, source-matched image to perform operations. For
 disposable qualification, build a local image as below, then run
 `make go-svc-deploy-smoke SVC_NAME=policy` with the selected image and source revision exported.
 The smoke scopes its writes to one labeled Kind namespace and removes that namespace afterward.
@@ -94,43 +98,133 @@ make go-svc-deploy-verify SVC_NAME=policy
 
 ## Flux-owned QA
 
-The [release workflow](../../.github/workflows/go-release-svc.yml) builds once, pushes the
-semantic and source tags, and resolves the registry digest before calling
-`go-svc-release-prepare`. Release preparation records the semantic tag, pins the published
-digest beside it (catalog `pinDigest`), sets the source-derived runtime version and adds
-`./policy` to the parent QA Kustomization in the same release commit. The QA Pod template
-therefore references `policy-api:<version>@sha256:<digest>` with pull policy `IfNotPresent`, and
-the render check rejects an
-active QA release without a digest. Keep image source and Flux configuration commits separate.
+QA is owned by Policy's release bundle, `k8s/flux/qa/releases/policy/release.yaml`, which the
+`flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full commit and
+the stable `qa-policy-api` owner for `./k8s/overlays/qa/svc/policy`, with the image pinned as
+`<registry>:<version>@<digest>` and pull policy `IfNotPresent`. Merging a change to `main` does not
+change QA; only a new bundle does. Every bundle document records two revisions:
 
-From the checkout of the applied release configuration, set the full image source and applied
-Flux commits from the workflow and Flux records. Set `RELEASE_VERSION` to the published
-semantic version. Set `DEPLOY_IMAGE_DIGEST` to the digest recorded by the release workflow.
+- **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
+  It identifies the executable. `POLICY_SERVICE_VERSION`, and so `SERVICE_VERSION`, the version
+  labels and the telemetry `service.version`, is always `git-<first 12 hex of the image source>`.
+- **Configuration revision** (GitRepository `spec.ref.commit` and
+  `insurance-hub.io/source-revision`). It identifies the manifests Flux applies. Flux reports it
+  as `qa-policy-api`'s `lastAppliedRevision`.
+
+QA changes on two paths. Both write the bundle through `make go-svc-release-prepare`:
+
+- **Image release.** A `main` push that changes Policy build inputs runs the
+  [release workflow](../../.github/workflows/go-release-svc.yml). It builds once, pushes the
+  semantic and source tags, resolves the registry digest, then writes the bundle at that commit,
+  so both revisions are equal.
+- **Manifest-only promotion.** A reviewed pull request advances the configuration revision and
+  keeps the published version, digest and runtime version. See
+  [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change).
+
+### Observe QA
+
+Read the stable API owner `qa-policy-api` in the bundle:
+
+- set `DEPLOY_IMAGE_SOURCE_REVISION` to its `insurance-hub.io/image-source-revision`;
+- set `DEPLOY_SOURCE_REVISION` to its `insurance-hub.io/source-revision`;
+- set `RELEASE_VERSION` to its `images[0].newTag`, and `DEPLOY_IMAGE_DIGEST` to its
+  `images[0].digest`.
+
+Status and verification render the overlay at the configuration revision, as Flux does, so the
+checkout must contain that commit.
 
 ```bash
-: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source commit}"
-: "${DEPLOY_SOURCE_REVISION:?set the full Flux-applied configuration commit}"
-: "${RELEASE_VERSION:?set the published semantic version}"
-: "${DEPLOY_IMAGE_DIGEST:?set the immutable digest recorded by the release workflow}"
-export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION DEPLOY_IMAGE_DIGEST
+git fetch origin main
+: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source revision from the bundle}"
+: "${DEPLOY_SOURCE_REVISION:?set the full configuration revision from the bundle}"
+: "${RELEASE_VERSION:?set the published semantic version from the bundle}"
+: "${DEPLOY_IMAGE_DIGEST:?set the sha256 digest from the bundle}"
+export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION RELEASE_VERSION DEPLOY_IMAGE_DIGEST
 export DEPLOY_ENV=qa DEPLOY_CONTEXT=qa-insurance-hub DEPLOY_SVC_NS=qa-svc
-unset DEPLOY_IMAGE_REF
 image=ghcr.io/igor-baiborodine/insurance-hub/policy-api
+export DEPLOY_IMAGE_REF="$image:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
 observed_digest="$(docker buildx imagetools inspect "$image:$RELEASE_VERSION" \
   --format '{{json .Manifest.Digest}}' | tr -d '"')"
 test "$observed_digest" = "$DEPLOY_IMAGE_DIGEST"
 docker pull "$image@$DEPLOY_IMAGE_DIGEST"
 kubectl config use-context "$DEPLOY_CONTEXT"
-kubectl --context "$DEPLOY_CONTEXT" -n flux-system get gitrepository insurance-hub
-kubectl --context "$DEPLOY_CONTEXT" -n flux-system get kustomization qa-svc
+kubectl --context "$DEPLOY_CONTEXT" -n flux-system get kustomization qa-policy-api
 make go-svc-deploy-status SVC_NAME=policy
 make go-svc-deploy-verify SVC_NAME=policy
 ```
 
-Status checks the exact deployment, ready Pod, Pod UID, version and running image ID. Use a
-digest-qualified image reference for OCI revision and version checks. Status and verification
-inspect that pulled image, require the rendered QA image to carry the same digest, and require it
-to match the ready Pod image ID.
+Status requires `qa-policy-api` to be Ready at the configuration revision and to own every Policy
+resource. It checks the exact deployment, ready Pod, Pod UID, version and running image ID; the
+runtime version must be `git-<first 12 hex of DEPLOY_IMAGE_SOURCE_REVISION>`. Status and
+verification inspect the pulled image, require the bundle image to equal `DEPLOY_IMAGE_REF` and
+carry the same digest, and require it to match the ready Pod image ID.
+
+### Promote a manifest-only QA change
+
+Use this when a reviewed change merged to `main` touches only Policy manifests, and the published
+image is still the intended executable. The promotion advances the configuration revision to the
+later commit, and keeps the published version, digest and runtime version. No image is built.
+
+Start from a clean checkout at the canonical commit that owns the desired manifests. Take
+`images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
+`qa-policy-api` in `k8s/flux/qa/releases/policy/release.yaml`. Then run the stop checks:
+
+```bash
+git fetch origin main
+source_commit="$(git rev-parse 'origin/main^{commit}')"
+test "$(git rev-parse 'HEAD^{commit}')" = "$source_commit"
+test -z "$(git status --porcelain --untracked-files=no)"
+image=ghcr.io/igor-baiborodine/insurance-hub/policy-api
+release_version='<images[0].newTag of qa-policy-api>'
+image_digest='<images[0].digest of qa-policy-api>'
+image_source='<insurance-hub.io/image-source-revision of qa-policy-api>'
+# The registry still resolves the published version to the pinned digest.
+test "$(docker buildx imagetools inspect "$image:$release_version" \
+  --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$image_digest"
+# The pinned image was built from the recorded image source.
+test "$(docker buildx imagetools inspect "$image@$image_digest" \
+  --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')" = "$image_source"
+# No Policy build input changed since the image source; such a change needs a release instead.
+test -z "$(git diff --name-only "$image_source" "$source_commit" -- \
+  services/policy-service/Dockerfile services/policy-service/.dockerignore \
+  services/policy-service/go.mod services/policy-service/go.sum \
+  services/policy-service/cmd services/policy-service/gen services/policy-service/internal \
+  ':(exclude,glob)services/policy-service/**/*_test.go' \
+  ':(exclude)services/policy-service/internal/testing' \
+  ':(exclude)services/policy-service/internal/postgres/sql')"
+```
+
+Stop if any check fails. Generate the bundle, then review it. Preparation reads the image's OCI
+revision again, and stops before writing if it differs from `RELEASE_IMAGE_SOURCE_COMMIT`:
+
+```bash
+make go-svc-release-prepare \
+  RELEASE_SERVICE=policy RELEASE_TARGET=qa \
+  RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
+  RELEASE_VERSION="$release_version" \
+  RELEASE_SOURCE_COMMIT="$source_commit" \
+  RELEASE_IMAGE_SOURCE_COMMIT="$image_source" \
+  RELEASE_IMAGE_DIGEST="$image_digest" \
+  RELEASE_OUTPUT=/tmp/policy-release-paths
+git diff --check -- k8s/flux/qa/releases/policy/release.yaml
+git diff -- k8s/flux/qa/releases/policy/release.yaml
+make go-svc-deploy-check SVC_NAME=policy
+```
+
+Require all of the following before proposing the bundle:
+
+- the bundle holds exactly one GitRepository and `qa-policy-api`, with no `dependsOn`;
+- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+  `source_commit`;
+- every `insurance-hub.io/image-source-revision` equals `image_source`;
+- the image keeps `image_digest`, with `release_version` as its tag;
+- `POLICY_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+
+Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
+authorized QA activation. After Flux applies it, run [Observe QA](#observe-qa) with
+`DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
+The digest and runtime version must be unchanged, and `qa-policy-api` must report `source_commit`
+as its `lastAppliedRevision`.
 
 ## Private smoke and recovery
 
@@ -178,19 +272,18 @@ with the same coordinates and image selection scales only the Go Deployment to z
 Redeploy the approved previous Go image by selecting its full source revision and tag and
 rerunning the direct deployment steps.
 
-If activation in QA stalls the shared owner, prepare a reviewed recovery commit that removes
-`./policy` from `k8s/overlays/qa/svc/kustomization.yaml` and restores
-`newTag: 0.0.0-unpublished` and `SERVICE_VERSION=git-000000000000` in the Go Policy QA overlay.
-Run `make go-svc-deploy-check SVC_NAME=policy` before publishing that correction. After Flux
-applies it, verify the applied revision and pruning.
+If a QA release or promotion fails, prepare a reviewed pull request that reverts
+`k8s/flux/qa/releases/policy/release.yaml` to the last verified bundle, and run
+`make go-svc-deploy-check SVC_NAME=policy` before publishing it. After Flux applies it, run
+[Observe QA](#observe-qa) with that bundle's revisions and digest.
 
 ```bash
-kubectl --context qa-insurance-hub -n flux-system get kustomization qa-svc -o yaml
-kubectl --context qa-insurance-hub -n qa-svc get deployment qa-policy-api --ignore-not-found
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-policy-api -o yaml
+kubectl --context qa-insurance-hub -n qa-svc get deployment qa-policy-api
 ```
 
-Expect the shared owner to be Ready at the reviewed correction commit, the Go Deployment to be
-absent and the remaining shared inventory to stay healthy.
+Expect `qa-policy-api` to be Ready at the restored configuration revision, the ready Pod to run the
+restored digest and version, and the shared `qa-svc` inventory to stay healthy.
 
 ## Provider access
 

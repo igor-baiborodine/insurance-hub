@@ -250,31 +250,150 @@ def test_service_specific_namespace_is_rejected(
         policy.Target()
 
 
-def test_qa_refuses_placeholder_activation_and_runtime(
-    monkeypatch: pytest.MonkeyPatch,
+QA_OWNERSHIP_FILES = (
+    "k8s/overlays/qa/svc/kustomization.yaml",
+    "k8s/flux/qa/kustomization.yaml",
+    "k8s/flux/qa/releases/policy/release.yaml",
+)
+REGISTRY = "ghcr.io/igor-baiborodine/insurance-hub/policy-api"
+
+
+def copy_ownership_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for relative in QA_OWNERSHIP_FILES:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((policy.ROOT / relative).read_text())
+    monkeypatch.setattr(policy, "ROOT", tmp_path)
+
+
+def test_qa_release_ownership_accepts_the_current_repository_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # given
-    items = policy.validate_render("qa", policy.render("qa"))
-    items["ConfigMap"]["data"]["SERVICE_VERSION"] = policy.PLACEHOLDER
-    deployment = items["Deployment"]
-    template = deployment["spec"]["template"]
-    for metadata in (deployment["metadata"], template["metadata"]):
-        metadata["labels"][policy.VERSION_LABEL] = policy.PLACEHOLDER
-    template["spec"]["containers"][0]["image"] = (
-        "ghcr.io/igor-baiborodine/insurance-hub/policy-api:0.0.0-unpublished"
+    copy_ownership_files(tmp_path, monkeypatch)
+
+    # when / then
+    policy.qa_release_ownership()
+
+
+@pytest.mark.parametrize("resource", ["./policy", "./policy/legacy"], ids=["go", "nested"])
+def test_qa_release_ownership_rejects_shared_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resource: str
+) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/overlays/qa/svc/kustomization.yaml"
+    shared = yaml.safe_load(path.read_text())
+    shared["resources"].append(resource)
+    path.write_text(yaml.safe_dump(shared))
+
+    # when / then
+    with pytest.raises(DeploymentError, match="must not activate Policy"):
+        policy.qa_release_ownership()
+
+
+@pytest.mark.parametrize("count", [0, 2], ids=["missing", "duplicate"])
+def test_qa_release_ownership_requires_the_bundle_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/kustomization.yaml"
+    root = yaml.safe_load(path.read_text())
+    root["resources"] = [item for item in root["resources"] if "/policy/" not in item] + [
+        "./releases/policy/release.yaml"
+    ] * count
+    path.write_text(yaml.safe_dump(root))
+
+    # when / then
+    with pytest.raises(DeploymentError, match="included exactly once"):
+        policy.qa_release_ownership()
+
+
+def test_qa_release_ownership_rejects_a_dependent_api_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # given a bundle whose API owner waits for an initialization Policy does not have
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/releases/policy/release.yaml"
+    documents = list(yaml.safe_load_all(path.read_text()))
+    documents[-1]["spec"]["dependsOn"] = [{"name": "qa-policy-init"}]
+    path.write_text(yaml.safe_dump_all(documents))
+
+    # when / then
+    with pytest.raises(DeploymentError, match="one source and its API owner"):
+        policy.qa_release_ownership()
+
+
+def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> None:
+    # given the committed overlay and the two forms a pinned release renders
+    committed = policy.render("qa")
+    substituted = committed.replace(policy.RELEASE_VERSION, "git-9ed677a580f8")
+    pinned = substituted.replace(
+        f"{REGISTRY}:git-9ed677a580f8", f"{REGISTRY}:1.6.3@sha256:{'e' * 64}"
     )
-    monkeypatch.setattr(policy, "render", lambda _environment: yaml.safe_dump_all(items.values()))
+    placeholder = committed.replace(policy.RELEASE_VERSION, policy.PLACEHOLDER)
+    other_version = substituted.replace(
+        f"{REGISTRY}:git-9ed677a580f8", f"{REGISTRY}:git-aaaaaaaaaaaa"
+    )
+
+    # when / then
+    assert f"{REGISTRY}:{policy.RELEASE_VERSION}" in committed
+    for release_render in (committed, substituted, pinned):
+        policy.validate_render("qa", release_render)
+    for release_render in (placeholder, other_version):
+        with pytest.raises(DeploymentError, match="digest-pinned release"):
+            policy.validate_render("qa", release_render)
+
+
+def test_qa_rendered_uses_the_pinned_release_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given a QA status that selects the reviewed digest-pinned release
+    revision = "9ed677a580f8" + "a" * 28
+    image = f"{REGISTRY}:1.6.3@sha256:{'b' * 64}"
+    committed = policy.render("qa")
+    pinned = Path("/pinned/k8s/overlays/qa/svc/policy")
+    calls: list[list[str]] = []
     monkeypatch.setenv("DEPLOY_ENV", "qa")
     monkeypatch.setenv("DEPLOY_CONTEXT", "qa-insurance-hub")
     monkeypatch.setenv("DEPLOY_SVC_NS", "qa-svc")
-    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", "a" * 40)
-    monkeypatch.delenv("DEPLOY_IMAGE_REF", raising=False)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", revision)
+    monkeypatch.setenv("DEPLOY_IMAGE_REF", image)
+    target = policy.Target()
 
-    # when / then
-    with pytest.raises(DeploymentError, match="activation"):
-        policy.qa_activation(["./policy"], items)
-    with pytest.raises(DeploymentError, match="inactive or differs"):
-        policy.Target().rendered()
+    def release_render(selected_target: object, render: object) -> str:
+        assert selected_target is target
+        with monkeypatch.context() as scoped:
+            scoped.setattr(policy, "run", lambda arguments: calls.append(arguments) or committed)
+            assert render(pinned) == committed
+        return committed.replace(policy.RELEASE_VERSION, "git-" + revision[:12])
+
+    monkeypatch.setattr(policy.lifecycle, "release_render", release_render)
+    monkeypatch.setattr(policy.lifecycle, "release_image", lambda _target: image)
+
+    # when
+    _, items, selected = target.rendered()
+
+    # then the pinned overlay is rendered with Policy's own kustomize call
+    assert calls == [[os.environ.get("KUBECTL", "kubectl"), "kustomize", str(pinned)]]
+    assert selected == image
+    assert items["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"] == image
+    assert items["ConfigMap"]["data"]["SERVICE_VERSION"] == "git-" + revision[:12]
+    # and a different reviewed image, a mutable reference or another source is rejected
+    monkeypatch.setattr(
+        policy.lifecycle, "release_image", lambda _target: image.replace("b" * 64, "c" * 64)
+    )
+    with pytest.raises(DeploymentError, match="differs from the reviewed"):
+        target.rendered()
+    monkeypatch.setattr(policy.lifecycle, "release_image", lambda _target: image)
+    monkeypatch.setenv("DEPLOY_IMAGE_REF", f"{REGISTRY}:1.6.3")
+    with pytest.raises(DeploymentError, match="immutable reviewed QA image"):
+        target.rendered()
+    monkeypatch.setenv("DEPLOY_IMAGE_REF", image)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", "c" * 40)
+    with pytest.raises(DeploymentError, match="release version differs"):
+        target.rendered()
 
 
 @pytest.mark.parametrize("revision_matches", [True, False])
@@ -365,11 +484,11 @@ def test_qa_requires_exact_flux_inventory(monkeypatch: pytest.MonkeyPatch) -> No
     ]
 
     def owner(*args: str) -> dict:
-        assert args == ("get", "kustomization", "qa-svc", "-n", "flux-system")
+        assert args == ("get", "kustomization", "qa-policy-api", "-n", "flux-system")
         return {
             "status": {
                 "conditions": [{"type": "Ready", "status": "True"}],
-                "lastAppliedRevision": f"main@sha1:{revision}",
+                "lastAppliedRevision": f"sha1:{revision}",
                 "inventory": {"entries": entries},
             }
         }
@@ -383,12 +502,12 @@ def test_qa_requires_exact_flux_inventory(monkeypatch: pytest.MonkeyPatch) -> No
         target.verify_flux_inventory(items)
 
 
-def test_release_prepares_published_version_and_activation(
+def test_release_prepares_the_pinned_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # given
     source = policy.ROOT
-    for relative in ("k8s/apps", "k8s/overlays/qa"):
+    for relative in ("k8s/apps", "k8s/overlays/qa", "k8s/flux/qa/releases/policy"):
         shutil.copytree(source / relative, tmp_path / relative)
     for relative in ("scripts/go/service/catalog.json", "services/policy-service/Dockerfile"):
         target = tmp_path / relative
@@ -396,60 +515,37 @@ def test_release_prepares_published_version_and_activation(
         shutil.copyfile(source / relative, target)
     repository = "igor-baiborodine/insurance-hub"
     sha = "0123456789ab" + "c" * 28
-    parent = tmp_path / QA / "kustomization.yaml"
-    aggregate = yaml.safe_load(parent.read_text())
-    aggregate["resources"] = [
-        resource for resource in aggregate["resources"] if resource != "./policy"
-    ]
-    parent.write_text(yaml.safe_dump(aggregate))
-    previous = parent.read_bytes()
-
-    def inventory() -> dict:
-        rendered = policy.run(["kubectl", "kustomize", str(parent.parent)])
-        objects = list(yaml.safe_load_all(rendered))
-        result = {
-            (
-                item["apiVersion"],
-                item["kind"],
-                item["metadata"].get("namespace", ""),
-                item["metadata"]["name"],
-            ): item
-            for item in objects
-        }
-        assert len(result) == len(objects)
-        return result
-
-    before = inventory()
+    bundle = tmp_path / "k8s/flux/qa/releases/policy/release.yaml"
+    overlay = tmp_path / QA / "policy/kustomization.yaml"
+    before = bundle.read_bytes()
+    committed = overlay.read_bytes()
     selection = release.select_service(["services/policy-service/Dockerfile"], tmp_path, repository)
     assert selection.service == "policy"
     with pytest.raises(release.ReleaseSelectionError, match="digest"):
         release.prepare_release(tmp_path, "policy", repository, "1.0.0", sha, "unpublished")
-    assert parent.read_bytes() == previous
+    assert bundle.read_bytes() == before
 
     # when
     paths = release.prepare_release(
         tmp_path, "policy", repository, "1.0.0", sha, "sha256:" + "d" * 64
     )
 
-    # then
-    assert set(paths) == {parent, tmp_path / QA / "policy/kustomization.yaml"}
+    # then only the bundle changes: one source and the stable API owner without a prerequisite
+    assert paths == [bundle]
+    assert overlay.read_bytes() == committed
+    source_owner, api = list(yaml.safe_load_all(bundle.read_text()))
+    assert source_owner["spec"]["ref"] == {"commit": sha}
+    assert api["metadata"]["name"] == "qa-policy-api"
+    assert api["spec"]["sourceRef"]["name"] == source_owner["metadata"]["name"]
+    assert "dependsOn" not in api["spec"]
+    assert api["spec"]["path"] == "./k8s/overlays/qa/svc/policy"
+    assert api["spec"]["postBuild"]["substitute"] == {"POLICY_SERVICE_VERSION": "git-0123456789ab"}
+    assert api["spec"]["images"][0]["newTag"] == "1.0.0"
+    assert api["spec"]["images"][0]["digest"] == "sha256:" + "d" * 64
     monkeypatch.setattr(policy, "ROOT", tmp_path)
-    items = policy.validate_render("qa", policy.render("qa"))
+    rendered = policy.render("qa").replace(policy.RELEASE_VERSION, "git-0123456789ab")
+    items = policy.validate_render("qa", rendered)
     assert items["ConfigMap"]["data"]["SERVICE_VERSION"] == "git-0123456789ab"
-    assert items["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"] == (
-        "ghcr.io/igor-baiborodine/insurance-hub/policy-api:1.0.0@sha256:" + "d" * 64
-    )
-    policy.qa_activation(yaml.safe_load(parent.read_text())["resources"], items)
-    after = inventory()
-    added = {key: item for key, item in after.items() if key not in before}
-    assert {key: after[key] for key in before} == before
-    assert {key[3] for key in added} == {
-        "qa-policy-api",
-        "qa-policy-api-management",
-        items["ConfigMap"]["metadata"]["name"],
-    }
-    assert len(added) == 5
-    assert sorted(added.values(), key=json.dumps) == sorted(items.values(), key=json.dumps)
 
 
 def test_denial_cleanup_preserves_primary_error(

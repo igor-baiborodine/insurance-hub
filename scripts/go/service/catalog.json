@@ -572,13 +572,13 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-policy-release",
             "apiName": "qa-policy-api",
+            "bundle": "k8s/flux/qa/releases/policy/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
             "branch": "main",
-            "activationKustomization": "k8s/overlays/qa/svc/kustomization.yaml",
-            "activationResource": "./policy",
-            "pinDigest": true
+            "apiTimeout": "5m",
+            "runtimeVersionVariable": "POLICY_SERVICE_VERSION"
           }
         }
       }
