@@ -12,8 +12,7 @@ resources:
 images:
   - name: insurance-hub-policy-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/policy-api
-    newTag: 1.6.3
-    digest: sha256:32c93ccb2813867e57681ac15e3b95ddb32048531288bf0f4d3881c1f996e345
+    newTag: ${POLICY_SERVICE_VERSION}
 configMapGenerator:
   - name: policy-config
     behavior: merge
@@ -21,7 +20,7 @@ configMapGenerator:
       - OTEL_ENABLED=true
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - DEPLOYMENT_ENVIRONMENT=qa
-      - SERVICE_VERSION=git-9ed677a580f8
+      - SERVICE_VERSION=${POLICY_SERVICE_VERSION}
       - PRODUCT_GRPC_TARGET=qa-product-api.qa-svc.svc.cluster.local:9090
       - PRICING_GRPC_TARGET=qa-pricing-api.qa-svc.svc.cluster.local:9090
       - EVENT_PUBLISHER_ENABLED=true

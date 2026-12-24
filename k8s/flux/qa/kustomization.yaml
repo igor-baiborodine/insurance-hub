@@ -5,3 +5,4 @@ resources:
   - ./releases/product/release.yaml
   - ./releases/pricing/release.yaml
   - ./releases/chat/release.yaml
+  - ./releases/policy/release.yaml
