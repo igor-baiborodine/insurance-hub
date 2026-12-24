@@ -249,6 +249,7 @@ def test_release_image_keeps_tag_beside_digest_and_rejects_wrong_source(tmp_path
     target = SimpleNamespace(record=record, configuration=target_record(tmp_path, record, "qa"))
     monkeypatch.setattr(deployment, "ROOT", tmp_path)
     monkeypatch.setenv("DEPLOY_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", "a" * 40)
 
     # when / then
     assert deployment.release_image(target) == (
@@ -339,6 +340,136 @@ def test_flux_source_matches_prerequisite_image_by_content(
     else:
         with pytest.raises(deployment.DeploymentError, match="not ready at the selected revision"):
             deployment.validate_flux_source(target, require_release=True)
+
+
+PROMOTED = "c" * 40
+IMAGE_SOURCE = "a" * 40
+DIGEST = "sha256:" + "b" * 64
+
+
+def promoted_target(tmp_path, monkeypatch, initialization: bool) -> SimpleNamespace:
+    from scripts.go.service.release import prepare_release
+
+    create_service(tmp_path, "claims", initialization=initialization, bundle=True)
+    prepare_release(
+        tmp_path,
+        "claims",
+        "igor-baiborodine/insurance-hub",
+        "1.2.3",
+        PROMOTED,
+        DIGEST,
+        image_source_commit=IMAGE_SOURCE,
+    )
+    monkeypatch.setattr(deployment, "ROOT", tmp_path)
+    record = service_record(tmp_path, "claims")
+    return SimpleNamespace(record=record, configuration=target_record(tmp_path, record, "qa"))
+
+
+@pytest.mark.parametrize("initialization", [False, True])
+def test_release_substitutions_compare_the_runtime_version_with_the_image_source(
+    tmp_path, monkeypatch, initialization
+):
+    # given a manifest-only promotion at PROMOTED of the image built from IMAGE_SOURCE
+    target = promoted_target(tmp_path, monkeypatch, initialization)
+    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", PROMOTED)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", IMAGE_SOURCE)
+
+    # when / then
+    assert deployment.release_substitutions(target) == {
+        "CLAIMS_SERVICE_VERSION": "git-aaaaaaaaaaaa"
+    }
+    assert deployment.release_image(target) == (
+        f"ghcr.io/igor-baiborodine/insurance-hub/claims-api:1.2.3@{DIGEST}"
+    )
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", PROMOTED)
+    with pytest.raises(deployment.DeploymentError, match="runtime version differs"):
+        deployment.release_substitutions(target)
+
+
+def test_release_substitutions_reject_a_bundle_without_the_image_source_annotation(
+    tmp_path, monkeypatch
+):
+    # given a bundle written before the image source was recorded
+    target = promoted_target(tmp_path, monkeypatch, initialization=False)
+    bundle = tmp_path / target.configuration["flux"]["bundle"]
+    documents = list(yaml.safe_load_all(bundle.read_text()))
+    for document in documents:
+        del document["metadata"]["annotations"]["insurance-hub.io/image-source-revision"]
+    bundle.write_text(yaml.safe_dump_all(documents))
+    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", PROMOTED)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", IMAGE_SOURCE)
+
+    # when / then
+    with pytest.raises(deployment.DeploymentError, match="runtime version differs"):
+        deployment.release_substitutions(target)
+
+
+def live_objects(target: SimpleNamespace, tmp_path) -> dict:
+    flux = target.configuration["flux"]
+    ready = {"conditions": [{"type": "Ready", "status": "True"}]}
+    shared = "main@sha1:" + "d" * 40
+    objects = {
+        ("gitrepository", flux["sharedSource"]): {
+            "spec": {"ref": {"branch": flux["branch"]}},
+            "status": {**ready, "artifact": {"revision": shared}},
+        },
+        ("kustomization", flux["sharedOwner"]): {
+            "spec": {
+                "path": flux["sharedPath"],
+                "sourceRef": {"kind": "GitRepository", "name": flux["sharedSource"]},
+                "prune": True,
+                "wait": True,
+            },
+            "status": {**ready, "lastAppliedRevision": shared},
+        },
+    }
+    for document in yaml.safe_load_all((tmp_path / flux["bundle"]).read_text()):
+        status = dict(ready)
+        if document["kind"] == "GitRepository":
+            status["artifact"] = {"revision": "sha1:" + PROMOTED}
+        objects[(document["kind"].lower(), document["metadata"]["name"])] = {
+            **document,
+            "status": status,
+        }
+    return objects
+
+
+def test_status_resolves_a_bundle_without_initialization(tmp_path, monkeypatch, capsys):
+    # given
+    target = promoted_target(tmp_path, monkeypatch, initialization=False)
+    objects = live_objects(target, tmp_path)
+    target.json = lambda _verb, kind, name, *_rest: objects.get((kind, name), {})
+    target.coordinates = lambda: None
+    target.rendered = lambda: ("", {}, "")
+    target.live = lambda *a, **k: None
+    hooks = SimpleNamespace(
+        Target=lambda: target, check_render=lambda: None, check_requested_route=lambda t: None
+    )
+    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", PROMOTED)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", IMAGE_SOURCE)
+
+    # when
+    deployment.execute(hooks, ["deploy-status"])
+
+    # then
+    assert capsys.readouterr().out.splitlines() == [
+        f"service-deployment: qa-claims-api source={PROMOTED} "
+        f"image=ghcr.io/igor-baiborodine/insurance-hub/claims-api:1.2.3@{DIGEST} "
+        "version=git-aaaaaaaaaaaa"
+    ]
+
+
+def test_flux_source_rejects_a_dependency_without_initialization(tmp_path, monkeypatch):
+    # given
+    target = promoted_target(tmp_path, monkeypatch, initialization=False)
+    objects = live_objects(target, tmp_path)
+    objects[("kustomization", "qa-claims-api")]["spec"]["dependsOn"] = [{"name": "other"}]
+    target.json = lambda _verb, kind, name, *_rest: objects.get((kind, name), {})
+    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", PROMOTED)
+
+    # when / then
+    with pytest.raises(deployment.DeploymentError, match="prerequisite dependency differs"):
+        deployment.validate_flux_source(target, require_release=True)
 
 
 def test_failed_initialization_prevents_api_apply(monkeypatch):

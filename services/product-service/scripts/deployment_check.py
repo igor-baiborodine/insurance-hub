@@ -89,15 +89,16 @@ def validate_release_identity(bundle: Path, qa_documents: list[dict[str, object]
     ]
     if len(api) != 1:
         raise DeploymentCheckError("active QA Product release must contain one API owner")
-    source = (
+    # The runtime version identifies the image, whichever commit the bundle promotes.
+    image_source = (
         api[0]
         .get("metadata", {})
         .get("annotations", {})
-        .get("insurance-hub.io/source-revision", "")
+        .get("insurance-hub.io/image-source-revision", "")
     )
-    if not SOURCE_REVISION.fullmatch(source) or set(source[:12]) == {"0"}:
-        raise DeploymentCheckError("active QA Product source revision is not canonical")
-    version = f"git-{source[:12]}"
+    if not SOURCE_REVISION.fullmatch(image_source) or set(image_source[:12]) == {"0"}:
+        raise DeploymentCheckError("active QA Product image source revision is not canonical")
+    version = f"git-{image_source[:12]}"
     substitutions = api[0].get("spec", {}).get("postBuild", {}).get("substitute", {})
     if substitutions != {"PRODUCT_SERVICE_VERSION": version}:
         raise DeploymentCheckError("active QA Product runtime version substitution is incorrect")
