@@ -6,3 +6,4 @@ resources:
   - ./releases/pricing/release.yaml
   - ./releases/chat/release.yaml
   - ./releases/policy/release.yaml
+  - ./releases/payment/release.yaml

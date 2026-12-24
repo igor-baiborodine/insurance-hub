@@ -5,6 +5,8 @@
   - [Deployment checks](#deployment-checks)
   - [Direct local-dev](#direct-local-dev)
   - [Flux-owned QA](#flux-owned-qa)
+    - [Observe QA](#observe-qa)
+    - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Private verification and recovery](#private-verification-and-recovery)
     - [Registration progress and held records](#registration-progress-and-held-records)
     - [Statement importer operation](#statement-importer-operation)
@@ -39,7 +41,7 @@ workers enabled at startup when the desired configuration enables them.
 | Target | Context | Namespace | Owner |
 | --- | --- | --- | --- |
 | local-dev | `kind-local-dev-insurance-hub` | `local-dev-all` | Guarded direct deployment into Kind cluster `local-dev-insurance-hub` |
-| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-svc` reconciles `./k8s/overlays/qa/svc` from `flux-system/insurance-hub` on `main` |
+| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-payment-api` from the release bundle `k8s/flux/qa/releases/payment/release.yaml`, pinned to a full commit |
 
 ## Deployment checks
 
@@ -51,7 +53,10 @@ make go-svc-deploy-render SVC_NAME=payment DEPLOY_ENV=local-dev
 make go-svc-deploy-render SVC_NAME=payment DEPLOY_ENV=qa
 ```
 
-An active QA workload must use a digest-pinned release with a matching runtime version.
+The QA overlay commits `${PAYMENT_SERVICE_VERSION}` as its image tag and runtime version; the
+release bundle supplies the value with the published tag and digest. The check rejects a shared QA
+activation of Payment, a bundle without exactly one source and its API owner, and a placeholder or
+unpinned release.
 Render checks reject a Service with the wrong selector or mixed worker flags. Runtime
 verification also checks the gateway caller label. Local-dev requires an explicit, source-matched
 image to perform operations. For a read-only workload check, build a local image as below and run
@@ -100,17 +105,33 @@ make go-svc-deploy-verify SVC_NAME=payment
 
 ## Flux-owned QA
 
-The [release workflow](../../.github/workflows/go-release-svc.yml) builds once, pushes the
-semantic and source tags, and resolves the registry digest before calling
-`go-svc-release-prepare`. Release preparation records the semantic tag, pins the published digest
-beside it (catalog `pinDigest`), sets the source-derived runtime version and adds `./payment` to
-the parent QA Kustomization in the same release commit. The QA Pod template therefore references
-`payment-api:<version>@sha256:<digest>` with pull policy `IfNotPresent`. Flux can apply that
-commit immediately, and `qa-svc` waits for the workload to become ready.
+QA is owned by Payment's release bundle, `k8s/flux/qa/releases/payment/release.yaml`, which the
+`flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full commit and
+the stable `qa-payment-api` owner for `./k8s/overlays/qa/svc/payment`, with the image pinned as
+`<registry>:<version>@<digest>` and pull policy `IfNotPresent`. Merging a change to `main` does not
+change QA; only a new bundle does, and `qa-payment-api` waits for the workload to become ready.
+Every bundle document records two revisions:
 
-**Before publishing a Payment release, confirm every QA input below.** A missing Secret
-prevents the Pod from starting. A missing login, MinIO identity or trust root fails its startup
-check. Either condition can stall the shared `qa-svc` owner.
+- **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
+  It identifies the executable. `PAYMENT_SERVICE_VERSION`, and so `SERVICE_VERSION`, the version
+  labels and the telemetry `service.version`, is always `git-<first 12 hex of the image source>`.
+- **Configuration revision** (GitRepository `spec.ref.commit` and
+  `insurance-hub.io/source-revision`). It identifies the manifests Flux applies. Flux reports it
+  as `qa-payment-api`'s `lastAppliedRevision`.
+
+QA changes on two paths. Both write the bundle through `make go-svc-release-prepare`:
+
+- **Image release.** A `main` push that changes Payment build inputs runs the
+  [release workflow](../../.github/workflows/go-release-svc.yml). It builds once, pushes the
+  semantic and source tags, resolves the registry digest, then writes the bundle at that commit,
+  so both revisions are equal.
+- **Manifest-only promotion.** A reviewed pull request advances the configuration revision and
+  keeps the published version, digest and runtime version. See
+  [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change).
+
+**Before publishing a Payment release or promotion, confirm every QA input below.** A missing
+Secret prevents the Pod from starting. A missing login, MinIO identity or trust root fails its
+startup check. Either condition stalls `qa-payment-api`.
 
 | Input | Where | Contents |
 | --- | --- | --- |
@@ -123,22 +144,31 @@ check. Either condition can stall the shared `qa-svc` owner.
 Run the [access checks](#access-checks) against QA and record the results before publishing
 a deployment change. Confirm the gateway Pod template retains its Payment caller label.
 
-From the checkout of the applied release configuration, set the full image source and applied
-Flux commits from the workflow and Flux records. Set `RELEASE_VERSION` to the published semantic
-version and `RELEASE_SOURCE_TAG` to the workflow's published `sha-<short-sha>` tag. This
-registry tag is distinct from the `git-<12-hex>` runtime version. Set `DEPLOY_IMAGE_DIGEST` to
-the digest recorded by the workflow.
+### Observe QA
+
+Read the stable API owner `qa-payment-api` in the bundle:
+
+- set `DEPLOY_IMAGE_SOURCE_REVISION` to its `insurance-hub.io/image-source-revision`;
+- set `DEPLOY_SOURCE_REVISION` to its `insurance-hub.io/source-revision`;
+- set `RELEASE_VERSION` to its `images[0].newTag`, and `DEPLOY_IMAGE_DIGEST` to its
+  `images[0].digest`;
+- set `RELEASE_SOURCE_TAG` to the published `sha-<short-sha>` tag of the image source. This
+  registry tag is distinct from the `git-<12-hex>` runtime version.
+
+Status and verification render the overlay at the configuration revision, as Flux does, so the
+checkout must contain that commit.
 
 ```bash
-: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source commit}"
-: "${DEPLOY_SOURCE_REVISION:?set the full Flux-applied configuration commit}"
-: "${RELEASE_VERSION:?set the published semantic version}"
+git fetch origin main
+: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source revision from the bundle}"
+: "${DEPLOY_SOURCE_REVISION:?set the full configuration revision from the bundle}"
+: "${RELEASE_VERSION:?set the published semantic version from the bundle}"
 : "${RELEASE_SOURCE_TAG:?set the published sha- prefix source tag}"
-: "${DEPLOY_IMAGE_DIGEST:?set the immutable digest recorded by the release workflow}"
-export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION DEPLOY_IMAGE_DIGEST
+: "${DEPLOY_IMAGE_DIGEST:?set the sha256 digest from the bundle}"
+export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION RELEASE_VERSION DEPLOY_IMAGE_DIGEST
 export DEPLOY_ENV=qa DEPLOY_CONTEXT=qa-insurance-hub DEPLOY_SVC_NS=qa-svc
-unset DEPLOY_IMAGE_REF
 image=ghcr.io/igor-baiborodine/insurance-hub/payment-api
+export DEPLOY_IMAGE_REF="$image:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
 for tag in "$RELEASE_VERSION" "$RELEASE_SOURCE_TAG"; do
   observed_digest="$(docker buildx imagetools inspect "$image:$tag" \
     --format '{{json .Manifest.Digest}}' | tr -d '"')"
@@ -146,15 +176,84 @@ for tag in "$RELEASE_VERSION" "$RELEASE_SOURCE_TAG"; do
 done
 docker pull "$image@$DEPLOY_IMAGE_DIGEST"
 kubectl config use-context "$DEPLOY_CONTEXT"
-kubectl --context "$DEPLOY_CONTEXT" -n flux-system get gitrepository insurance-hub
-kubectl --context "$DEPLOY_CONTEXT" -n flux-system get kustomization qa-svc
+kubectl --context "$DEPLOY_CONTEXT" -n flux-system get kustomization qa-payment-api
 make go-svc-deploy-status SVC_NAME=payment
 make go-svc-deploy-verify SVC_NAME=payment
 ```
 
-Status checks the exact deployment, ready Pod, Pod UID, version and running image ID. Status and
-verification inspect the pulled image, require the rendered QA image to carry the same digest, and
-require it to match the ready Pod image ID.
+Status requires `qa-payment-api` to be Ready at the configuration revision and to own every
+Payment resource. It checks the exact deployment, ready Pod, Pod UID, version and running image
+ID; the runtime version must be `git-<first 12 hex of DEPLOY_IMAGE_SOURCE_REVISION>`. Status and
+verification inspect the pulled image, require the bundle image to equal `DEPLOY_IMAGE_REF` and
+carry the same digest, and require it to match the ready Pod image ID.
+
+### Promote a manifest-only QA change
+
+Use this when a reviewed change merged to `main` touches only Payment manifests, and the published
+image is still the intended executable. The promotion advances the configuration revision to the
+later commit, and keeps the published version, digest and runtime version. No image is built.
+Confirm the QA inputs above first.
+
+Start from a clean checkout at the canonical commit that owns the desired manifests. Take
+`images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
+`qa-payment-api` in `k8s/flux/qa/releases/payment/release.yaml`. Then run the stop checks:
+
+```bash
+git fetch origin main
+source_commit="$(git rev-parse 'origin/main^{commit}')"
+test "$(git rev-parse 'HEAD^{commit}')" = "$source_commit"
+test -z "$(git status --porcelain --untracked-files=no)"
+image=ghcr.io/igor-baiborodine/insurance-hub/payment-api
+release_version='<images[0].newTag of qa-payment-api>'
+image_digest='<images[0].digest of qa-payment-api>'
+image_source='<insurance-hub.io/image-source-revision of qa-payment-api>'
+# The registry still resolves the published version to the pinned digest.
+test "$(docker buildx imagetools inspect "$image:$release_version" \
+  --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$image_digest"
+# The pinned image was built from the recorded image source.
+test "$(docker buildx imagetools inspect "$image@$image_digest" \
+  --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')" = "$image_source"
+# No Payment build input changed since the image source; such a change needs a release instead.
+test -z "$(git diff --name-only "$image_source" "$source_commit" -- \
+  services/payment-service/Dockerfile services/payment-service/.dockerignore \
+  services/payment-service/go.mod services/payment-service/go.sum \
+  services/payment-service/cmd services/payment-service/gen services/payment-service/internal \
+  ':(exclude,glob)services/payment-service/**/*_test.go' \
+  ':(exclude)services/payment-service/internal/testing' \
+  ':(exclude)services/payment-service/internal/postgres/sql')"
+```
+
+Stop if any check fails. Generate the bundle, then review it. Preparation reads the image's OCI
+revision again, and stops before writing if it differs from `RELEASE_IMAGE_SOURCE_COMMIT`:
+
+```bash
+make go-svc-release-prepare \
+  RELEASE_SERVICE=payment RELEASE_TARGET=qa \
+  RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
+  RELEASE_VERSION="$release_version" \
+  RELEASE_SOURCE_COMMIT="$source_commit" \
+  RELEASE_IMAGE_SOURCE_COMMIT="$image_source" \
+  RELEASE_IMAGE_DIGEST="$image_digest" \
+  RELEASE_OUTPUT=/tmp/payment-release-paths
+git diff --check -- k8s/flux/qa/releases/payment/release.yaml
+git diff -- k8s/flux/qa/releases/payment/release.yaml
+make go-svc-deploy-check SVC_NAME=payment
+```
+
+Require all of the following before proposing the bundle:
+
+- the bundle holds exactly one GitRepository and `qa-payment-api`, with no `dependsOn`;
+- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+  `source_commit`;
+- every `insurance-hub.io/image-source-revision` equals `image_source`;
+- the image keeps `image_digest`, with `release_version` as its tag;
+- `PAYMENT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+
+Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
+authorized QA activation. After Flux applies it, run [Observe QA](#observe-qa) with
+`DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
+The digest and runtime version must be unchanged, and `qa-payment-api` must report `source_commit`
+as its `lastAppliedRevision`.
 
 ## Private verification and recovery
 
@@ -260,9 +359,10 @@ registry state looks stale, apply the
 treating the failure as a Payment defect. In local-dev, `make go-svc-stop SVC_NAME=payment` with
 the same coordinates and image selection scales only the Go Deployment to zero.
 
-If QA recovery is needed, diagnose the exact applied configuration and release, then restore a
-verified Payment configuration through a reviewed Git change and Flux. Do not patch or scale
-the Flux-owned Deployment directly. Verify the applied revision, the running image and runtime
+If QA recovery is needed, diagnose the exact applied configuration and release, then revert
+`k8s/flux/qa/releases/payment/release.yaml` to the last verified bundle through a reviewed pull
+request and Flux. Run [Observe QA](#observe-qa) with that bundle's revisions and digest. Do not
+patch or scale the Flux-owned Deployment directly. Verify the applied revision, the running image and runtime
 identity, health, and the intended worker ownership before resuming traffic.
 
 ## Dependency access

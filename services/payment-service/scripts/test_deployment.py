@@ -517,17 +517,6 @@ def test_render_requires_both_worker_flags_for_transfer(
         assert payment.validate_render("qa", rendered) == items
 
 
-@pytest.mark.parametrize("entry", ["./payment/legacy", "payment/./legacy"])
-def test_qa_activation_rejects_restored_legacy_overlay(entry: str) -> None:
-    # given
-    items = {"ConfigMap": {"data": {"SERVICE_VERSION": "git-0123456789ab"}}}
-
-    # when / then
-    payment.qa_activation(["./payment"], items)
-    with pytest.raises(DeploymentError, match="must not include nested Payment resources"):
-        payment.qa_activation(["./payment", entry], items)
-
-
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 def test_service_specific_namespace_is_rejected(
     monkeypatch: pytest.MonkeyPatch, environment: str
@@ -544,31 +533,158 @@ def test_service_specific_namespace_is_rejected(
         payment.Target()
 
 
-def test_qa_refuses_placeholder_activation_and_runtime(
-    monkeypatch: pytest.MonkeyPatch,
+QA_OWNERSHIP_FILES = (
+    "k8s/overlays/qa/svc/kustomization.yaml",
+    "k8s/flux/qa/kustomization.yaml",
+    "k8s/flux/qa/releases/payment/release.yaml",
+)
+REGISTRY = "ghcr.io/igor-baiborodine/insurance-hub/payment-api"
+
+
+def copy_ownership_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for relative in QA_OWNERSHIP_FILES:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((payment.ROOT / relative).read_text())
+    monkeypatch.setattr(payment, "ROOT", tmp_path)
+
+
+def test_qa_release_ownership_accepts_the_current_repository_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # given
-    items = payment.validate_render("qa", payment.render("qa"))
-    items["ConfigMap"]["data"]["SERVICE_VERSION"] = payment.PLACEHOLDER
-    deployment = items["Deployment"]
-    template = deployment["spec"]["template"]
-    for metadata in (deployment["metadata"], template["metadata"]):
-        metadata["labels"][payment.VERSION_LABEL] = payment.PLACEHOLDER
-    template["spec"]["containers"][0]["image"] = (
-        "ghcr.io/igor-baiborodine/insurance-hub/payment-api:0.0.0-unpublished"
+    copy_ownership_files(tmp_path, monkeypatch)
+
+    # when / then
+    payment.qa_release_ownership()
+
+
+@pytest.mark.parametrize(
+    ("resource", "message"),
+    [
+        ("./payment", "must not activate Payment"),
+        ("./payment/legacy", "must not include nested Payment resources"),
+        ("payment/./legacy", "must not include nested Payment resources"),
+    ],
+    ids=["go", "legacy", "normalized-legacy"],
+)
+def test_qa_release_ownership_rejects_shared_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resource: str, message: str
+) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/overlays/qa/svc/kustomization.yaml"
+    shared = yaml.safe_load(path.read_text())
+    shared["resources"].append(resource)
+    path.write_text(yaml.safe_dump(shared))
+
+    # when / then
+    with pytest.raises(DeploymentError, match=message):
+        payment.qa_release_ownership()
+
+
+@pytest.mark.parametrize("count", [0, 2], ids=["missing", "duplicate"])
+def test_qa_release_ownership_requires_the_bundle_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/kustomization.yaml"
+    root = yaml.safe_load(path.read_text())
+    root["resources"] = [item for item in root["resources"] if "/payment/" not in item] + [
+        "./releases/payment/release.yaml"
+    ] * count
+    path.write_text(yaml.safe_dump(root))
+
+    # when / then
+    with pytest.raises(DeploymentError, match="included exactly once"):
+        payment.qa_release_ownership()
+
+
+def test_qa_release_ownership_rejects_a_dependent_api_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # given a bundle whose API owner waits for an initialization Payment does not have
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/releases/payment/release.yaml"
+    documents = list(yaml.safe_load_all(path.read_text()))
+    documents[-1]["spec"]["dependsOn"] = [{"name": "qa-payment-init"}]
+    path.write_text(yaml.safe_dump_all(documents))
+
+    # when / then
+    with pytest.raises(DeploymentError, match="one source and its API owner"):
+        payment.qa_release_ownership()
+
+
+def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> None:
+    # given the committed overlay and the two forms a pinned release renders
+    committed = payment.render("qa")
+    substituted = committed.replace(payment.RELEASE_VERSION, "git-4079e433eff3")
+    pinned = substituted.replace(
+        f"{REGISTRY}:git-4079e433eff3", f"{REGISTRY}:1.8.1@sha256:{'e' * 64}"
     )
-    monkeypatch.setattr(payment, "render", lambda _environment: yaml.safe_dump_all(items.values()))
+    placeholder = committed.replace(payment.RELEASE_VERSION, payment.PLACEHOLDER)
+    other_version = substituted.replace(
+        f"{REGISTRY}:git-4079e433eff3", f"{REGISTRY}:git-aaaaaaaaaaaa"
+    )
+
+    # when / then
+    assert f"{REGISTRY}:{payment.RELEASE_VERSION}" in committed
+    for release_render in (committed, substituted, pinned):
+        payment.validate_render("qa", release_render)
+    for release_render in (placeholder, other_version):
+        with pytest.raises(DeploymentError, match="digest-pinned release"):
+            payment.validate_render("qa", release_render)
+
+
+def test_qa_rendered_uses_the_pinned_release_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given a QA status that selects the reviewed digest-pinned release
+    revision = "4079e433eff3" + "a" * 28
+    image = f"{REGISTRY}:1.8.1@sha256:{'b' * 64}"
+    committed = payment.render("qa")
+    pinned = Path("/pinned/k8s/overlays/qa/svc/payment")
+    calls: list[list[str]] = []
     monkeypatch.setenv("DEPLOY_ENV", "qa")
     monkeypatch.setenv("DEPLOY_CONTEXT", "qa-insurance-hub")
     monkeypatch.setenv("DEPLOY_SVC_NS", "qa-svc")
-    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", "a" * 40)
-    monkeypatch.delenv("DEPLOY_IMAGE_REF", raising=False)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", revision)
+    monkeypatch.setenv("DEPLOY_IMAGE_REF", image)
+    target = payment.Target()
 
-    # when / then
-    with pytest.raises(DeploymentError, match="activation"):
-        payment.qa_activation(["./payment"], items)
-    with pytest.raises(DeploymentError, match="inactive or differs"):
-        payment.Target().rendered()
+    def release_render(selected_target: object, render: object) -> str:
+        assert selected_target is target
+        with monkeypatch.context() as scoped:
+            scoped.setattr(payment, "run", lambda arguments: calls.append(arguments) or committed)
+            assert render(pinned) == committed
+        return committed.replace(payment.RELEASE_VERSION, "git-" + revision[:12])
+
+    monkeypatch.setattr(payment.lifecycle, "release_render", release_render)
+    monkeypatch.setattr(payment.lifecycle, "release_image", lambda _target: image)
+
+    # when
+    _, items, selected = target.rendered()
+
+    # then the pinned overlay is rendered with Payment's own kustomize call
+    assert calls == [[os.environ.get("KUBECTL", "kubectl"), "kustomize", str(pinned)]]
+    assert selected == image
+    assert items["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"] == image
+    assert items["ConfigMap"]["data"]["SERVICE_VERSION"] == "git-" + revision[:12]
+    # and a different reviewed image, a mutable reference or another source is rejected
+    monkeypatch.setattr(
+        payment.lifecycle, "release_image", lambda _target: image.replace("b" * 64, "c" * 64)
+    )
+    with pytest.raises(DeploymentError, match="differs from the reviewed"):
+        target.rendered()
+    monkeypatch.setattr(payment.lifecycle, "release_image", lambda _target: image)
+    monkeypatch.setenv("DEPLOY_IMAGE_REF", f"{REGISTRY}:1.8.1")
+    with pytest.raises(DeploymentError, match="immutable reviewed QA image"):
+        target.rendered()
+    monkeypatch.setenv("DEPLOY_IMAGE_REF", image)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", "c" * 40)
+    with pytest.raises(DeploymentError, match="release version differs"):
+        target.rendered()
 
 
 @pytest.mark.parametrize("revision_matches", [True, False])
@@ -659,11 +775,11 @@ def test_qa_requires_exact_flux_inventory(monkeypatch: pytest.MonkeyPatch) -> No
     ]
 
     def owner(*args: str) -> dict:
-        assert args == ("get", "kustomization", "qa-svc", "-n", "flux-system")
+        assert args == ("get", "kustomization", "qa-payment-api", "-n", "flux-system")
         return {
             "status": {
                 "conditions": [{"type": "Ready", "status": "True"}],
-                "lastAppliedRevision": f"main@sha1:{revision}",
+                "lastAppliedRevision": f"sha1:{revision}",
                 "inventory": {"entries": entries},
             }
         }
@@ -677,12 +793,12 @@ def test_qa_requires_exact_flux_inventory(monkeypatch: pytest.MonkeyPatch) -> No
         target.verify_flux_inventory(items)
 
 
-def test_release_prepares_published_version_and_activation(
+def test_release_prepares_the_pinned_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # given
     source = payment.ROOT
-    for relative in ("k8s/apps", "k8s/overlays/qa"):
+    for relative in ("k8s/apps", "k8s/overlays/qa", "k8s/flux/qa/releases/payment"):
         shutil.copytree(source / relative, tmp_path / relative)
     for relative in ("scripts/go/service/catalog.json", "services/payment-service/Dockerfile"):
         target = tmp_path / relative
@@ -690,62 +806,39 @@ def test_release_prepares_published_version_and_activation(
         shutil.copyfile(source / relative, target)
     repository = "igor-baiborodine/insurance-hub"
     sha = "0123456789ab" + "c" * 28
-    parent = tmp_path / QA / "kustomization.yaml"
-    aggregate = yaml.safe_load(parent.read_text())
-    aggregate["resources"] = [
-        resource for resource in aggregate["resources"] if resource != "./payment"
-    ]
-    parent.write_text(yaml.safe_dump(aggregate))
-    previous = parent.read_bytes()
-
-    def inventory() -> dict:
-        rendered = payment.run(["kubectl", "kustomize", str(parent.parent)])
-        objects = list(yaml.safe_load_all(rendered))
-        result = {
-            (
-                item["apiVersion"],
-                item["kind"],
-                item["metadata"].get("namespace", ""),
-                item["metadata"]["name"],
-            ): item
-            for item in objects
-        }
-        assert len(result) == len(objects)
-        return result
-
-    before = inventory()
+    bundle = tmp_path / "k8s/flux/qa/releases/payment/release.yaml"
+    overlay = tmp_path / QA / "payment/kustomization.yaml"
+    before = bundle.read_bytes()
+    committed = overlay.read_bytes()
     selection = release.select_service(
         ["services/payment-service/Dockerfile"], tmp_path, repository
     )
     assert selection.service == "payment"
     with pytest.raises(release.ReleaseSelectionError, match="digest"):
         release.prepare_release(tmp_path, "payment", repository, "1.0.0", sha, "unpublished")
-    assert parent.read_bytes() == previous
+    assert bundle.read_bytes() == before
 
     # when
     paths = release.prepare_release(
         tmp_path, "payment", repository, "1.0.0", sha, "sha256:" + "d" * 64
     )
 
-    # then
-    assert set(paths) == {parent, tmp_path / QA / "payment/kustomization.yaml"}
+    # then only the bundle changes: one source and the stable API owner without a prerequisite
+    assert paths == [bundle]
+    assert overlay.read_bytes() == committed
+    source_owner, api = list(yaml.safe_load_all(bundle.read_text()))
+    assert source_owner["spec"]["ref"] == {"commit": sha}
+    assert api["metadata"]["name"] == "qa-payment-api"
+    assert api["spec"]["sourceRef"]["name"] == source_owner["metadata"]["name"]
+    assert "dependsOn" not in api["spec"]
+    assert api["spec"]["path"] == "./k8s/overlays/qa/svc/payment"
+    assert api["spec"]["postBuild"]["substitute"] == {"PAYMENT_SERVICE_VERSION": "git-0123456789ab"}
+    assert api["spec"]["images"][0]["newTag"] == "1.0.0"
+    assert api["spec"]["images"][0]["digest"] == "sha256:" + "d" * 64
     monkeypatch.setattr(payment, "ROOT", tmp_path)
-    items = payment.validate_render("qa", payment.render("qa"))
+    rendered = payment.render("qa").replace(payment.RELEASE_VERSION, "git-0123456789ab")
+    items = payment.validate_render("qa", rendered)
     assert items["ConfigMap"]["data"]["SERVICE_VERSION"] == "git-0123456789ab"
-    assert items["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"] == (
-        "ghcr.io/igor-baiborodine/insurance-hub/payment-api:1.0.0@sha256:" + "d" * 64
-    )
-    payment.qa_activation(yaml.safe_load(parent.read_text())["resources"], items)
-    after = inventory()
-    added = {key: item for key, item in after.items() if key not in before}
-    assert {key: after[key] for key in before} == before
-    assert {key[3] for key in added} == {
-        "qa-payment-api",
-        "qa-payment-api-management",
-        items["ConfigMap"]["metadata"]["name"],
-    }
-    assert len(added) == 5
-    assert sorted(added.values(), key=json.dumps) == sorted(items.values(), key=json.dumps)
 
 
 def test_denial_cleanup_preserves_primary_error(

@@ -98,11 +98,8 @@ test -z "$(git status --porcelain)"
 test "$(kubectl config current-context)" = qa-insurance-hub
 
 kubectl --context qa-insurance-hub -n flux-system get \
-  gitrepository/insurance-hub -o json \
-  > "$MONITORING_EVIDENCE_DIR/flux-source.json"
-kubectl --context qa-insurance-hub -n flux-system get \
-  kustomization/qa-svc -o json \
-  > "$MONITORING_EVIDENCE_DIR/flux-qa-svc.json"
+  kustomization/qa-payment-api -o json \
+  > "$MONITORING_EVIDENCE_DIR/flux-payment-api.json"
 kubectl --context qa-insurance-hub -n qa-svc get \
   deployment/qa-payment-api -o json \
   > "$MONITORING_EVIDENCE_DIR/payment-deployment.json"
@@ -135,9 +132,10 @@ sha256sum "$MONITORING_EVIDENCE_DIR"/prior-*-source.json
 For first installation, create `prior-rule.absent` and `prior-dashboard.absent` only after both
 read-backs are empty. Stop when only one object exists.
 
-Before continuing, use the [deployment runbook](deployment-runbook.md#flux-owned-qa) to establish
-the full Flux source/applied revision, semantic and source image tags, registry digest, Pod image
-ID, OCI source revision, runtime `service.version`, Pod UID, and both worker modes.
+Before continuing, use the [deployment runbook](deployment-runbook.md#observe-qa) to establish
+the image source, configuration and applied revisions of `qa-payment-api`, semantic and source
+image tags, registry digest, Pod image ID, OCI source revision, runtime `service.version`, Pod UID,
+and both worker modes.
 Stop for an unexpected context, namespace, revision, Deployment/Pod/image identity, worker mode,
 monitoring name/UID/source, mutable Grafana provider, unexplained firing alert, missing signal,
 sensitive query, or an operation that would modify shared monitoring, financial data, broker
@@ -214,7 +212,7 @@ to create an incident.
 ### Release identity mismatch
 
 Run `make go-svc-deploy-status SVC_NAME=payment` with the QA coordinates and identity variables
-from the [deployment runbook](deployment-runbook.md#flux-owned-qa). Compare the full image source,
+from the [deployment runbook](deployment-runbook.md#observe-qa). Compare the full image source,
 semantic/source tags, registry digest, workload pin, Pod image ID, runtime version and Pod UID.
 Record the Flux configuration revision separately. A mismatch, placeholder or mutable-tag-only
 observation leaves qualification open. For stale Flux, DNS or registry symptoms, follow the
