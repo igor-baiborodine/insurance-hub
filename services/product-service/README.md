@@ -538,8 +538,9 @@ Docker context policy, module manifests, and non-test content copied from `cmd`,
 not publish an image. The workflow creates the scoped semantic release, builds once, publishes
 semantic and short-SHA image tags, resolves the image digest, and commits the semantic version plus
 an immutable Product source/prerequisite/API tuple. Release preparation derives
-`git-<12-hex-source>` from the verified full source commit and supplies it to the QA workload labels,
-configuration, logs, and telemetry. The QA Flux root includes the Product release bundle.
+`git-<12-hex-source>` from the image source revision, verified against the image's OCI revision. It
+supplies that version to the QA workload labels, configuration, logs, and telemetry, and a
+manifest-only promotion keeps it. The QA Flux root includes the Product release bundle.
 
 **Go Module PR Check** runs Product's focused `check-go-pr` target only when a qualifying
 Product input changes and the complete pull-request diff touches no second supported Go module. It
