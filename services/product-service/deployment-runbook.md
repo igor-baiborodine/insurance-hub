@@ -425,7 +425,9 @@ digest, role proof, schema/history, accepted catalog identity, gateway reads, Ne
 stable resource UIDs. Then run the guarded QA status and verification commands with the complete QA
 selection. Direct QA deployment, image load, and stop remain forbidden.
 
-Set `DEPLOY_SOURCE_REVISION` to the full configuration revision reported by Flux, which equals
+Status and verification render the overlay at the configuration revision, as Flux does, so the
+checkout must contain that commit (`git fetch origin main`). Set `DEPLOY_SOURCE_REVISION` to the
+full configuration revision reported by Flux, which equals
 `qa-product-api`'s `insurance-hub.io/source-revision`. Set `DEPLOY_IMAGE_SOURCE_REVISION` to its
 `insurance-hub.io/image-source-revision`, `RELEASE_VERSION` to its `images[0].newTag`, and
 `DEPLOY_IMAGE_DIGEST` to its `images[0].digest`. The image is pinned as

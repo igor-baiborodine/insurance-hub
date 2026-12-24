@@ -642,12 +642,17 @@ class Target:
         )
 
     def rendered(self) -> tuple[str, dict[str, dict], str]:
-        rendered = render(self.environment)
         if self.configuration["mode"] == "flux" and "@sha256:" in os.environ.get(
             "DEPLOY_IMAGE_REF", ""
         ):
-            for key, value in lifecycle.release_substitutions(self).items():
-                rendered = rendered.replace(f"${{{key}}}", value)
+            rendered = lifecycle.release_render(
+                self,
+                lambda overlay: run(
+                    [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(overlay)]
+                ),
+            )
+        else:
+            rendered = render(self.environment)
         items = validate_render(self.environment, rendered)
         deployment = items["Deployment"]
         template = deployment["spec"]["template"]

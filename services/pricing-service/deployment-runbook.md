@@ -112,7 +112,8 @@ Every Pricing QA owner reads manifests from the configuration revision. A manife
 change therefore reaches QA only through a reviewed promotion. See
 [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change).
 
-From the checkout of the applied release configuration, read the stable API owner
+Status and verification render the overlay at the configuration revision, as Flux does, so the
+checkout must contain that commit (`git fetch origin main`). Read the stable API owner
 `qa-pricing-api` in the bundle. Set `DEPLOY_IMAGE_SOURCE_REVISION` to its
 `insurance-hub.io/image-source-revision`, and `DEPLOY_SOURCE_REVISION` to its
 `insurance-hub.io/source-revision`. Set `RELEASE_VERSION` to its `images[0].newTag`, and

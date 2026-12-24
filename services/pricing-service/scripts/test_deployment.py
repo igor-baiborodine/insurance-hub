@@ -450,6 +450,37 @@ def test_qa_release_bundle_requires_api_to_follow_its_own_initialization(
             pricing.qa_release_ownership()
 
 
+def test_qa_render_uses_the_pinned_release_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    # given a QA status that selects the reviewed digest-pinned release
+    image = "ghcr.io/igor-baiborodine/insurance-hub/pricing-api:1.4.4@sha256:" + "b" * 64
+    monkeypatch.setenv("DEPLOY_ENV", "qa")
+    monkeypatch.setenv("DEPLOY_CONTEXT", "qa-insurance-hub")
+    monkeypatch.setenv("DEPLOY_SVC_NS", "qa-svc")
+    monkeypatch.setenv("DEPLOY_DATA_NS", "qa-data")
+    monkeypatch.setenv("DEPLOY_IMAGE_REF", image)
+    committed = pricing.render("qa")
+    pinned = Path("/pinned/k8s/overlays/qa/svc/pricing")
+    target = pricing.Target()
+    calls: list[list[str]] = []
+
+    def release_render(selected_target, render) -> str:
+        assert selected_target is target
+        monkeypatch.setattr(pricing, "run", lambda arguments: calls.append(arguments) or committed)
+        assert render(pinned) == committed
+        return committed.replace("${PRICING_SERVICE_VERSION}", "git-aaaaaaaaaaaa")
+
+    monkeypatch.setattr(pricing.lifecycle, "release_render", release_render)
+    monkeypatch.setattr(pricing.lifecycle, "release_image", lambda selected_target: image)
+
+    # when
+    _, items, selected = target.rendered()
+
+    # then the pinned overlay is rendered with Pricing's own kustomize call
+    assert calls == [[os.environ.get("KUBECTL", "kubectl"), "kustomize", str(pinned)]]
+    assert selected == image
+    assert items["ConfigMap"]["data"]["SERVICE_VERSION"] == "git-aaaaaaaaaaaa"
+
+
 @pytest.mark.parametrize("revision_matches", [True, False])
 def test_qa_image_requires_published_digest_and_matching_oci_labels(
     monkeypatch: pytest.MonkeyPatch, revision_matches: bool

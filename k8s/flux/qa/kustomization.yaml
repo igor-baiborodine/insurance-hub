@@ -4,3 +4,4 @@ resources:
   - ./flux-system
   - ./releases/product/release.yaml
   - ./releases/pricing/release.yaml
+  - ./releases/chat/release.yaml

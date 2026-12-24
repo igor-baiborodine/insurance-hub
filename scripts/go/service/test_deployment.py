@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -402,6 +403,72 @@ def test_release_substitutions_reject_a_bundle_without_the_image_source_annotati
     # when / then
     with pytest.raises(deployment.DeploymentError, match="runtime version differs"):
         deployment.release_substitutions(target)
+
+
+def git(root: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", *arguments],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def test_release_render_uses_the_pinned_configuration_revision(tmp_path, monkeypatch):
+    # given a bundle pinned to a commit whose overlay a later, unpromoted change replaced
+    from scripts.go.service.release import prepare_release
+
+    create_service(tmp_path, "claims", bundle=True)
+    overlay = tmp_path / "k8s/overlays/qa/svc/claims/kustomization.yaml"
+    overlay.write_text(overlay.read_text() + "      - PINNED=true\n")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "pinned")
+    pinned = git(tmp_path, "rev-parse", "HEAD")
+    overlay.write_text(overlay.read_text().replace("PINNED=true", "UNPROMOTED=true"))
+    prepare_release(
+        tmp_path,
+        "claims",
+        "igor-baiborodine/insurance-hub",
+        "1.2.3",
+        pinned,
+        DIGEST,
+        image_source_commit=IMAGE_SOURCE,
+    )
+    monkeypatch.setattr(deployment, "ROOT", tmp_path)
+    record = service_record(tmp_path, "claims")
+    target = SimpleNamespace(record=record, configuration=target_record(tmp_path, record, "qa"))
+    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", pinned)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", IMAGE_SOURCE)
+    rendered_paths: list[Path] = []
+
+    def render(path: Path) -> str:
+        rendered_paths.append(path)
+        return (path / "kustomization.yaml").read_text()
+
+    # when
+    rendered = deployment.release_render(target, render)
+
+    # then
+    assert "PINNED=true" in rendered
+    assert "UNPROMOTED=true" not in rendered
+    assert "SERVICE_VERSION=git-aaaaaaaaaaaa" in rendered
+    assert "${CLAIMS_SERVICE_VERSION}" not in rendered
+    assert rendered_paths[0].parts[-5:] == ("k8s", "overlays", "qa", "svc", "claims")
+    assert not rendered_paths[0].exists()
+
+
+def test_release_render_rejects_a_revision_missing_from_the_checkout(tmp_path, monkeypatch):
+    # given a bundle that pins a commit the local repository does not have
+    target = promoted_target(tmp_path, monkeypatch, initialization=False)
+    git(tmp_path, "init", "-q")
+    monkeypatch.setenv("DEPLOY_SOURCE_REVISION", PROMOTED)
+    monkeypatch.setenv("DEPLOY_IMAGE_SOURCE_REVISION", IMAGE_SOURCE)
+
+    # when / then
+    with pytest.raises(deployment.DeploymentError, match="not available locally"):
+        deployment.release_render(target, lambda path: "")
 
 
 def live_objects(target: SimpleNamespace, tmp_path) -> dict:
