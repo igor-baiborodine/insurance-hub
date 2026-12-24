@@ -7,6 +7,7 @@
   - [Select the environment and target](#select-the-environment-and-target)
   - [Provision and verify dependency resources](#provision-and-verify-dependency-resources)
   - [Deploy or reconcile the release](#deploy-or-reconcile-the-release)
+    - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Verify the selected deployment](#verify-the-selected-deployment)
   - [Diagnostics and stop conditions](#diagnostics-and-stop-conditions)
   - [Rollback and restoration](#rollback-and-restoration)
@@ -38,6 +39,20 @@ identifiers remain unchanged so ordinary setup never rotates active credentials 
 owner never copies test documents, resets offsets, changes topics/group, deletes service
 state or retires Java. It accepts compatible populated state and stops on incompatible mapping,
 aliases or access before mutation.
+
+QA is owned by Policy Search's release bundle, `k8s/flux/qa/releases/policy-search/release.yaml`,
+which the `flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full
+commit and the stable `qa-policy-search-api` owner for `./k8s/overlays/qa/svc/policy-search`, with
+the image pinned as `<registry>:<version>@<digest>`. Merging a change to `main` does not change QA;
+only a new bundle does. Every bundle document records two revisions:
+
+- **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
+  It identifies the executable. `POLICY_SEARCH_SERVICE_VERSION`, and so `SERVICE_VERSION`, the
+  version labels and the telemetry `service.version`, is always
+  `git-<first 12 hex of the image source>`.
+- **Configuration revision** (GitRepository `spec.ref.commit` and
+  `insurance-hub.io/source-revision`). It identifies the manifests Flux applies. Flux reports it
+  as `qa-policy-search-api`'s `lastAppliedRevision`.
 
 Business ports are reachable only from the exact legacy agent-portal gateway identity in the
 selected service namespace. No Pod identity is admitted to management port 8081; kubelet probe
@@ -80,38 +95,49 @@ Flux reconciliation or signal delivery.
 
 ## Select the environment and target
 
-Use a clean checkout of the exact reviewed and merged source for QA. Record the immutable registry
-digest before contacting the cluster:
+For QA, use a clean checkout of `main` that contains the bundle's configuration revision. Read
+the stable API owner `qa-policy-search-api` in the bundle:
+
+- set `DEPLOY_IMAGE_SOURCE_REVISION` to its `insurance-hub.io/image-source-revision`;
+- set `DEPLOY_SOURCE_REVISION` to its `insurance-hub.io/source-revision`;
+- set `RELEASE_VERSION` to its `images[0].newTag`, and `DEPLOY_IMAGE_DIGEST` to its
+  `images[0].digest`.
 
 ```sh
+git fetch origin main
+: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source revision from the bundle}"
+: "${DEPLOY_SOURCE_REVISION:?set the full configuration revision from the bundle}"
+: "${RELEASE_VERSION:?set the published semantic version from the bundle}"
+: "${DEPLOY_IMAGE_DIGEST:?set the sha256 digest from the bundle}"
+export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION RELEASE_VERSION DEPLOY_IMAGE_DIGEST
 export DEPLOY_ENV=qa
 export DEPLOY_CONTEXT=qa-insurance-hub
 export DEPLOY_SVC_NS=qa-svc
 export DEPLOY_DATA_NS=qa-data
-export DEPLOY_SOURCE_REVISION="$(git rev-parse HEAD)"
-export DEPLOY_IMAGE_DIGEST='sha256:<64-hex-registry-digest>'
+export DEPLOY_IMAGE_REF="ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
 
 test -z "$(git status --porcelain)"
 test "$(kubectl config current-context)" = "$DEPLOY_CONTEXT"
-test "${#DEPLOY_SOURCE_REVISION}" -eq 40
+git cat-file -e "$DEPLOY_SOURCE_REVISION^{commit}"
 ```
 
-Replace the digest placeholder with the published image digest. Do not derive it from a mutable
-tag. The deployment owners reject missing or different coordinates, a source mismatch, a running
-Pod whose `imageID` differs from `DEPLOY_IMAGE_DIGEST`, and a target outside the service catalog.
+Status and verification render the overlay at the configuration revision, as Flux does. The
+deployment owners reject missing or different coordinates, a bundle whose revisions or image
+differ from these values, a running Pod whose `imageID` differs from `DEPLOY_IMAGE_DIGEST`, and a
+target outside the service catalog.
 
 Before any mutation, capture the current GitRepository and Kustomization revisions, Deployment
 generation, image tag/digest/ID, ConfigMap identity, Pod UIDs and ready replicas:
 
 ```sh
 kubectl --context "$DEPLOY_CONTEXT" -n flux-system get \
-  gitrepository/insurance-hub kustomization/qa-svc
+  kustomization/qa-policy-search-api
 kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_SVC_NS" get \
   deployment/qa-policy-search-api -o json
 ```
 
-For QA, stop if the checkout is not the reviewed merge, Flux source and applied revisions differ,
-the current workload identity is unknown, dependencies are unhealthy, or rollback coordinates
+For QA, stop if the checkout lacks the configuration revision, `qa-policy-search-api` is not
+Ready at it, the current workload identity is unknown, dependencies are unhealthy, or rollback coordinates
 have not been recorded.
 
 For local-dev, select the Kind context and the shared `local-dev-all` namespace, build from the
@@ -165,28 +191,33 @@ Do not run it against QA without the separately authorized concrete operation pr
 
 ## Deploy or reconcile the release
 
-The QA release uses
-`ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:<semantic-version>`. The release owner
-updates the QA overlay image tag from the semantic version and sets `SERVICE_VERSION` to
-`git-<12-source-hex>` from the full release source commit. Review the rendered Deployment,
-ConfigMap, Services and NetworkPolicy together with their canonical dependencies.
+QA changes on two paths. Both write the bundle through `make go-svc-release-prepare`:
 
-Merge the reviewed Git change and let the shared `qa-svc` Flux Kustomization reconcile it. Direct
-image load, deployment and stop operations reject QA. Do not patch the live Deployment, selectors,
-ConfigMap, NetworkPolicy or image tag. Do not add a service-specific Flux source or initialization
-Job.
+- **Image release.** A `main` push that changes Policy Search build inputs runs the Go Service
+  Release. It publishes
+  `ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:<semantic-version>`, then writes the
+  bundle at that commit, so both revisions are equal.
+- **Manifest-only promotion.** A reviewed pull request advances the configuration revision and
+  keeps the published version, digest and runtime version. See
+  [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change).
+
+Review the rendered Deployment, ConfigMap, Services and NetworkPolicy together with their
+canonical dependencies. Merging the bundle is the QA activation. Direct image load, deployment and
+stop operations reject QA. Do not patch the live Deployment, selectors, ConfigMap, NetworkPolicy or
+image tag. Do not add an initialization owner.
 
 Observe the owning reconciliation:
 
 ```sh
 kubectl --context "$DEPLOY_CONTEXT" -n flux-system get \
-  gitrepository/insurance-hub kustomization/qa-svc -o wide
+  kustomization/qa-policy-search-api -o wide
 kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_SVC_NS" rollout status \
   deployment/qa-policy-search-api --timeout=180s
 ```
 
-Require the GitRepository and Kustomization to be Ready at `DEPLOY_SOURCE_REVISION`. An ambiguous
-or interrupted reconciliation must be inspected before retrying or starting recovery.
+Require `qa-policy-search-api` to be Ready with `DEPLOY_SOURCE_REVISION` as its
+`lastAppliedRevision`. An ambiguous or interrupted reconciliation must be inspected before
+retrying or starting recovery.
 
 The Deployment uses the `Recreate` strategy: the old Pod stops and leaves the
 `policy-search-service` group before the new Pod starts, and search requests fail until the new
@@ -226,10 +257,81 @@ reader/writer and CA Secrets must exist before apply or Flux reconciliation. The
 mode variable: a source revision owns the index, identities, workers, topics, trust and egress as
 one reviewed state.
 
+### Promote a manifest-only QA change
+
+Use this when a reviewed change merged to `main` touches only Policy Search manifests, and the
+published image is still the intended executable. The promotion advances the configuration revision
+to the later commit, and keeps the published version, digest and runtime version. No image is
+built. Its canonical reader/writer and CA Secrets must exist first.
+
+Start from a clean checkout at the canonical commit that owns the desired manifests. Take
+`images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
+`qa-policy-search-api` in `k8s/flux/qa/releases/policy-search/release.yaml`. Then run the stop
+checks:
+
+```sh
+git fetch origin main
+source_commit="$(git rev-parse 'origin/main^{commit}')"
+test "$(git rev-parse 'HEAD^{commit}')" = "$source_commit"
+test -z "$(git status --porcelain --untracked-files=no)"
+image=ghcr.io/igor-baiborodine/insurance-hub/policy-search-api
+release_version='<images[0].newTag of qa-policy-search-api>'
+image_digest='<images[0].digest of qa-policy-search-api>'
+image_source='<insurance-hub.io/image-source-revision of qa-policy-search-api>'
+# The registry still resolves the published version to the pinned digest.
+test "$(docker buildx imagetools inspect "$image:$release_version" \
+  --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$image_digest"
+# The pinned image was built from the recorded image source.
+test "$(docker buildx imagetools inspect "$image@$image_digest" \
+  --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')" = "$image_source"
+# No Policy Search build input changed since the image source; such a change needs a release.
+test -z "$(git diff --name-only "$image_source" "$source_commit" -- \
+  services/policy-search-service/Dockerfile services/policy-search-service/.dockerignore \
+  services/policy-search-service/go.mod services/policy-search-service/go.sum \
+  services/policy-search-service/cmd services/policy-search-service/gen \
+  services/policy-search-service/internal \
+  ':(exclude,glob)services/policy-search-service/**/*_test.go' \
+  ':(exclude)services/policy-search-service/internal/testing')"
+```
+
+Stop if any check fails. Generate the bundle, then review it. Preparation reads the image's OCI
+revision again, and stops before writing if it differs from `RELEASE_IMAGE_SOURCE_COMMIT`:
+
+```sh
+make go-svc-release-prepare \
+  RELEASE_SERVICE=policy-search RELEASE_TARGET=qa \
+  RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
+  RELEASE_VERSION="$release_version" \
+  RELEASE_SOURCE_COMMIT="$source_commit" \
+  RELEASE_IMAGE_SOURCE_COMMIT="$image_source" \
+  RELEASE_IMAGE_DIGEST="$image_digest" \
+  RELEASE_OUTPUT=/tmp/policy-search-release-paths
+git diff --check -- k8s/flux/qa/releases/policy-search/release.yaml
+git diff -- k8s/flux/qa/releases/policy-search/release.yaml
+make go-svc-deploy-check SVC_NAME=policy-search
+```
+
+Require all of the following before proposing the bundle:
+
+- the bundle holds exactly one GitRepository and `qa-policy-search-api`, with no `dependsOn`;
+- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+  `source_commit`;
+- every `insurance-hub.io/image-source-revision` equals `image_source`;
+- the image keeps `image_digest`, with `release_version` as its tag;
+- `POLICY_SEARCH_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+
+Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
+authorized QA activation. After Flux applies it, run
+[Verify the selected deployment](#verify-the-selected-deployment) with
+`DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`. The
+digest and runtime version must be unchanged, and `qa-policy-search-api` must report
+`source_commit` as its `lastAppliedRevision`.
+
 ## Verify the selected deployment
 
 Run the catalog-selected status and verification owners with the selected environment variables
-still exported. QA requires its source revision and digest; local-dev requires its image reference:
+still exported. QA requires the bundle values and `DEPLOY_IMAGE_REF`; local-dev requires its image
+reference:
 
 ```sh
 make go-svc-deploy-status SVC_NAME=policy-search
@@ -307,18 +409,19 @@ bypass a failure.
 
 ## Rollback and restoration
 
-Rollback is a reviewed Git change through the same QA overlay and Flux owner. Identify the
-compatible predecessor source, semantic image tag, immutable digest and complete configuration
-before changing Git. The reviewed predecessor must carry its index, identities, workers, topics,
+Rollback is a reviewed pull request that reverts
+`k8s/flux/qa/releases/policy-search/release.yaml` to the verified predecessor bundle. Identify the
+compatible predecessor's image source, configuration revision, semantic image tag and immutable
+digest before changing Git. The reviewed predecessor must carry its index, identities, workers, topics,
 trust and egress as one source-owned state. Preserve the index, topics, group offsets,
 documents and credentials.
 
-After the rollback revision reconciles, set `DEPLOY_SOURCE_REVISION` and `DEPLOY_IMAGE_DIGEST` to
-that reviewed predecessor and repeat status and deployment verification. Confirm query, event and
+After the rollback bundle reconciles, set the [QA values](#select-the-environment-and-target) from
+that predecessor bundle and repeat status and deployment verification. Confirm query, event and
 health checks pass and the ordinary consumer group retains progress.
 
-Restore the candidate through a second reviewed Git revision. Reset the exported source and digest
-to the restored candidate, wait for exact Flux reconciliation, then repeat all QA verification and
+Restore the candidate through a second reviewed bundle revision. Reset the exported values to the
+restored candidate bundle, wait for exact Flux reconciliation, then repeat all QA verification and
 observability checks. Image-only rollback or a live patch does not prove the return path. Record
 both revisions, both image digests and the resource identities before and after each transition.
 
@@ -335,8 +438,8 @@ verification sequence to restore it. Direct stop is rejected for QA.
 Record sanitized evidence in the operation's approved evidence location:
 
 - UTC start/end, operator, exact command and result;
-- full source SHA, desired and running image identities and, for QA, the Flux source/applied
-  revision, semantic image tag and immutable digest;
+- full source SHA, desired and running image identities and, for QA, the image source,
+  configuration and applied revisions, semantic image tag and immutable digest;
 - Deployment generation, ConfigMap identity, Pod UIDs, ready replicas and worker state;
 - query/event resource identities and least-privilege verification results;
 - private reachability, health and query/event outcome;

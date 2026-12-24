@@ -338,6 +338,21 @@ def test_qa_render_rejects_placeholder_release_identity() -> None:
         pricing.validate_render("qa", yaml.safe_dump_all(items.values()))
 
 
+def test_qa_render_rejects_a_release_image_beside_the_committed_variable() -> None:
+    # given the committed variable overlay with a published tag instead of the variable tag
+    committed = pricing.render("qa")
+    registry = "ghcr.io/igor-baiborodine/insurance-hub/pricing-api"
+    release_image = committed.replace(
+        f"{registry}:${{PRICING_SERVICE_VERSION}}", f"{registry}:1.4.4"
+    )
+
+    # when / then
+    assert release_image != committed
+    pricing.validate_render("qa", committed)
+    with pytest.raises(DeploymentError, match="QA image and release version"):
+        pricing.validate_render("qa", release_image)
+
+
 @pytest.mark.parametrize(
     ("resource", "error"),
     [

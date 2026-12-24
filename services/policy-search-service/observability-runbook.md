@@ -132,8 +132,7 @@ export POLICY_SEARCH_SOURCE_REVISION="$(git rev-parse HEAD)"
 test -z "$(git status --porcelain)"
 test "$(kubectl config current-context)" = qa-insurance-hub
 kubectl config set-context --current --namespace=qa-svc
-kubectl --context qa-insurance-hub -n flux-system get gitrepository insurance-hub
-kubectl --context qa-insurance-hub -n flux-system get kustomization qa-svc
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-policy-search-api
 kubectl --context qa-insurance-hub -n qa-svc get \
   deployment/qa-policy-search-api -o json
 kubectl --context qa-insurance-hub -n qa-monitoring get \
@@ -141,7 +140,7 @@ kubectl --context qa-insurance-hub -n qa-monitoring get \
   configmap/qa-policy-search-dashboard -o json --ignore-not-found
 ```
 
-Require the GitRepository and `qa-svc` Kustomization to be Ready at the same exact merged SHA.
+Require `qa-policy-search-api` to be Ready at the configuration revision of its release bundle.
 Capture the Policy Search image ID, image digest/tag, Deployment generation, ConfigMap identity,
 Pod UID, replica readiness and event-worker mode. Capture the existing Product rule/dashboard
 hashes and alert state so continuity can be checked after each stage.
