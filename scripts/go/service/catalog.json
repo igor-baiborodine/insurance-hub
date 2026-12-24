@@ -633,13 +633,13 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-payment-release",
             "apiName": "qa-payment-api",
+            "bundle": "k8s/flux/qa/releases/payment/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
             "branch": "main",
-            "activationKustomization": "k8s/overlays/qa/svc/kustomization.yaml",
-            "activationResource": "./payment",
-            "pinDigest": true
+            "apiTimeout": "5m",
+            "runtimeVersionVariable": "PAYMENT_SERVICE_VERSION"
           }
         }
       }

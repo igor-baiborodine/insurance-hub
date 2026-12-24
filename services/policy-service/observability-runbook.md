@@ -110,8 +110,7 @@ export MONITORING_EVIDENCE_DIR="$(mktemp -d)"
   test "$(kubectl config current-context)" = qa-insurance-hub
   k() { kubectl --context qa-insurance-hub --request-timeout=30s "$@"; }
 
-  k -n flux-system get gitrepository/insurance-hub -o json > "$dir/flux-source.json"
-  k -n flux-system get kustomization/qa-svc -o json > "$dir/flux-qa-svc.json"
+  k -n flux-system get kustomization/qa-policy-api -o json > "$dir/flux-policy-api.json"
   k -n qa-svc get deployment/qa-policy-api -o json > "$dir/policy-deployment.json"
 
   for pair in rule:prometheusrule/qa-policy-service dashboard:configmap/qa-policy-dashboard; do
