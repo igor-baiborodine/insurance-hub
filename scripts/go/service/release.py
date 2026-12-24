@@ -646,11 +646,16 @@ def registry_image_revision(reference: str) -> str:
     """Read a published image's OCI source revision from the registry without pulling it."""
     result = subprocess.run(
         ["docker", "buildx", "imagetools", "inspect", reference, "--format", "{{json .Image}}"],
-        check=True,
+        check=False,
         text=True,
         capture_output=True,
         timeout=REGISTRY_TIMEOUT_SECONDS,
     )
+    if result.returncode != 0:
+        # The last line carries the registry's reason; inspection output holds no credential.
+        lines = result.stderr.strip().splitlines()
+        detail = lines[-1][:200] if lines else "no error output"
+        raise ReleaseSelectionError(f"registry inspection of {reference} failed: {detail}")
     image = json.loads(result.stdout)
     require(
         isinstance(image, dict) and isinstance(image.get("config"), dict),

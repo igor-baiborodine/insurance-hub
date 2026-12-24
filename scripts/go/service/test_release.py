@@ -1052,6 +1052,32 @@ def test_registry_image_revision_rejects_a_multi_platform_index(monkeypatch) -> 
         release.registry_image_revision(f"ghcr.io/{REPOSITORY}/chat-api@{IMAGE_DIGEST}")
 
 
+@pytest.mark.parametrize(
+    ("stderr", "detail"),
+    [
+        ("#1 resolving\nERROR: failed to authorize: 401 Unauthorized\n", "401 Unauthorized"),
+        ("", "no error output"),
+    ],
+    ids=["registry-reason", "no-output"],
+)
+def test_registry_image_revision_reports_a_failed_inspection(
+    monkeypatch, stderr: str, detail: str
+) -> None:
+    # given
+    reference = f"ghcr.io/{REPOSITORY}/chat-api@{IMAGE_DIGEST}"
+    monkeypatch.setattr(
+        release.subprocess,
+        "run",
+        lambda command, **options: subprocess.CompletedProcess(command, 1, "", stderr),
+    )
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError) as error:
+        release.registry_image_revision(reference)
+    assert str(error.value).startswith(f"registry inspection of {reference} failed: ")
+    assert str(error.value).endswith(detail)
+
+
 @pytest.mark.parametrize("bad", ["../outside.yaml", "/tmp/outside.yaml"])
 def test_catalog_output_path_cannot_escape_checkout(tmp_path: Path, bad: str) -> None:
     # given
