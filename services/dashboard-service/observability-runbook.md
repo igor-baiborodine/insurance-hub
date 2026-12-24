@@ -77,11 +77,8 @@ test -z "$(git status --porcelain)"
 test "$(kubectl config current-context)" = qa-insurance-hub
 
 kubectl --context qa-insurance-hub -n flux-system get \
-  gitrepository/insurance-hub -o json \
-  > "$MONITORING_EVIDENCE_DIR/flux-source.json"
-kubectl --context qa-insurance-hub -n flux-system get \
-  kustomization/qa-svc -o json \
-  > "$MONITORING_EVIDENCE_DIR/flux-qa-svc.json"
+  kustomization/qa-dashboard-api -o json \
+  > "$MONITORING_EVIDENCE_DIR/flux-dashboard-api.json"
 kubectl --context qa-insurance-hub -n qa-svc get \
   deployment/qa-dashboard-api -o json \
   > "$MONITORING_EVIDENCE_DIR/dashboard-deployment.json"
@@ -121,7 +118,7 @@ The final guard stops when only one monitoring object exists. Before a live oper
 of the following:
 
 - the full reviewed repository commit containing the monitoring assets;
-- the current Flux `insurance-hub` source and `qa-svc` applied revisions;
+- the `qa-dashboard-api` configuration and applied revisions;
 - the running Dashboard image reference, registry digest, Pod image ID, OCI source revision and
   runtime `service.version`;
 - current UIDs and serialized source hashes for `qa-dashboard-service` and

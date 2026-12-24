@@ -8,3 +8,4 @@ resources:
   - ./releases/policy/release.yaml
   - ./releases/payment/release.yaml
   - ./releases/policy-search/release.yaml
+  - ./releases/dashboard/release.yaml

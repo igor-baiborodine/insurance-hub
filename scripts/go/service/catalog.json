@@ -335,13 +335,13 @@
             "namespace": "flux-system",
             "sourcePrefix": "qa-dashboard-release",
             "apiName": "qa-dashboard-api",
+            "bundle": "k8s/flux/qa/releases/dashboard/release.yaml",
             "sharedSource": "insurance-hub",
             "sharedOwner": "qa-svc",
             "sharedPath": "./k8s/overlays/qa/svc",
             "branch": "main",
-            "activationKustomization": "k8s/overlays/qa/svc/kustomization.yaml",
-            "activationResource": "./dashboard",
-            "pinDigest": true
+            "apiTimeout": "5m",
+            "runtimeVersionVariable": "DASHBOARD_SERVICE_VERSION"
           },
           "registrationAdministration": {
             "service": "qa-elasticsearch-es-http",

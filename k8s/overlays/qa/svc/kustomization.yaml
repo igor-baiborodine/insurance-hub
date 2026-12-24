@@ -3,7 +3,6 @@ kind: Kustomization
 resources:
 - ./agent-portal-gateway/legacy
 - ./auth/legacy
-- ./dashboard
 - ./document
 - ./jsreport
 - ./web-vue/legacy
