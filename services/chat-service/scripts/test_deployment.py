@@ -218,58 +218,140 @@ def test_qa_render_allows_only_dns_and_alloy_egress() -> None:
         checks.validate_render("qa", rendered.replace("port: 4317", "port: 4318", 1))
 
 
-def test_qa_render_accepts_canonical_future_release_tag() -> None:
-    # given
-    rendered = checks.render("qa")
-    items = checks.documents(rendered)
-    deployment = checks.resource(items, "Deployment", "qa-chat-api")
-    current_image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
-    reference, digest = current_image.split("@", 1)
-    repository, version = reference.rsplit(":", 1)
-    major, minor, patch_version = (int(part) for part in version.split("."))
-    future_release = rendered.replace(
-        current_image, f"{repository}:{major}.{minor}.{patch_version + 1}@sha256:{'e' * 64}", 1
+def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> None:
+    # given the committed overlay and the two forms a pinned release renders
+    committed = checks.render("qa")
+    image = f"{checks.QA_REGISTRY}:{checks.RELEASE_VERSION}"
+    substituted = committed.replace(checks.RELEASE_VERSION, "git-7cabeccf499a")
+    pinned = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-7cabeccf499a", f"{checks.QA_REGISTRY}:1.2.3@sha256:{'e' * 64}"
     )
-    invalid_release = rendered.replace(
-        current_image, f"{repository}:2.{minor}.{patch_version}@{digest}", 1
+    invalid_release = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-7cabeccf499a", f"{checks.QA_REGISTRY}:2.0.0@sha256:{'e' * 64}"
     )
-    tag_only = rendered.replace(current_image, reference, 1)
+    tag_only = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-7cabeccf499a", f"{checks.QA_REGISTRY}:1.2.3"
+    )
+    other_version = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-7cabeccf499a", f"{checks.QA_REGISTRY}:git-aaaaaaaaaaaa"
+    )
 
     # when / then
-    checks.validate_render("qa", future_release)
-    for release in (invalid_release, tag_only):
+    assert image in committed
+    for release in (committed, substituted, pinned):
+        checks.validate_render("qa", release)
+    for release in (invalid_release, tag_only, other_version):
         with pytest.raises(checks.DeploymentError, match="image identity"):
             checks.validate_render("qa", release)
 
 
-def test_qa_aggregate_accepts_only_the_final_go_state() -> None:
-    # when / then
-    checks.validate_qa_aggregate(["./chat", "./product"])
-
-
-@pytest.mark.parametrize(
-    ("resources", "message"),
-    [
-        (["./chat", "./chat", "./product"], "exactly once"),
-        (["./product"], "exactly once"),
-        (["./chat", "./chat/extra", "./product"], "only the Go Chat"),
-        (["./chat/extra", {"path": "./chat"}], "resources are invalid"),
-    ],
+QA_OWNERSHIP_FILES = (
+    "k8s/overlays/qa/svc/kustomization.yaml",
+    "k8s/flux/qa/kustomization.yaml",
+    "k8s/flux/qa/releases/chat/release.yaml",
 )
-def test_qa_aggregate_rejects_ambiguous_activation(resources: list[object], message: str) -> None:
-    # when / then
-    with pytest.raises(checks.DeploymentError, match=message):
-        checks.validate_qa_aggregate(resources)
 
 
-def test_qa_aggregate_current_repository_state_is_valid() -> None:
+def copy_ownership_files(tmp_path, monkeypatch) -> None:
+    for relative in QA_OWNERSHIP_FILES:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((checks.ROOT / relative).read_text())
+    monkeypatch.setattr(checks, "ROOT", tmp_path)
+
+
+def test_qa_release_ownership_accepts_the_current_repository_state(tmp_path, monkeypatch) -> None:
     # given
-    resources = yaml.safe_load(
-        (checks.ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text()
-    )["resources"]
+    copy_ownership_files(tmp_path, monkeypatch)
 
     # when / then
-    checks.validate_qa_aggregate(resources)
+    checks.qa_release_ownership()
+
+
+@pytest.mark.parametrize("resource", ["./chat", "./chat/legacy"], ids=["go", "nested"])
+def test_qa_release_ownership_rejects_shared_activation(tmp_path, monkeypatch, resource) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/overlays/qa/svc/kustomization.yaml"
+    shared = yaml.safe_load(path.read_text())
+    shared["resources"].append(resource)
+    path.write_text(yaml.safe_dump(shared))
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="must not activate Chat"):
+        checks.qa_release_ownership()
+
+
+@pytest.mark.parametrize("count", [0, 2], ids=["missing", "duplicate"])
+def test_qa_release_ownership_requires_the_bundle_once(tmp_path, monkeypatch, count) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/kustomization.yaml"
+    root = yaml.safe_load(path.read_text())
+    root["resources"] = [item for item in root["resources"] if "chat" not in item] + [
+        "./releases/chat/release.yaml"
+    ] * count
+    path.write_text(yaml.safe_dump(root))
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="included exactly once"):
+        checks.qa_release_ownership()
+
+
+def test_qa_release_ownership_rejects_a_dependent_api_owner(tmp_path, monkeypatch) -> None:
+    # given a bundle whose API owner waits for an initialization Chat does not have
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/releases/chat/release.yaml"
+    documents = list(yaml.safe_load_all(path.read_text()))
+    documents[-1]["spec"]["dependsOn"] = [{"name": "qa-chat-init"}]
+    path.write_text(yaml.safe_dump_all(documents))
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="one source and its API owner"):
+        checks.qa_release_ownership()
+
+
+def test_qa_rendered_uses_the_pinned_release_configuration(monkeypatch) -> None:
+    # given a QA status that selects the reviewed digest-pinned release
+    image = f"{checks.QA_REGISTRY}:1.2.3@sha256:{'b' * 64}"
+    committed = checks.render("qa")
+    pinned = checks.Path("/pinned/k8s/overlays/qa/svc/chat")
+    calls: list[list[str]] = []
+    with patch.dict(os.environ, {**target_environment("qa"), "DEPLOY_IMAGE_REF": image}):
+        target = checks.Target()
+
+        def release_render(selected_target, render) -> str:
+            assert selected_target is target
+            with patch.object(
+                checks, "run", lambda arguments: calls.append(arguments) or committed
+            ):
+                assert render(pinned) == committed
+            return committed.replace(checks.RELEASE_VERSION, "git-7cabeccf499a")
+
+        with (
+            patch.object(checks.lifecycle, "release_render", release_render),
+            patch.object(checks.lifecycle, "release_image", return_value=image),
+        ):
+            # when
+            _, items, selected = target.rendered()
+            # then a different reviewed image is rejected
+            with patch.object(
+                checks.lifecycle, "release_image", return_value=image.replace("b" * 64, "c" * 64)
+            ):
+                with pytest.raises(checks.DeploymentError, match="differs from the reviewed"):
+                    target.rendered()
+        os.environ["DEPLOY_IMAGE_REF"] = f"{checks.QA_REGISTRY}:1.2.3"
+        with pytest.raises(checks.DeploymentError, match="immutable reviewed QA image"):
+            target.rendered()
+
+    # then the pinned overlay is rendered with Chat's own kustomize call
+    assert calls and all(
+        call == [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(pinned)] for call in calls
+    )
+    assert selected == image
+    deployment_item = checks.resource(items, "Deployment", "qa-chat-api")
+    assert deployment_item["spec"]["template"]["spec"]["containers"][0]["image"] == image
+    assert checks.config_map(items, "qa-")["data"]["SERVICE_VERSION"] == "git-7cabeccf499a"
 
 
 @pytest.mark.parametrize(

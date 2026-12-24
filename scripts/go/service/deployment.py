@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
+import subprocess
 import sys
+import tarfile
+import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from .configuration import checkout_path
-from .release import release_annotations, service_release
+from .release import GIT_TIMEOUT_SECONDS, release_annotations, service_release
 
 ROOT = Path(__file__).resolve().parents[3]
 OPERATIONS = {"deploy-preflight", "deploy-status", "image-load", "deploy", "deploy-verify", "stop"}
@@ -367,3 +372,37 @@ def release_substitutions(target: Any) -> dict[str, str]:
         "release runtime version differs from DEPLOY_IMAGE_SOURCE_REVISION",
     )
     return substitutions
+
+
+def release_render(target: Any, render: Callable[[Path], str]) -> str:
+    """Render the API overlay at the bundle's configuration revision, as its Flux owner does.
+
+    The checkout may hold later, unpromoted manifests, so the overlay is read from the pinned
+    commit. Flux also applies the owner's images; callers select release_image for that.
+    """
+    api = release_owner(target)
+    overlay = target.configuration["overlay"]
+    require(
+        api.get("spec", {}).get("path") == "./" + overlay and overlay.startswith("k8s/"),
+        "release bundle path differs from the selected overlay",
+    )
+    revision = api["metadata"]["annotations"]["insurance-hub.io/source-revision"]
+    archive = subprocess.run(
+        ["git", "archive", "--format=tar", revision, "k8s"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        timeout=GIT_TIMEOUT_SECONDS,
+        env={"PATH": os.environ.get("PATH", ""), "GIT_CONFIG_NOSYSTEM": "1"},
+    )
+    require(
+        archive.returncode == 0,
+        "release configuration revision is not available locally; fetch it first",
+    )
+    with tempfile.TemporaryDirectory(prefix="go-service-release-") as directory:
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tree:
+            tree.extractall(directory, filter="data")
+        rendered = render(Path(directory) / overlay)
+    for key, value in release_substitutions(target).items():
+        rendered = rendered.replace(f"${{{key}}}", value)
+    return rendered

@@ -148,14 +148,15 @@ runtime file writes.
 
 The generic service catalog and module-owned deployment guards render hardened, one-replica
 local-dev and QA workloads with distinct business and management Services. Neither Go workload has
-browser ingress; local-dev is default-denied, and QA adds only DNS and Alloy OTLP egress. The QA
-service aggregate contains `./chat` exactly once. Both Vue overlays select their environment's Go
-Chat Service. Local-dev remains directly managed; QA remains Flux-owned, so a reviewed source
-change does not mutate QA until its separately authorized merge and reconciliation window.
+browser ingress; local-dev is default-denied, and QA adds only DNS and Alloy OTLP egress. QA is
+owned by Chat's pinned release bundle, `k8s/flux/qa/releases/chat/release.yaml`, and the shared QA
+service aggregate does not include Chat. Both Vue overlays select their environment's Go Chat
+Service. Local-dev remains directly managed. A change merged to `main` does not mutate QA until an
+image release or a reviewed promotion advances the bundle.
 
 The base Deployment owns `replicas: 1` and the `Recreate` strategy, so neither overlay can run two
 process-local room owners during replacement. `deploy-check` validates both renders, exact
-source-derived version mapping, Go-only activation and unchanged Vue authority without contacting
+source-derived version mapping, QA release-bundle ownership and unchanged Vue authority without contacting
 a cluster. `deploy-test-tooling` uses fake boundaries to exercise target selection, failure and
 bounded cleanup. `deploy-smoke` builds the exact candidate, loads it into the cataloged local Kind
 cluster, verifies health and negative HTTP route behavior in a uniquely owned namespace, and
@@ -197,11 +198,13 @@ environment values to every command. Rerun preflight after an uncertain failure;
 verify to establish the postcondition before retrying. Stop never deletes the namespace or
 repository manifests.
 
-QA is Flux-owned. The generic release publishes the canonical image and activates `./chat`; do not
-use `go-svc-image-load`, `go-svc-deploy` or `go-svc-stop` for QA. After the release and with
-separate read authority, use the exact QA coordinates above with `go-svc-deploy-status` and
-`go-svc-deploy-verify`. Registry digest, Flux revision and runtime identity evidence belong to the
-post-release verification step.
+QA is Flux-owned. The generic release publishes the canonical image and writes Chat's release bundle;
+a manifest-only change reaches QA through a reviewed promotion of that bundle. Do not use
+`go-svc-image-load`, `go-svc-deploy` or `go-svc-stop` for QA. After the release and with separate
+read authority, use the exact QA coordinates above with `go-svc-deploy-status` and
+`go-svc-deploy-verify`, as the [deployment runbook](deployment-runbook.md#observe-qa) describes.
+Registry digest, Flux revision and runtime identity evidence belong to the post-release
+verification step.
 
 The local-dev route is applied only through the separately authorized web-vue direct owner. The QA
 route is published only through reviewed Git and Flux during its separately authorized window.

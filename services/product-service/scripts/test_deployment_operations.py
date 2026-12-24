@@ -104,18 +104,23 @@ class DeploymentGuardTests(unittest.TestCase):
         rendered = deployment.run(
             ["kubectl", "kustomize", str(deployment.ROOT / "k8s/overlays/qa/svc/product")]
         )
+        pinned = Path("/pinned/k8s/overlays/qa/svc/product")
+
+        def release_render(selected_target, render):
+            # The pinned overlay goes through Product's own kustomize call.
+            self.assertIs(selected_target, target)
+            self.assertEqual(render(pinned), rendered)
+            return rendered.replace("${PRODUCT_SERVICE_VERSION}", "git-aaaaaaaaaaaa")
+
         with (
             patch.dict(os.environ, values),
             patch.object(deployment.engine, "release_image", return_value=image),
-            patch.object(
-                deployment.engine,
-                "release_substitutions",
-                return_value={"PRODUCT_SERVICE_VERSION": "git-aaaaaaaaaaaa"},
-            ),
+            patch.object(deployment.engine, "release_render", side_effect=release_render),
         ):
             target = deployment.Target()
-            with patch.object(target, "kubectl", return_value=rendered):
+            with patch.object(target, "kubectl", return_value=rendered) as kubectl:
                 yaml, items, selected = target.rendered()
+                kubectl.assert_called_with("kustomize", str(pinned))
                 digest_only = image.replace(":1.13.2@", "@")
                 os.environ["DEPLOY_IMAGE_REF"] = digest_only
                 with (

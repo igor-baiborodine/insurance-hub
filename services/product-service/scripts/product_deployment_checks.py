@@ -215,10 +215,12 @@ class Target:
         self.json("get", "namespace", self.data_namespace)
 
     def rendered(self) -> tuple[str, list[dict[str, Any]], str]:
-        rendered = self.kubectl("kustomize", str(self.overlay))
         if self.mode == "flux" and "@sha256:" in os.environ.get("DEPLOY_IMAGE_REF", ""):
-            for key, value in engine.release_substitutions(self).items():
-                rendered = rendered.replace(f"${{{key}}}", value)
+            rendered = engine.release_render(
+                self, lambda overlay: self.kubectl("kustomize", str(overlay))
+            )
+        else:
+            rendered = self.kubectl("kustomize", str(self.overlay))
         items = documents(rendered)
         names = {(item.get("kind"), item.get("metadata", {}).get("name")) for item in items}
         expected = {
