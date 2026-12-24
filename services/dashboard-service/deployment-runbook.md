@@ -9,6 +9,8 @@
   - [Deploy to local development](#deploy-to-local-development)
   - [Stop in local development](#stop-in-local-development)
   - [Stage and observe QA](#stage-and-observe-qa)
+    - [Observe QA](#observe-qa)
+    - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Diagnostics, stop conditions and recovery](#diagnostics-stop-conditions-and-recovery)
   - [Evidence checklist and later ownership](#evidence-checklist-and-later-ownership)
 
@@ -31,7 +33,8 @@ the Dashboard PrometheusRule and Grafana ConfigMap use their guarded monitoring 
 Use catalog service `dashboard` only. Local development uses context
 `kind-local-dev-insurance-hub`, service/data namespace `local-dev-all` and Kind cluster
 `local-dev-insurance-hub`. QA uses context `qa-insurance-hub`, service namespace `qa-svc`, data
-namespace `qa-data` and the shared Flux source on branch `main` at `./k8s/overlays/qa/svc`.
+namespace `qa-data` and the Flux owner `qa-dashboard-api` from the release bundle
+`k8s/flux/qa/releases/dashboard/release.yaml`.
 
 The Go resources are `dashboard-api`, `dashboard-api-management`, the generated
 `dashboard-config-<hash>` ConfigMap and the `dashboard-api` NetworkPolicy after the environment
@@ -135,9 +138,8 @@ make go-svc-reader-verify SVC_NAME=dashboard
 Rotation generates a new credential, updates the dedicated identity, applies the workload Secret
 and verifies the effective privilege boundary. When an earlier owned Secret exists, a failed Secret
 apply or verification restores its credential. Do not hand-create, copy or print credential data.
-After QA ensure succeeds, leave the shared Flux owner active and wait for it to reconcile; do not
-apply the Dashboard workload directly. The release hold below is the only documented exception to
-leaving that owner active.
+After QA ensure succeeds, leave `qa-dashboard-api` active and wait for it to reconcile; do not apply
+the Dashboard workload directly.
 
 ## Prepare ordinary resources
 
@@ -254,24 +256,60 @@ Confirm that the Go endpoints disappear. Restore the same accepted image with th
 
 ## Stage and observe QA
 
-The shared QA aggregate composes the Go service through `./dashboard`. The Go overlay directly
-selects ordinary event processing.
-The release owner publishes a reviewed semantic image, records its immutable digest and exact image
-source revision, and updates the Go overlay through the guarded release workflow. Flux performs
-every persistent QA mutation; direct status and verification commands do not own desired state.
+QA is owned by Dashboard's release bundle, `k8s/flux/qa/releases/dashboard/release.yaml`, which the
+`flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full commit and
+the stable `qa-dashboard-api` owner for `./k8s/overlays/qa/svc/dashboard`, with the image pinned as
+`<registry>:<version>@<digest>`. The Go overlay directly selects ordinary event processing. Merging
+a change to `main` does not change QA; only a new bundle does. Every bundle document records two
+revisions:
 
-Do not apply, delete, load an image, scale a workload or live-patch desired state in QA. Suspend
-Flux only for the bounded release hold below. Status is read-only. Verification requires separate
-authorization for its short-lived probe Pods and namespace, plus the full commit reported by the
-shared `qa-svc` Flux source and applied revision:
+- **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
+  It identifies the executable. `DASHBOARD_SERVICE_VERSION`, and so `SERVICE_VERSION`, the version
+  labels and the telemetry `service.version`, is always `git-<first 12 hex of the image source>`.
+- **Configuration revision** (GitRepository `spec.ref.commit` and
+  `insurance-hub.io/source-revision`). It identifies the manifests Flux applies. Flux reports it
+  as `qa-dashboard-api`'s `lastAppliedRevision`.
+
+QA changes on two paths. Both write the bundle through `make go-svc-release-prepare`:
+
+- **Image release.** A `main` push that changes Dashboard build inputs runs the Go Service Release.
+  It publishes the reviewed semantic image, records its immutable digest and image source, then
+  writes the bundle at that commit, so both revisions are equal. The image and the configuration
+  that needs it reach QA together, so no reconciliation hold is required.
+- **Manifest-only promotion.** A reviewed pull request advances the configuration revision and
+  keeps the published version, digest and runtime version. See
+  [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change).
+
+Flux performs every persistent QA mutation; direct status and verification commands do not own
+desired state. Do not apply, delete, load an image, scale a workload, suspend Flux or live-patch
+desired state in QA.
+
+### Observe QA
+
+Status is read-only. Verification requires separate authorization for its short-lived probe Pods
+and namespace. Read the stable API owner `qa-dashboard-api` in the bundle:
+
+- set `DEPLOY_IMAGE_SOURCE_REVISION` to its `insurance-hub.io/image-source-revision`;
+- set `DEPLOY_SOURCE_REVISION` to its `insurance-hub.io/source-revision`;
+- set `RELEASE_VERSION` to its `images[0].newTag`, and `DEPLOY_IMAGE_DIGEST` to its
+  `images[0].digest`.
+
+Status and verification render the overlay at the configuration revision, as Flux does, so the
+checkout must contain that commit:
 
 ```sh
+git fetch origin main
+: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source revision from the bundle}"
+: "${DEPLOY_SOURCE_REVISION:?set the full configuration revision from the bundle}"
+: "${RELEASE_VERSION:?set the published semantic version from the bundle}"
+: "${DEPLOY_IMAGE_DIGEST:?set the sha256 digest from the bundle}"
+export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION RELEASE_VERSION DEPLOY_IMAGE_DIGEST
 export DEPLOY_ENV=qa
 export DEPLOY_CONTEXT=qa-insurance-hub
 export DEPLOY_SVC_NS=qa-svc
 export DEPLOY_DATA_NS=qa-data
-: "${DEPLOY_SOURCE_REVISION:?set the full Flux source applied revision}"
-: "${DEPLOY_IMAGE_DIGEST:?set the sha256 registry digest}"
+export DEPLOY_IMAGE_REF="ghcr.io/igor-baiborodine/insurance-hub/dashboard-api:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-dashboard-api
 make go-svc-deploy-status SVC_NAME=dashboard
 make go-svc-deploy-verify SVC_NAME=dashboard
 ```
@@ -282,48 +320,84 @@ username/password and `qa-dashboard-elasticsearch-ca` with only `ca.crt`. The la
 `qa-elasticsearch-es-http.qa-data.svc` with TLS 1.2 or newer; no insecure or server-name override is
 supported.
 
-`DEPLOY_SOURCE_REVISION` is the Git commit reconciled by the shared Flux owner; it is not the image's
-OCI source revision after a later release-preparation or activation commit. Record the published
-image source revision separately with its semantic reference and immutable digest. Status and
-verification fail when the digest is absent or malformed, when the selected ready Pod inventory
-differs, or when any running `dashboard-service` container reports another image ID.
+Status requires `qa-dashboard-api` to be Ready at the configuration revision, the bundle image to
+equal `DEPLOY_IMAGE_REF`, and the runtime version to be
+`git-<first 12 hex of DEPLOY_IMAGE_SOURCE_REVISION>`. Status and verification fail when the digest is
+absent or malformed, when the selected ready Pod inventory differs, or when any running
+`dashboard-service` container reports another image ID.
 
-QA acceptance records the Flux source and applied revision, semantic and digest-qualified image,
-Pod image ID, runtime identity, labeled and denied network probes, health and three-operation sales
-results, reader permission denials, dependency behavior and Alloy delivery. Configuration or
-disposable evidence alone does not establish a QA result.
+QA acceptance records the image source, configuration and applied revisions, semantic and
+digest-qualified image, Pod image ID, runtime identity, labeled and denied network probes, health
+and three-operation sales results, reader permission denials, dependency behavior and Alloy
+delivery. Configuration or disposable evidence alone does not establish a QA result.
 
-When an accepted source/configuration change cannot start with the image currently pinned in QA,
-an authorized release owner may hold `qa-svc` reconciliation while the matching image is published.
-Use the hold only for that incompatible transition; it does not transfer desired-state ownership
-away from Flux.
+### Promote a manifest-only QA change
 
-Before merging the source change, require the `qa-insurance-hub` context, a Ready `qa-svc`
-Kustomization and the recorded current source/applied revision. Then suspend the exact owner and
-verify that its desired state reports the suspension:
+Use this when a reviewed change merged to `main` touches only Dashboard manifests, and the
+published image is still the intended executable. The promotion advances the configuration revision
+to the later commit, and keeps the published version, digest and runtime version. No image is
+built. The reader and registration prerequisites above must already be in place.
 
-```sh
-flux suspend kustomization qa-svc --namespace flux-system --context qa-insurance-hub
-kubectl --context qa-insurance-hub --namespace flux-system get kustomization qa-svc \
-  -o jsonpath='{.spec.suspend}{"\n"}'
-```
-
-Keep the hold in place until the release workflow has published an image built from the accepted
-source and committed the matching semantic tag and `SERVICE_VERSION` to the QA overlay on `main`.
-Inspect that commit and the rendered Dashboard configuration before resuming. If publication or the
-overlay update fails, leave the hold in place and repair the reviewed Git source; do not patch QA.
-
-Resume the same owner only after the image/configuration pair is present in `main`, then observe the
-reconciliation and run the authorized status/verification sequence with the resulting full Flux
-revision and immutable image digest:
+Start from a clean checkout at the canonical commit that owns the desired manifests. Take
+`images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
+`qa-dashboard-api` in `k8s/flux/qa/releases/dashboard/release.yaml`. Then run the stop checks:
 
 ```sh
-flux resume kustomization qa-svc --namespace flux-system --context qa-insurance-hub
-flux reconcile kustomization qa-svc --namespace flux-system --context qa-insurance-hub \
-  --with-source
-flux get kustomization qa-svc --namespace flux-system --context qa-insurance-hub
+git fetch origin main
+source_commit="$(git rev-parse 'origin/main^{commit}')"
+test "$(git rev-parse 'HEAD^{commit}')" = "$source_commit"
+test -z "$(git status --porcelain --untracked-files=no)"
+image=ghcr.io/igor-baiborodine/insurance-hub/dashboard-api
+release_version='<images[0].newTag of qa-dashboard-api>'
+image_digest='<images[0].digest of qa-dashboard-api>'
+image_source='<insurance-hub.io/image-source-revision of qa-dashboard-api>'
+# The registry still resolves the published version to the pinned digest.
+test "$(docker buildx imagetools inspect "$image:$release_version" \
+  --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$image_digest"
+# The pinned image was built from the recorded image source.
+test "$(docker buildx imagetools inspect "$image@$image_digest" \
+  --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')" = "$image_source"
+# No Dashboard build input changed since the image source; such a change needs a release instead.
+test -z "$(git diff --name-only "$image_source" "$source_commit" -- \
+  services/dashboard-service/Dockerfile services/dashboard-service/.dockerignore \
+  services/dashboard-service/go.mod services/dashboard-service/go.sum \
+  services/dashboard-service/cmd services/dashboard-service/gen \
+  services/dashboard-service/internal \
+  ':(exclude,glob)services/dashboard-service/**/*_test.go' \
+  ':(exclude)services/dashboard-service/internal/testing')"
 ```
 
+Stop if any check fails. Generate the bundle, then review it. Preparation reads the image's OCI
+revision again, and stops before writing if it differs from `RELEASE_IMAGE_SOURCE_COMMIT`:
+
+```sh
+make go-svc-release-prepare \
+  RELEASE_SERVICE=dashboard RELEASE_TARGET=qa \
+  RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
+  RELEASE_VERSION="$release_version" \
+  RELEASE_SOURCE_COMMIT="$source_commit" \
+  RELEASE_IMAGE_SOURCE_COMMIT="$image_source" \
+  RELEASE_IMAGE_DIGEST="$image_digest" \
+  RELEASE_OUTPUT=/tmp/dashboard-release-paths
+git diff --check -- k8s/flux/qa/releases/dashboard/release.yaml
+git diff -- k8s/flux/qa/releases/dashboard/release.yaml
+make go-svc-deploy-check SVC_NAME=dashboard
+```
+
+Require all of the following before proposing the bundle:
+
+- the bundle holds exactly one GitRepository and `qa-dashboard-api`, with no `dependsOn`;
+- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+  `source_commit`;
+- every `insurance-hub.io/image-source-revision` equals `image_source`;
+- the image keeps `image_digest`, with `release_version` as its tag;
+- `DASHBOARD_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+
+Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
+authorized QA activation. After Flux applies it, run [Observe QA](#observe-qa) with
+`DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
+The digest and runtime version must be unchanged, and `qa-dashboard-api` must report
+`source_commit` as its `lastAppliedRevision`.
 
 ## Diagnostics, stop conditions and recovery
 
@@ -346,11 +420,10 @@ For local development, recovery uses the captured accepted image and the same gu
 image-load, deploy, status and verify sequence. `go-svc-stop` may scale only
 `local-dev-dashboard-api`; it does not remove dependency resources.
 
-For QA, do not patch the workload. Outside an authorized incompatible-release hold, revert the
-reviewed Dashboard source change, let `qa-svc` reconcile, and record both source and applied
-revisions. During a hold, keep `qa-svc` suspended until the repaired image/configuration pair is
-reviewed in Git, then resume it through the procedure above. Verify the exact prior image digest,
-Pod identity, reader permissions and monitoring behavior after reconciliation.
+For QA, do not patch the workload. Revert `k8s/flux/qa/releases/dashboard/release.yaml` to the
+last verified bundle through a reviewed pull request, let `qa-dashboard-api` reconcile, and run
+[Observe QA](#observe-qa) with that bundle's revisions and digest. Verify the exact prior image
+digest, Pod identity, reader permissions and monitoring behavior after reconciliation.
 If monitoring source differs from application source, restore it through the separate guarded
 procedure rather than treating an application rollback as monitoring restoration.
 
@@ -370,7 +443,8 @@ Retain the following without credentials or business data:
 - intended base/head and full candidate source revision;
 - semantic/local image reference, full OCI source revision, source-derived build version,
   immutable registry digest and actual Pod image ID;
-- selected environment/context/namespaces, Flux source/applied revisions and exact resource UIDs;
+- selected environment/context/namespaces, image source, configuration and applied revisions and
+  exact resource UIDs;
 - configuration identity, worker mode, Elasticsearch index/reader/writer identities and Kafka
   topic/group without secret values;
 - render/preflight/status/verify results, all three HTTP/RPC outcomes, readiness/liveness,
