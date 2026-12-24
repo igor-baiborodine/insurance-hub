@@ -7,3 +7,4 @@ resources:
   - ./releases/chat/release.yaml
   - ./releases/policy/release.yaml
   - ./releases/payment/release.yaml
+  - ./releases/policy-search/release.yaml

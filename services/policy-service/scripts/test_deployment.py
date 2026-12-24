@@ -333,6 +333,9 @@ def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> 
         f"{REGISTRY}:git-9ed677a580f8", f"{REGISTRY}:1.6.3@sha256:{'e' * 64}"
     )
     placeholder = committed.replace(policy.RELEASE_VERSION, policy.PLACEHOLDER)
+    variable_with_release_image = committed.replace(
+        f"{REGISTRY}:{policy.RELEASE_VERSION}", f"{REGISTRY}:1.6.3"
+    )
     other_version = substituted.replace(
         f"{REGISTRY}:git-9ed677a580f8", f"{REGISTRY}:git-aaaaaaaaaaaa"
     )
@@ -341,7 +344,7 @@ def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> 
     assert f"{REGISTRY}:{policy.RELEASE_VERSION}" in committed
     for release_render in (committed, substituted, pinned):
         policy.validate_render("qa", release_render)
-    for release_render in (placeholder, other_version):
+    for release_render in (placeholder, other_version, variable_with_release_image):
         with pytest.raises(DeploymentError, match="digest-pinned release"):
             policy.validate_render("qa", release_render)
 

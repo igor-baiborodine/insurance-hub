@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import policy_search_deployment_checks as checks
 import pytest
+import yaml
 from scripts.go.service import deployment as lifecycle
 from scripts.go.service import release as release_owner
 from scripts.go.service import tooling_contracts
@@ -158,16 +159,158 @@ def test_render_entrypoint_returns_steady_state(capsys) -> None:
     assert config["data"]["KAFKA_GROUP"] == "policy-search-service"
 
 
-def test_qa_aggregate_uses_only_go_policy_search() -> None:
-    # given
-    resources = ["./policy-search", "./product"]
+def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> None:
+    # given the committed overlay and the two forms a pinned release renders
+    committed = checks.render("qa")
+    image = f"{checks.QA_REGISTRY}:{checks.RELEASE_VERSION}"
+    substituted = committed.replace(checks.RELEASE_VERSION, "git-b489e16e6c46")
+    pinned = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-b489e16e6c46", f"{checks.QA_REGISTRY}:1.4.14@sha256:{'e' * 64}"
+    )
+    invalid_release = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-b489e16e6c46",
+        f"{checks.QA_REGISTRY}:2.0.0@sha256:{'e' * 64}",
+    )
+    tag_only = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-b489e16e6c46", f"{checks.QA_REGISTRY}:1.4.14"
+    )
+    other_version = substituted.replace(
+        f"{checks.QA_REGISTRY}:git-b489e16e6c46", f"{checks.QA_REGISTRY}:git-aaaaaaaaaaaa"
+    )
+    variable_with_release_image = committed.replace(image, f"{checks.QA_REGISTRY}:1.4.14")
 
     # when / then
-    checks.validate_qa_aggregate(resources)
+    assert image in committed
+    for release in (committed, substituted, pinned):
+        checks.validate_render("qa", release)
+    for release in (invalid_release, tag_only, other_version, variable_with_release_image):
+        with pytest.raises(checks.DeploymentError, match="image identity"):
+            checks.validate_render("qa", release)
+
+
+QA_OWNERSHIP_FILES = (
+    "k8s/overlays/qa/svc/kustomization.yaml",
+    "k8s/flux/qa/kustomization.yaml",
+    "k8s/flux/qa/releases/policy-search/release.yaml",
+)
+
+
+def copy_ownership_files(tmp_path, monkeypatch) -> None:
+    for relative in QA_OWNERSHIP_FILES:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((checks.ROOT / relative).read_text())
+    monkeypatch.setattr(checks, "ROOT", tmp_path)
+
+
+def test_qa_release_ownership_accepts_the_current_repository_state(tmp_path, monkeypatch) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+
+    # when / then
+    checks.qa_release_ownership()
+
+
+@pytest.mark.parametrize(
+    "resource", ["./policy-search", "./policy-search/nested"], ids=["go", "nested"]
+)
+def test_qa_release_ownership_rejects_shared_activation(tmp_path, monkeypatch, resource) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/overlays/qa/svc/kustomization.yaml"
+    shared = yaml.safe_load(path.read_text())
+    shared["resources"].append(resource)
+    path.write_text(yaml.safe_dump(shared))
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="must not activate Policy Search"):
+        checks.qa_release_ownership()
+
+
+def test_qa_release_ownership_rejects_the_legacy_overlay(tmp_path, monkeypatch) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/overlays/qa/svc/kustomization.yaml"
+    shared = yaml.safe_load(path.read_text())
+    shared["resources"].append("./policy-search/legacy")
+    path.write_text(yaml.safe_dump(shared))
+
+    # when / then
     with pytest.raises(checks.DeploymentError, match="legacy overlay remains active"):
-        checks.validate_qa_aggregate(resources + ["./policy-search/legacy"])
-    with pytest.raises(checks.DeploymentError, match="Go Policy Search overlay is missing"):
-        checks.validate_qa_aggregate(["./product"])
+        checks.qa_release_ownership()
+
+
+@pytest.mark.parametrize("count", [0, 2], ids=["missing", "duplicate"])
+def test_qa_release_ownership_requires_the_bundle_once(tmp_path, monkeypatch, count) -> None:
+    # given
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/kustomization.yaml"
+    root = yaml.safe_load(path.read_text())
+    root["resources"] = [item for item in root["resources"] if "policy-search" not in item] + [
+        "./releases/policy-search/release.yaml"
+    ] * count
+    path.write_text(yaml.safe_dump(root))
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="included exactly once"):
+        checks.qa_release_ownership()
+
+
+def test_qa_release_ownership_rejects_a_dependent_api_owner(tmp_path, monkeypatch) -> None:
+    # given a bundle whose API owner waits for an initialization Policy Search does not have
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/releases/policy-search/release.yaml"
+    documents = list(yaml.safe_load_all(path.read_text()))
+    documents[-1]["spec"]["dependsOn"] = [{"name": "qa-policy-search-init"}]
+    path.write_text(yaml.safe_dump_all(documents))
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match="one source and its API owner"):
+        checks.qa_release_ownership()
+
+
+def test_qa_rendered_uses_the_pinned_release_configuration(monkeypatch) -> None:
+    # given a QA status that selects the reviewed digest-pinned release
+    image = f"{checks.QA_REGISTRY}:1.4.14@sha256:{'b' * 64}"
+    committed = checks.render("qa")
+    pinned = checks.Path("/pinned/k8s/overlays/qa/svc/policy-search")
+    calls: list[list[str]] = []
+    with patch.dict(os.environ, {**target_environment("qa"), "DEPLOY_IMAGE_REF": image}):
+        target = checks.Target()
+
+        def release_render(selected_target, render) -> str:
+            assert selected_target is target
+            with patch.object(
+                checks, "run", lambda arguments: calls.append(arguments) or committed
+            ):
+                assert render(pinned) == committed
+            return committed.replace(checks.RELEASE_VERSION, "git-b489e16e6c46")
+
+        with (
+            patch.object(checks.lifecycle, "release_render", release_render),
+            patch.object(checks.lifecycle, "release_image", return_value=image),
+        ):
+            # when
+            _, items, selected = target.rendered()
+            # then a different reviewed image is rejected
+            with patch.object(
+                checks.lifecycle, "release_image", return_value=image.replace("b" * 64, "c" * 64)
+            ):
+                with pytest.raises(checks.DeploymentError, match="differs from the reviewed"):
+                    target.rendered()
+        os.environ["DEPLOY_IMAGE_REF"] = f"{checks.QA_REGISTRY}:1.4.14"
+        with pytest.raises(checks.DeploymentError, match="immutable reviewed QA image"):
+            target.rendered()
+
+    # then the pinned overlay is rendered with Policy Search's own kustomize call
+    assert calls and all(
+        call == [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(pinned)] for call in calls
+    )
+    assert selected == image
+    deployment_item = checks.resource(items, "Deployment", "qa-policy-search-api")
+    assert deployment_item["spec"]["template"]["spec"]["containers"][0]["image"] == image
+    config = next(item for item in items if item["kind"] == "ConfigMap")
+    assert config["data"]["SERVICE_VERSION"] == "git-b489e16e6c46"
 
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
@@ -507,19 +650,23 @@ def test_qa_render_image_guard_accepts_release_owner_semver(image: str, accepted
     assert actual is accepted
 
 
-def test_release_preparation_produces_valid_qa_render(tmp_path) -> None:
-    # given the active canonical event Policy Search QA overlay and release catalog entry.
+def test_release_preparation_writes_the_pinned_bundle(tmp_path) -> None:
+    # given the committed Policy Search QA overlay, bundle and release catalog entry.
     catalog = tmp_path / "scripts/go/service/catalog.json"
     catalog.parent.mkdir(parents=True)
     shutil.copy2(checks.ROOT / "scripts/go/service/catalog.json", catalog)
     for relative in (
         "k8s/apps/svc/policy-search/base",
         "k8s/overlays/qa/svc/policy-search",
+        "k8s/flux/qa/releases/policy-search",
     ):
         shutil.copytree(checks.ROOT / relative, tmp_path / relative)
-    aggregate = "k8s/overlays/qa/svc/kustomization.yaml"
-    shutil.copy2(checks.ROOT / aggregate, tmp_path / aggregate)
-    release_owner.prepare_release(
+    overlay = tmp_path / "k8s/overlays/qa/svc/policy-search/kustomization.yaml"
+    committed = overlay.read_bytes()
+    bundle = tmp_path / "k8s/flux/qa/releases/policy-search/release.yaml"
+
+    # when
+    paths = release_owner.prepare_release(
         tmp_path,
         "policy-search",
         "igor-baiborodine/insurance-hub",
@@ -528,33 +675,28 @@ def test_release_preparation_produces_valid_qa_render(tmp_path) -> None:
         "sha256:" + "b" * 64,
     )
 
-    # when the prepared overlay is rendered and checked by the deployment owner.
+    # then only the bundle changes: one source and the stable API owner without a prerequisite
+    assert paths == [bundle]
+    assert overlay.read_bytes() == committed
+    source, api = list(yaml.safe_load_all(bundle.read_text()))
+    assert source["spec"]["ref"] == {"commit": "a" * 40}
+    assert api["metadata"]["name"] == "qa-policy-search-api"
+    assert api["spec"]["sourceRef"]["name"] == source["metadata"]["name"]
+    assert "dependsOn" not in api["spec"]
+    assert api["spec"]["images"][0]["newTag"] == "1.27.305"
+    assert api["spec"]["images"][0]["digest"] == "sha256:" + "b" * 64
+    assert api["spec"]["postBuild"]["substitute"] == {
+        "POLICY_SEARCH_SERVICE_VERSION": "git-aaaaaaaaaaaa"
+    }
+    # and the substituted render satisfies the QA render contract.
     rendered = checks.run(
-        [
-            os.environ.get("KUBECTL", "kubectl"),
-            "kustomize",
-            str(tmp_path / "k8s/overlays/qa/svc/policy-search"),
-        ]
-    )
+        [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(overlay.parent)]
+    ).replace(checks.RELEASE_VERSION, "git-aaaaaaaaaaaa")
     items = checks.validate_render("qa", rendered)
-
-    # then release and telemetry identities satisfy the same QA render contract.
-    assert (tmp_path / aggregate).read_bytes() == (checks.ROOT / aggregate).read_bytes()
-    deployment = next(item for item in items if item["kind"] == "Deployment")
     config = next(item for item in items if item["kind"] == "ConfigMap")
-    assert (
-        deployment["spec"]["template"]["spec"]["containers"][0]["image"]
-        == "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api:1.27.305@sha256:" + "b" * 64
-    )
     assert config["data"]["SERVICE_VERSION"] == "git-aaaaaaaaaaaa"
     assert config["data"]["ELASTICSEARCH_INDEX"] == "policy-views"
     assert config["data"]["EVENT_WORKERS_ENABLED"] == "true"
-    assert (
-        deployment["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/version"]
-        == "git-aaaaaaaaaaaa"
-    )
-    assert deployment["spec"]["template"]["metadata"]["labels"]["environment"] == "qa"
-    assert "OTEL_EXPORTER_OTLP_TIMEOUT" not in config["data"]
 
 
 def test_live_state_accepts_api_server_normalized_resources() -> None:

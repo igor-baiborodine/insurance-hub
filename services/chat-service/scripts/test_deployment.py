@@ -235,12 +235,13 @@ def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> 
     other_version = substituted.replace(
         f"{checks.QA_REGISTRY}:git-7cabeccf499a", f"{checks.QA_REGISTRY}:git-aaaaaaaaaaaa"
     )
+    variable_with_release_image = committed.replace(image, f"{checks.QA_REGISTRY}:1.2.3")
 
     # when / then
     assert image in committed
     for release in (committed, substituted, pinned):
         checks.validate_render("qa", release)
-    for release in (invalid_release, tag_only, other_version):
+    for release in (invalid_release, tag_only, other_version, variable_with_release_image):
         with pytest.raises(checks.DeploymentError, match="image identity"):
             checks.validate_render("qa", release)
 

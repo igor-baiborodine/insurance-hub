@@ -1,0 +1,45 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: qa-policy-search-release-b4e87d595e26d105
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: b4e87d595e26d10550a3d4f692fe2d1201b73fa88f05c44fd93adadd4028749c
+    insurance-hub.io/source-revision: f0d3df482ce9020c526a7cf5258d4343bc56ed3f
+    insurance-hub.io/image-digest: sha256:ee256e9cf67caa7c831c5981be23e53eade68d20e03f958963c0e161ef7b219d
+    insurance-hub.io/image-source-revision: b489e16e6c463815721d1eca24161f51262dc19b
+spec:
+  interval: 5m
+  url: https://github.com/igor-baiborodine/insurance-hub
+  ref:
+    commit: f0d3df482ce9020c526a7cf5258d4343bc56ed3f
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qa-policy-search-api
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: b4e87d595e26d10550a3d4f692fe2d1201b73fa88f05c44fd93adadd4028749c
+    insurance-hub.io/source-revision: f0d3df482ce9020c526a7cf5258d4343bc56ed3f
+    insurance-hub.io/image-digest: sha256:ee256e9cf67caa7c831c5981be23e53eade68d20e03f958963c0e161ef7b219d
+    insurance-hub.io/image-source-revision: b489e16e6c463815721d1eca24161f51262dc19b
+spec:
+  interval: 5m
+  timeout: 5m
+  prune: true
+  wait: true
+  force: false
+  sourceRef:
+    kind: GitRepository
+    name: qa-policy-search-release-b4e87d595e26d105
+  path: ./k8s/overlays/qa/svc/policy-search
+  images:
+  - name: insurance-hub-policy-search-api
+    newName: ghcr.io/igor-baiborodine/insurance-hub/policy-search-api
+    newTag: 1.4.14
+    digest: sha256:ee256e9cf67caa7c831c5981be23e53eade68d20e03f958963c0e161ef7b219d
+  postBuild:
+    substitute:
+      POLICY_SEARCH_SERVICE_VERSION: git-b489e16e6c46

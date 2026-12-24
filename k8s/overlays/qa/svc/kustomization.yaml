@@ -6,5 +6,4 @@ resources:
 - ./dashboard
 - ./document
 - ./jsreport
-- ./policy-search
 - ./web-vue/legacy

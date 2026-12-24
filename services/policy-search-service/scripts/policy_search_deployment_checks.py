@@ -19,6 +19,7 @@ import yaml
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 sys.path.insert(0, str(ROOT))
 
+from scripts.go.service import deployment as lifecycle  # noqa: E402
 from scripts.go.service.configuration import service_record, target_record  # noqa: E402
 from scripts.go.service.deployment import (  # noqa: E402
     DeploymentError as SharedDeploymentError,
@@ -37,10 +38,10 @@ BUSINESS_CLIENT_LABEL = "insurance-hub.io/policy-search-business-client"
 PLACEHOLDER_VERSION = "git-000000000000"
 # Before replacement, live objects need only these ownership labels; the rest may be added.
 OWNERSHIP_LABELS = {"app.kubernetes.io/name", "app.kubernetes.io/component", "environment"}
-QA_IMAGE = re.compile(
-    r"ghcr\.io/igor-baiborodine/insurance-hub/policy-search-api:1\.[0-9]+\.[0-9]+"
-    r"@sha256:[0-9a-f]{64}"
-)
+QA_REGISTRY = "ghcr.io/igor-baiborodine/insurance-hub/policy-search-api"
+QA_IMAGE = re.compile(re.escape(QA_REGISTRY) + r":1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}")
+# The QA overlay commits the variable that its release bundle substitutes.
+RELEASE_VERSION = "${POLICY_SEARCH_SERVICE_VERSION}"
 LOCAL_IMAGE = re.compile(r"insurance-hub-policy-search-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}")
 
 
@@ -284,7 +285,11 @@ def validate_render(
     )
     container = containers[0]
     image = container.get("image", "")
-    require(staged_image_matches(environment, image), "staged image identity differs")
+    # The QA image is checked against its runtime version below.
+    require(
+        environment == "qa" or staged_image_matches(environment, image),
+        "staged image identity differs",
+    )
     require(
         container.get("imagePullPolicy")
         == ("Never" if environment == "local-dev" else "IfNotPresent"),
@@ -492,8 +497,19 @@ def validate_render(
         require(version == PLACEHOLDER_VERSION, "local-dev must commit the placeholder version")
     else:
         require(
-            bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and version != PLACEHOLDER_VERSION,
+            version == RELEASE_VERSION
+            or (
+                bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and version != PLACEHOLDER_VERSION
+            ),
             "runtime version is unresolved",
+        )
+        # A pinned release renders either its committed tag and digest or its substituted tag;
+        # the bundle's image then selects the published version and digest.
+        require(
+            image == f"{QA_REGISTRY}:{RELEASE_VERSION}"
+            if version == RELEASE_VERSION
+            else bool(QA_IMAGE.fullmatch(image)) or image == f"{QA_REGISTRY}:{version}",
+            "staged image identity differs",
         )
     require(
         data.get("DEPLOYMENT_ENVIRONMENT") == environment
@@ -615,7 +631,22 @@ class Target:
         return text, items, image
 
     def rendered(self) -> tuple[str, list[dict[str, Any]], str]:
-        return self.render_contract(os.environ.get("DEPLOY_IMAGE_REF", ""))
+        requested = os.environ.get("DEPLOY_IMAGE_REF", "")
+        if self.configuration["mode"] != "flux":
+            return self.render_contract(requested)
+        require(bool(QA_IMAGE.fullmatch(requested)), "select the immutable reviewed QA image")
+        # Flux applies the overlay at the bundle's configuration revision.
+        text = lifecycle.release_render(
+            self,
+            lambda overlay: run([os.environ.get("KUBECTL", "kubectl"), "kustomize", str(overlay)]),
+        )
+        items = validate_render(self.environment, text)
+        container = resource(items, "Deployment", self.deployment)["spec"]["template"]["spec"][
+            "containers"
+        ][0]
+        container["image"] = lifecycle.release_image(self)
+        require(container["image"] == requested, "QA image differs from the reviewed release")
+        return yaml.safe_dump_all(items, explicit_start=True, sort_keys=False), items, requested
 
     def live(self, items: list[dict[str, Any]], *, require_deployment: bool) -> None:
         """Check ownership before replacement and the complete desired contract after it."""
@@ -1070,12 +1101,45 @@ def validate_gateway_business_admission(environment: str) -> None:
     )
 
 
-def validate_qa_aggregate(resources: Any) -> None:
-    require(isinstance(resources, list), "active QA aggregate resources differ")
-    require("./policy-search" in resources, "active QA Go Policy Search overlay is missing")
+def qa_release_ownership() -> None:
+    """Require Policy Search's QA workload to be owned only by its release bundle."""
+    resources = yaml.safe_load((ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text())[
+        "resources"
+    ]
+    require(
+        isinstance(resources, list) and all(isinstance(item, str) for item in resources),
+        "QA service aggregate resources are invalid",
+    )
     require(
         "./policy-search/legacy" not in resources,
         "retired QA Policy Search legacy overlay remains active",
+    )
+    require(
+        "./policy-search" not in resources
+        and not [item for item in resources if item.startswith("./policy-search/")],
+        "shared QA ownership must not activate Policy Search",
+    )
+    flux_resources = yaml.safe_load((ROOT / "k8s/flux/qa/kustomization.yaml").read_text())[
+        "resources"
+    ]
+    require(
+        flux_resources.count("./releases/policy-search/release.yaml") == 1,
+        "QA Policy Search release owner must be included exactly once",
+    )
+    bundle = list(
+        yaml.safe_load_all((ROOT / "k8s/flux/qa/releases/policy-search/release.yaml").read_text())
+    )
+    owners = [item for item in bundle if item.get("kind") == "Kustomization"]
+    sources = [item for item in bundle if item.get("kind") == "GitRepository"]
+    require(
+        len(bundle) == 2
+        and len(owners) == 1
+        and len(sources) == 1
+        and owners[0]["metadata"]["name"] == "qa-policy-search-api"
+        and owners[0]["spec"]["sourceRef"]
+        == {"kind": "GitRepository", "name": sources[0]["metadata"]["name"]}
+        and not owners[0]["spec"].get("dependsOn"),
+        "QA Policy Search release bundle must contain one source and its API owner",
     )
 
 
@@ -1095,9 +1159,10 @@ def main(argv: list[str] | None = None) -> int:
         if arguments[0] == "render":
             sys.stdout.write(text)
     if arguments[0] == "check":
-        qa_root = yaml.safe_load((ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text())
-        validate_qa_aggregate(qa_root.get("resources"))
-        print("policy-search-deployment-check: local-dev and QA renders passed")
+        qa_release_ownership()
+        print(
+            "policy-search-deployment-check: local-dev and QA renders and QA release ownership passed"
+        )
     return 0
 
 
