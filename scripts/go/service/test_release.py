@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,7 @@ def create_service(
     qa_entry: bool = True,
     environment: str = "qa",
     initialization: bool = False,
+    bundle: bool | None = None,
 ) -> None:
     module = root / "services" / f"{service}-service"
     module.mkdir(parents=True, exist_ok=True)
@@ -71,7 +74,6 @@ def create_service(
             "jobDeadlineSeconds": 300,
             "migrationContainer": "migrate",
         }
-        target["flux"]["bundle"] = f"k8s/flux/{environment}/releases/{service}/release.yaml"
         target["initialization"] = {
             "overlay": str(overlay.relative_to(root)) + "/administration",
             "jobName": environment + "-" + service + "-init",
@@ -81,15 +83,19 @@ def create_service(
             "attempt": 1,
             "waitSeconds": 420,
         }
-        if service == "product":
-            target["flux"]["runtimeVersionVariable"] = "PRODUCT_SERVICE_VERSION"
-            (overlay / "kustomization.yaml").write_text(
-                (overlay / "kustomization.yaml").read_text()
-                + "configMapGenerator:\n"
-                + "  - name: product-config\n"
-                + "    literals:\n"
-                + "      - SERVICE_VERSION=${PRODUCT_SERVICE_VERSION}\n"
-            )
+    if bundle is None:
+        bundle = initialization
+    if bundle:
+        variable = service.upper().replace("-", "_") + "_SERVICE_VERSION"
+        target["flux"]["bundle"] = f"k8s/flux/{environment}/releases/{service}/release.yaml"
+        target["flux"]["runtimeVersionVariable"] = variable
+        (overlay / "kustomization.yaml").write_text(
+            (overlay / "kustomization.yaml").read_text()
+            + "configMapGenerator:\n"
+            + f"  - name: {service}-config\n"
+            + "    literals:\n"
+            + f"      - SERVICE_VERSION=${{{variable}}}\n"
+        )
     path = root / "scripts/go/service/catalog.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     catalog = (
@@ -262,12 +268,9 @@ def test_prepare_respects_target_capabilities(
             == f"./k8s/overlays/{environment}/svc/{service}/administration"
         )
         assert initialize["spec"]["postBuild"]["substitute"] == {"MIGRATION_TIMEOUT": "120s"}
-        if service == "product":
-            assert api["spec"]["postBuild"]["substitute"] == {
-                "PRODUCT_SERVICE_VERSION": "git-6c4669c81d3a"
-            }
-        else:
-            assert "postBuild" not in api["spec"]
+        assert api["spec"]["postBuild"]["substitute"] == {
+            f"{service.upper()}_SERVICE_VERSION": "git-6c4669c81d3a"
+        }
         assert initialize["spec"]["healthChecks"][0]["namespace"] == environment + "-apps"
 
 
@@ -283,19 +286,36 @@ def test_product_release_rejects_zero_runtime_version(tmp_path: Path, source_com
         )
 
 
-def test_product_release_requires_its_runtime_version_substitution(tmp_path: Path) -> None:
-    # given
-    create_service(tmp_path, "product", initialization=True)
+@pytest.mark.parametrize("initialization", [False, True])
+def test_bundle_target_requires_its_runtime_version_substitution(
+    tmp_path: Path, initialization: bool
+) -> None:
+    # given an overlay placeholder that no bundle substitution would resolve
+    create_service(tmp_path, "product", initialization=initialization, bundle=True)
     catalog_path = tmp_path / "scripts/go/service/catalog.json"
     catalog = json.loads(catalog_path.read_text())
     del catalog["services"]["product"]["deploymentTargets"]["qa"]["flux"]["runtimeVersionVariable"]
     catalog_path.write_text(json.dumps(catalog))
 
     # when / then
-    with pytest.raises(release.ReleaseSelectionError, match="unresolved release variable"):
+    with pytest.raises(release.ConfigurationError, match="requires runtimeVersionVariable"):
         release.prepare_release(
             tmp_path, "product", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
         )
+    assert not (tmp_path / "k8s/flux").exists()
+
+
+def test_overlay_release_rejects_an_unresolved_placeholder(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "chat")
+    overlay = tmp_path / "k8s/overlays/qa/svc/chat/kustomization.yaml"
+    overlay.write_text(overlay.read_text() + "# ${CHAT_SERVICE_VERSION}\n")
+    before = overlay.read_bytes()
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError, match="unresolved release variable"):
+        release.prepare_release(tmp_path, "chat", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST)
+    assert overlay.read_bytes() == before
 
 
 def test_dashboard_release_uses_the_no_initialization_path(tmp_path: Path) -> None:
@@ -738,27 +758,324 @@ def test_collision_rejected_and_read_only_identity_cli(tmp_path: Path, monkeypat
         )
 
 
-@pytest.mark.parametrize("initialization", [False, True])
-def test_catalog_requires_bundle_exactly_with_initialization(
-    tmp_path: Path, initialization: bool
-) -> None:
-    # given
-    create_service(tmp_path, "claims", environment="staging", initialization=initialization)
-    path = tmp_path / "scripts/go/service/catalog.json"
+def staging_flux(root: Path, change) -> None:
+    path = root / "scripts/go/service/catalog.json"
     catalog = json.loads(path.read_text())
-    flux = catalog["services"]["claims"]["deploymentTargets"]["staging"]["flux"]
-    if initialization:
-        del flux["bundle"]
-    else:
-        flux["bundle"] = "k8s/flux/staging/releases/claims/release.yaml"
+    change(catalog["services"]["claims"]["deploymentTargets"]["staging"]["flux"])
     path.write_text(json.dumps(catalog))
 
+
+def test_catalog_rejects_initialization_without_bundle(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "claims", environment="staging", initialization=True)
+    staging_flux(tmp_path, lambda flux: flux.pop("bundle"))
+
     # when / then
-    with pytest.raises(release.ConfigurationError, match="bundle must be configured exactly"):
+    with pytest.raises(release.ConfigurationError, match="initialization requires a bundle"):
         release.prepare_release(
             tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
         )
     assert not (tmp_path / "k8s/flux").exists()
+
+
+def test_catalog_accepts_bundle_without_initialization(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "claims", environment="staging", bundle=True)
+    bundle = "k8s/flux/staging/releases/claims/release.yaml"
+
+    # when
+    target = release.target_record(tmp_path, release.service_record(tmp_path, "claims"), "staging")
+
+    # then
+    assert target["flux"]["bundle"] == bundle
+    assert "initialization" not in target
+
+
+def test_catalog_rejects_activated_bundle_target(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "claims", environment="staging", bundle=True)
+    staging_flux(
+        tmp_path,
+        lambda flux: flux.update(
+            activationKustomization="k8s/overlays/staging/svc/kustomization.yaml",
+            activationResource="./claims",
+        ),
+    )
+
+    # when / then
+    with pytest.raises(release.ConfigurationError, match="cannot be activated"):
+        release.target_record(tmp_path, release.service_record(tmp_path, "claims"), "staging")
+
+
+def expected_identity(service: str, target: str, source_commit: str) -> str:
+    payload = {
+        "service": service,
+        "target": target,
+        "sourceCommit": source_commit,
+        "imageDigest": IMAGE_DIGEST,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def test_image_release_writes_a_bundle_without_initialization(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "chat", bundle=True)
+    overlay = tmp_path / "k8s/overlays/qa/svc/chat/kustomization.yaml"
+    before = overlay.read_bytes()
+    identity = expected_identity("chat", "qa", SOURCE_COMMIT)
+
+    # when
+    paths = release.prepare_release(
+        tmp_path,
+        "chat",
+        REPOSITORY,
+        "1.2.3",
+        SOURCE_COMMIT,
+        IMAGE_DIGEST,
+        image_revision=lambda reference: SOURCE_COMMIT,
+    )
+
+    # then
+    assert paths == [tmp_path / "k8s/flux/qa/releases/chat/release.yaml"]
+    assert overlay.read_bytes() == before
+    source, api = yaml.safe_load_all(paths[0].read_text())
+    assert source["kind"] == "GitRepository"
+    assert source["metadata"]["name"] == f"qa-chat-release-{identity[:16]}"
+    assert source["spec"]["ref"] == {"commit": SOURCE_COMMIT}
+    assert api["metadata"]["name"] == "qa-chat-api"
+    assert api["spec"]["sourceRef"] == {
+        "kind": "GitRepository",
+        "name": f"qa-chat-release-{identity[:16]}",
+    }
+    assert api["spec"]["path"] == "./k8s/overlays/qa/svc/chat"
+    assert "dependsOn" not in api["spec"]
+    assert api["spec"]["images"] == [
+        {
+            "name": "insurance-hub-chat-api",
+            "newName": f"ghcr.io/{REPOSITORY}/chat-api",
+            "newTag": "1.2.3",
+            "digest": IMAGE_DIGEST,
+        }
+    ]
+    assert api["spec"]["postBuild"] == {"substitute": {"CHAT_SERVICE_VERSION": "git-6c4669c81d3a"}}
+    for document in (source, api):
+        assert document["metadata"]["annotations"] == {
+            "insurance-hub.io/release-identity": identity,
+            "insurance-hub.io/source-revision": SOURCE_COMMIT,
+            "insurance-hub.io/image-digest": IMAGE_DIGEST,
+            "insurance-hub.io/image-source-revision": SOURCE_COMMIT,
+        }
+
+
+@pytest.mark.parametrize("initialization", [False, True])
+def test_promotion_keeps_the_image_source_as_runtime_version(
+    tmp_path: Path, initialization: bool
+) -> None:
+    # given a published image from SOURCE_COMMIT and later manifests at NEXT_SOURCE_COMMIT
+    create_service(tmp_path, "claims", initialization=initialization, bundle=True)
+    inspected: list[str] = []
+
+    # when
+    [bundle] = release.prepare_release(
+        tmp_path,
+        "claims",
+        REPOSITORY,
+        "1.2.3",
+        NEXT_SOURCE_COMMIT,
+        IMAGE_DIGEST,
+        image_source_commit=SOURCE_COMMIT,
+        image_revision=lambda reference: inspected.append(reference) or SOURCE_COMMIT,
+    )
+
+    # then
+    documents = list(yaml.safe_load_all(bundle.read_text()))
+    source, api = documents[0], documents[-1]
+    assert inspected == [f"ghcr.io/{REPOSITORY}/claims-api@{IMAGE_DIGEST}"]
+    assert source["spec"]["ref"] == {"commit": NEXT_SOURCE_COMMIT}
+    assert api["spec"]["images"][0]["digest"] == IMAGE_DIGEST
+    assert api["spec"]["postBuild"]["substitute"] == {"CLAIMS_SERVICE_VERSION": "git-6c4669c81d3a"}
+    for document in documents:
+        annotations = document["metadata"]["annotations"]
+        assert annotations["insurance-hub.io/source-revision"] == NEXT_SOURCE_COMMIT
+        assert annotations["insurance-hub.io/image-source-revision"] == SOURCE_COMMIT
+    if not initialization:
+        assert source["metadata"]["name"] == (
+            "qa-claims-release-" + expected_identity("claims", "qa", NEXT_SOURCE_COMMIT)[:16]
+        )
+
+
+@pytest.mark.parametrize("initialization", [False, True])
+def test_promotion_rejects_an_image_source_that_differs_from_the_oci_revision(
+    tmp_path: Path, initialization: bool
+) -> None:
+    # given
+    create_service(tmp_path, "claims", initialization=initialization, bundle=True)
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError, match="OCI revision"):
+        release.prepare_release(
+            tmp_path,
+            "claims",
+            REPOSITORY,
+            "1.2.3",
+            NEXT_SOURCE_COMMIT,
+            IMAGE_DIGEST,
+            image_source_commit=SOURCE_COMMIT,
+            image_revision=lambda reference: NEXT_SOURCE_COMMIT,
+        )
+    assert not (tmp_path / "k8s/flux").exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "digest", "image_source", "message"),
+    [
+        ("1.2.3", IMAGE_DIGEST, "0" * 12 + "a" * 28, "canonical runtime version"),
+        ("", IMAGE_DIGEST, SOURCE_COMMIT, "semantic version"),
+        ("1.2.3", "", SOURCE_COMMIT, "image digest is invalid"),
+    ],
+    ids=["placeholder-version", "digest-only", "tag-only"],
+)
+def test_bundle_release_rejects_placeholder_and_partial_pins(
+    tmp_path: Path, version: str, digest: str, image_source: str, message: str
+) -> None:
+    # given
+    create_service(tmp_path, "chat", bundle=True)
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError, match=message):
+        release.prepare_release(
+            tmp_path,
+            "chat",
+            REPOSITORY,
+            version,
+            SOURCE_COMMIT,
+            digest,
+            image_source_commit=image_source,
+        )
+    assert not (tmp_path / "k8s/flux").exists()
+
+
+def test_bundle_without_initialization_replaces_its_previous_release(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "chat", bundle=True)
+    [bundle] = release.prepare_release(
+        tmp_path, "chat", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
+    )
+    first = bundle.read_bytes()
+
+    # when
+    release.prepare_release(tmp_path, "chat", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST)
+    repeated = bundle.read_bytes()
+    release.prepare_release(
+        tmp_path,
+        "chat",
+        REPOSITORY,
+        "1.2.3",
+        NEXT_SOURCE_COMMIT,
+        IMAGE_DIGEST,
+        image_source_commit=SOURCE_COMMIT,
+    )
+
+    # then
+    assert repeated == first
+    source, api = yaml.safe_load_all(bundle.read_text())
+    assert source["spec"]["ref"] == {"commit": NEXT_SOURCE_COMMIT}
+    assert api["spec"]["sourceRef"]["name"] == source["metadata"]["name"]
+
+
+def test_bundle_without_initialization_rejects_an_unmanaged_document(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "chat", bundle=True)
+    [bundle] = release.prepare_release(
+        tmp_path, "chat", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
+    )
+    documents = list(yaml.safe_load_all(bundle.read_text()))
+    documents.append(
+        {"kind": "Kustomization", "metadata": {"name": "other", "namespace": "flux-system"}}
+    )
+    bundle.write_text(yaml.safe_dump_all(documents, explicit_start=True, sort_keys=False))
+    before = bundle.read_bytes()
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError, match="unmanaged document"):
+        release.prepare_release(
+            tmp_path, "chat", REPOSITORY, "1.2.3", NEXT_SOURCE_COMMIT, IMAGE_DIGEST
+        )
+    assert bundle.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("image", "expected"),
+    [
+        (
+            {"config": {"Labels": {"org.opencontainers.image.revision": SOURCE_COMMIT}}},
+            SOURCE_COMMIT,
+        ),
+        ({"config": {}}, ""),
+    ],
+)
+def test_registry_image_revision_reads_the_oci_label(
+    monkeypatch, image: dict, expected: str
+) -> None:
+    # given
+    calls: list[list[str]] = []
+
+    def run(command, **options):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(image))
+
+    monkeypatch.setattr(release.subprocess, "run", run)
+
+    # when
+    revision = release.registry_image_revision(f"ghcr.io/{REPOSITORY}/chat-api@{IMAGE_DIGEST}")
+
+    # then
+    assert revision == expected
+    assert calls[0][:4] == ["docker", "buildx", "imagetools", "inspect"]
+
+
+def test_registry_image_revision_rejects_a_multi_platform_index(monkeypatch) -> None:
+    # given
+    platforms = {"linux/amd64": {"config": {}}, "linux/arm64": {"config": {}}}
+    monkeypatch.setattr(
+        release.subprocess,
+        "run",
+        lambda command, **options: subprocess.CompletedProcess(
+            command, 0, stdout=json.dumps(platforms)
+        ),
+    )
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError, match="one platform"):
+        release.registry_image_revision(f"ghcr.io/{REPOSITORY}/chat-api@{IMAGE_DIGEST}")
+
+
+@pytest.mark.parametrize(
+    ("stderr", "detail"),
+    [
+        ("#1 resolving\nERROR: failed to authorize: 401 Unauthorized\n", "401 Unauthorized"),
+        ("", "no error output"),
+    ],
+    ids=["registry-reason", "no-output"],
+)
+def test_registry_image_revision_reports_a_failed_inspection(
+    monkeypatch, stderr: str, detail: str
+) -> None:
+    # given
+    reference = f"ghcr.io/{REPOSITORY}/chat-api@{IMAGE_DIGEST}"
+    monkeypatch.setattr(
+        release.subprocess,
+        "run",
+        lambda command, **options: subprocess.CompletedProcess(command, 1, "", stderr),
+    )
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError) as error:
+        release.registry_image_revision(reference)
+    assert str(error.value).startswith(f"registry inspection of {reference} failed: ")
+    assert str(error.value).endswith(detail)
 
 
 @pytest.mark.parametrize("bad", ["../outside.yaml", "/tmp/outside.yaml"])
@@ -785,6 +1102,12 @@ def test_prepare_cli_emits_only_selected_paths(tmp_path, monkeypatch):
     other = tmp_path / "k8s/overlays/qa/svc/product/kustomization.yaml"
     before = other.read_bytes()
     monkeypatch.setattr(release, "ROOT", tmp_path)
+    inspected: list[str] = []
+    monkeypatch.setattr(
+        release,
+        "registry_image_revision",
+        lambda reference: inspected.append(reference) or SOURCE_COMMIT,
+    )
 
     # when
     result = release.main(
@@ -803,3 +1126,4 @@ def test_prepare_cli_emits_only_selected_paths(tmp_path, monkeypatch):
     assert result == 0
     assert output.read_bytes() == b"k8s/flux/staging/releases/claims/release.yaml\0"
     assert other.read_bytes() == before
+    assert inspected == [f"ghcr.io/{REPOSITORY}/claims-api@{IMAGE_DIGEST}"]

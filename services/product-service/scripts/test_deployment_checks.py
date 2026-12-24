@@ -11,6 +11,7 @@ from typing import Any
 
 import deployment_check
 import pytest
+import yaml
 
 import check_render
 
@@ -475,3 +476,64 @@ def test_malformed_nested_render_is_reported_through_cli(
     assert status == 1
     assert expected_error in diagnostic
     assert "Traceback" not in diagnostic
+
+
+PROMOTED = "c" * 40
+IMAGE_SOURCE = "a" * 40
+
+
+def release_bundle(root: Path, version: str, image_source: str | None = IMAGE_SOURCE) -> Path:
+    annotations = {"insurance-hub.io/source-revision": PROMOTED}
+    if image_source is not None:
+        annotations["insurance-hub.io/image-source-revision"] = image_source
+    api = {
+        "kind": "Kustomization",
+        "metadata": {"name": "qa-product-api", "annotations": annotations},
+        "spec": {"postBuild": {"substitute": {"PRODUCT_SERVICE_VERSION": version}}},
+    }
+    path = root / "release.yaml"
+    path.write_text(yaml.safe_dump_all([api]), encoding="utf-8")
+    return path
+
+
+def qa_workload() -> list[dict[str, Any]]:
+    labels = {"app.kubernetes.io/version": "${PRODUCT_SERVICE_VERSION}"}
+    return [
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {"name": "qa-product-api", "namespace": "qa-svc", "labels": labels},
+            "spec": {"template": {"metadata": {"labels": labels}}},
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": "qa-product-config-1a2b3c4d5e", "namespace": "qa-svc"},
+            "data": {"SERVICE_VERSION": "${PRODUCT_SERVICE_VERSION}"},
+        },
+    ]
+
+
+def test_promoted_release_keeps_the_image_source_as_runtime_version(tmp_path: Path) -> None:
+    # when / then
+    deployment_check.validate_release_identity(
+        release_bundle(tmp_path, "git-aaaaaaaaaaaa"), qa_workload()
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "image_source", "reason"),
+    [
+        ("git-cccccccccccc", IMAGE_SOURCE, "substitution is incorrect"),
+        ("git-cccccccccccc", None, "image source revision is not canonical"),
+    ],
+    ids=["promoted-commit-version", "missing-image-source"],
+)
+def test_runtime_version_other_than_the_image_source_is_rejected(
+    tmp_path: Path, version: str, image_source: str | None, reason: str
+) -> None:
+    # when / then
+    with pytest.raises(deployment_check.DeploymentCheckError, match=reason):
+        deployment_check.validate_release_identity(
+            release_bundle(tmp_path, version, image_source), qa_workload()
+        )

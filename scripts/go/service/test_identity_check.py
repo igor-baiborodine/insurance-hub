@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 import identity_check
+from release import prepare_release
+from test_release import IMAGE_DIGEST, REPOSITORY, SOURCE_COMMIT, create_service
 
 ROOT = Path(__file__).resolve().parents[3]
 CATALOG = json.loads((ROOT / "scripts/go/service/catalog.json").read_text(encoding="utf-8"))
@@ -172,3 +175,71 @@ def test_cli_requires_a_service(
     # then
     assert status == 2
     assert "SVC_NAME is required" in capsys.readouterr().err
+
+
+def prepared_bundle(root: Path, *, initialization: bool) -> dict:
+    create_service(root, "claims", initialization=initialization, bundle=True)
+    prepare_release(root, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST)
+    return identity_check.service_record(root, "claims")
+
+
+@pytest.mark.parametrize("initialization", [False, True])
+def test_release_target_with_matching_substitution_passes(
+    tmp_path: Path, initialization: bool
+) -> None:
+    # given
+    record = prepared_bundle(tmp_path, initialization=initialization)
+
+    # when / then
+    identity_check.check_release_targets(tmp_path, record)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("drop", "must substitute the runtime version variable"),
+        ("placeholder", "must substitute the runtime version variable"),
+        ("rename", "must substitute the runtime version variable"),
+        ("extra-overlay-placeholder", "must commit only the runtime version variable"),
+        ("missing-bundle", "bundle: is unreadable"),
+    ],
+)
+def test_release_target_placeholder_without_substitution_is_rejected(
+    tmp_path: Path, change: str, reason: str
+) -> None:
+    # given
+    record = prepared_bundle(tmp_path, initialization=False)
+    bundle = tmp_path / "k8s/flux/qa/releases/claims/release.yaml"
+    overlay = tmp_path / "k8s/overlays/qa/svc/claims/kustomization.yaml"
+    documents = list(yaml.safe_load_all(bundle.read_text()))
+    substitute = documents[-1]["spec"]["postBuild"]["substitute"]
+    if change == "drop":
+        del documents[-1]["spec"]["postBuild"]
+    elif change == "placeholder":
+        substitute["CLAIMS_SERVICE_VERSION"] = "git-000000000000"
+    elif change == "rename":
+        substitute["OTHER_SERVICE_VERSION"] = substitute.pop("CLAIMS_SERVICE_VERSION")
+    elif change == "extra-overlay-placeholder":
+        overlay.write_text(overlay.read_text() + "      - SERVICE_NAME=${SERVICE_NAME}\n")
+    bundle.write_text(yaml.safe_dump_all(documents))
+    if change == "missing-bundle":
+        bundle.unlink()
+
+    # when / then
+    with pytest.raises(identity_check.IdentityError, match=reason):
+        identity_check.check_release_targets(tmp_path, record)
+
+
+def test_overlay_placeholder_without_a_bundle_is_rejected(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "chat")
+    overlay = tmp_path / "k8s/overlays/qa/svc/chat/kustomization.yaml"
+    overlay.write_text(overlay.read_text() + "# ${CHAT_SERVICE_VERSION}\n")
+
+    # when / then
+    with pytest.raises(
+        identity_check.IdentityError, match="placeholder has no bundle substitution"
+    ):
+        identity_check.check_release_targets(
+            tmp_path, identity_check.service_record(tmp_path, "chat")
+        )

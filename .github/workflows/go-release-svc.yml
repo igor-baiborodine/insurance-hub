@@ -150,6 +150,12 @@ jobs:
             echo "$RELEASE_TAG already identifies $SOURCE_REVISION; resuming release."
           fi
 
+      # Image release: the bundle or overlay of each release target pins the image built above,
+      # and the runtime version is git-<12> of its source. Preparation checks the pushed image's
+      # OCI revision against that source before it writes anything.
+      # A manifest-only promotion runs the same make target from a reviewed pull request, with
+      # the later commit as RELEASE_SOURCE_COMMIT and the published image's source, version and
+      # digest unchanged, so the runtime version still identifies the image.
       - name: Prepare and commit configured release targets
         env:
           RELEASE_REPOSITORY: ${{ github.repository }}
@@ -157,6 +163,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.monotag.outputs.version }}
           RELEASE_IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           RELEASE_SOURCE_COMMIT: ${{ github.sha }}
+          RELEASE_IMAGE_SOURCE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           release_paths="$RUNNER_TEMP/go-service-release/paths"

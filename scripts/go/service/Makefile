@@ -14,6 +14,7 @@ RELEASE_REPOSITORY ?=
 RELEASE_SERVICE ?=
 RELEASE_VERSION ?=
 RELEASE_IMAGE_DIGEST ?=
+RELEASE_IMAGE_SOURCE_COMMIT ?=
 RELEASE_SOURCE_COMMIT ?=
 RELEASE_TARGET ?=
 
@@ -80,7 +81,7 @@ go-svc-release-prepare: python-runtime-check ## Prepare catalog-selected release
 		--service "$(RELEASE_SERVICE)" --repository "$(RELEASE_REPOSITORY)" \
 		--version "$(RELEASE_VERSION)" --source-commit "$(RELEASE_SOURCE_COMMIT)" \
 		--image-digest "$(RELEASE_IMAGE_DIGEST)" --target "$(RELEASE_TARGET)" \
-		--output "$(RELEASE_OUTPUT)"
+		--image-source-commit "$(RELEASE_IMAGE_SOURCE_COMMIT)" --output "$(RELEASE_OUTPUT)"
 
 go-svc-release-test: python-toolchain-check ## Test generic Go service selection and catalog-selected release preparation
 	@cd "$(GO_SERVICE_DISPATCH_DIR)" && PYTHONDONTWRITEBYTECODE=1 \

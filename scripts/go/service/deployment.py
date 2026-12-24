@@ -35,7 +35,8 @@ def ready(item: dict) -> bool:
     )
 
 
-def validate_flux_source(target: Any, *, require_release: bool) -> None:
+def validate_flux_source(target: Any, *, require_release: bool) -> str | None:
+    """Validate the Flux owners; for a bundle release, return its pinned source commit."""
     configuration = target.configuration
     flux = configuration["flux"]
     namespace = flux["namespace"]
@@ -63,9 +64,9 @@ def validate_flux_source(target: Any, *, require_release: bool) -> None:
     )
     expected = os.environ.get("DEPLOY_SOURCE_REVISION", "")
     require(bool(re.fullmatch(r"[0-9a-f]{40}", expected)), "DEPLOY_SOURCE_REVISION is required")
-    if not require_release or configuration.get("initialization") is None:
+    if not require_release or flux.get("bundle") is None:
         require(revision.endswith(expected), "Flux source revision differs from requested revision")
-        return
+        return None
     api = target.json(
         "get", "kustomization", flux["apiName"], "-n", namespace, "--ignore-not-found"
     )
@@ -76,21 +77,25 @@ def validate_flux_source(target: Any, *, require_release: bool) -> None:
         "release source identity differs",
     )
     release_id = source_name[-16:]
-    dependencies = spec.get("dependsOn", [])
-    require(len(dependencies) == 1, "release prerequisite dependency differs")
-    init_name = dependencies[0].get("name", "")
-    initialization = configuration["initialization"]
-    require(
-        bool(
-            re.fullmatch(
-                re.escape(initialization["jobName"] + "-" + release_id) + r"-a[1-9][0-9]?",
-                init_name,
-            )
-        ),
-        "release prerequisite identity differs",
-    )
     source = target.json("get", "gitrepository", source_name, "-n", namespace)
-    initialize = target.json("get", "kustomization", init_name, "-n", namespace)
+    dependencies = spec.get("dependsOn", [])
+    initialization = configuration.get("initialization")
+    prerequisites: list[dict] = []
+    if initialization is None:
+        require(not dependencies, "release prerequisite dependency differs")
+    else:
+        require(len(dependencies) == 1, "release prerequisite dependency differs")
+        init_name = dependencies[0].get("name", "")
+        require(
+            bool(
+                re.fullmatch(
+                    re.escape(initialization["jobName"] + "-" + release_id) + r"-a[1-9][0-9]?",
+                    init_name,
+                )
+            ),
+            "release prerequisite identity differs",
+        )
+        prerequisites.append(target.json("get", "kustomization", init_name, "-n", namespace))
     identity = (
         api.get("metadata", {}).get("annotations", {}).get("insurance-hub.io/release-identity", "")
     )
@@ -100,7 +105,7 @@ def validate_flux_source(target: Any, *, require_release: bool) -> None:
         and all(
             item.get("metadata", {}).get("annotations", {}).get("insurance-hub.io/release-identity")
             == identity
-            for item in (source, initialize)
+            for item in (source, *prerequisites)
         ),
         "release annotations differ",
     )
@@ -112,17 +117,21 @@ def validate_flux_source(target: Any, *, require_release: bool) -> None:
         and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", images[0].get("digest", "")))
         and images[0].get("name") == target.record["localImage"]
         and images[0].get("newName") == target.record["registryImage"]
-        and [image_content(item) for item in initialize.get("spec", {}).get("images", [])]
-        == [image_content(item) for item in images]
-        and initialize.get("spec", {}).get("sourceRef") == spec.get("sourceRef")
-        and initialize.get("spec", {}).get("path") == "./" + initialization["overlay"]
+        and all(
+            [image_content(item) for item in initialize.get("spec", {}).get("images", [])]
+            == [image_content(item) for item in images]
+            and initialize.get("spec", {}).get("sourceRef") == spec.get("sourceRef")
+            and initialize.get("spec", {}).get("path") == "./" + initialization["overlay"]
+            for initialize in prerequisites
+        )
         and spec.get("path") == "./" + configuration["overlay"]
         and all(
             ready(item) and item.get("spec", {}).get("suspend") is not True
-            for item in (source, initialize, api)
+            for item in (source, *prerequisites, api)
         ),
         "release source, prerequisite or workload is not ready at the selected revision",
     )
+    return expected
 
 
 def local_administration_job(target: Any, image: str, run: Any) -> tuple[str, str]:
@@ -232,9 +241,16 @@ def execute(checks: Any, argv: list[str] | None = None) -> int:
     checks.check_render()
     rendered, items, image = target.rendered()
     if configuration["mode"] == "flux":
-        validate_flux_source(
+        release_commit = validate_flux_source(
             target, require_release=operation in {"deploy-status", "deploy-verify"}
         )
+        if release_commit is not None:
+            flux = configuration["flux"]
+            version = release_substitutions(target)[flux["runtimeVersionVariable"]]
+            print(
+                f"service-deployment: {flux['apiName']} source={release_commit} "
+                f"image={release_image(target)} version={version}"
+            )
     if operation in {"deploy-preflight", "image-load", "deploy"}:
         checks.secret_and_image(target, image)
         target.live(items, require_deployment=False)
@@ -308,7 +324,7 @@ def image_content(image: dict) -> dict:
 
 
 def release_image(target: Any) -> str:
-    """Resolve the reviewed bundle's image when observing an initialized Flux release."""
+    """Resolve the reviewed bundle's image when observing a Flux release."""
     api = release_owner(target)
     images = api.get("spec", {}).get("images", [])
     require(
@@ -338,11 +354,16 @@ def release_substitutions(target: Any) -> dict[str, str]:
         ),
         "release bundle substitutions are malformed",
     )
-    variable = target.configuration["flux"].get("runtimeVersionVariable")
-    if variable is not None:
-        expected = os.environ["DEPLOY_SOURCE_REVISION"]
-        require(
-            substitutions.get(variable) == f"git-{expected[:12]}",
-            "release runtime version substitution differs from DEPLOY_SOURCE_REVISION",
-        )
+    # The runtime version identifies the image, whichever commit the bundle promotes.
+    image_source = os.environ.get("DEPLOY_IMAGE_SOURCE_REVISION", "")
+    variable = target.configuration["flux"]["runtimeVersionVariable"]
+    require(
+        bool(re.fullmatch(r"[0-9a-f]{40}", image_source))
+        and api.get("metadata", {})
+        .get("annotations", {})
+        .get("insurance-hub.io/image-source-revision")
+        == image_source
+        and substitutions.get(variable) == f"git-{image_source[:12]}",
+        "release runtime version differs from DEPLOY_IMAGE_SOURCE_REVISION",
+    )
     return substitutions
