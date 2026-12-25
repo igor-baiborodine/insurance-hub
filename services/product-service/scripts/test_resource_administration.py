@@ -138,11 +138,96 @@ def test_mutation_requires_confirmation_before_target_contact(
 
     # when / then
     with pytest.raises(
-        administration.reader.RoleError,
-        match=f"PRODUCT_RESOURCE_CONFIRM must equal {operation}-qa-product-resources",
+        ValueError,
+        match=f"PRODUCT_RESOURCE_CONFIRM must equal {operation}-<environment>-product-resources",
     ):
         administration.main([operation])
     assert contacted is False
+
+
+@pytest.mark.parametrize("operation", ["ensure", "rotate", "revoke"])
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_mutation_accepts_its_environment_confirmation_and_selects_the_target(
+    monkeypatch: pytest.MonkeyPatch, operation: str, environment: str
+) -> None:
+    # given
+    monkeypatch.setenv("PRODUCT_RESOURCE_ENV", environment)
+    monkeypatch.setenv("PRODUCT_RESOURCE_CONFIRM", f"{operation}-{environment}-product-resources")
+
+    def selected(*_args):
+        raise administration.reader.RoleError("target selected")
+
+    monkeypatch.setattr(administration, "resource_target", selected)
+
+    # when / then
+    with pytest.raises(administration.reader.RoleError, match="target selected"):
+        administration.main([operation])
+
+
+TARGETS = {
+    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
+    "qa": ("qa-insurance-hub", "qa-svc", "qa-data"),
+}
+
+
+def operator_inputs(environment: str) -> dict[str, str]:
+    context, namespace, data_namespace = TARGETS[environment]
+    return {
+        "PRODUCT_RESOURCE_ENV": environment,
+        "PRODUCT_RESOURCE_CONTEXT": context,
+        "PRODUCT_RESOURCE_SVC_NS": namespace,
+        "PRODUCT_RESOURCE_DATA_NS": data_namespace,
+    }
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PRODUCT_RESOURCE_ENV", "production"),
+        ("PRODUCT_RESOURCE_CONTEXT", "kind-local-dev-insurance-hub"),
+        ("PRODUCT_RESOURCE_SVC_NS", "qa-data"),
+        ("PRODUCT_RESOURCE_DATA_NS", "qa-svc"),
+    ],
+)
+def test_wrong_coordinates_fail_before_target_contact(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], variable: str, value: str
+) -> None:
+    # given
+    for key, setting in (operator_inputs("qa") | {variable: value}).items():
+        monkeypatch.setenv(key, setting)
+    monkeypatch.setattr(
+        administration.reader, "command", lambda *_args, **_options: pytest.fail("contacted")
+    )
+
+    # when
+    status = administration.cli(["inspect"])
+
+    # then
+    assert status == 2
+    assert variable in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_catalog_target_selects_coordinates_and_secret_names(environment: str) -> None:
+    # given
+    selected = administration.resource_target(
+        administration.REPOSITORY_ROOT, "product", operator_inputs(environment)
+    )
+    target = object.__new__(administration.AdministrationKubernetes)
+
+    # when
+    target.select(selected)
+
+    # then
+    data_namespace = TARGETS[environment][2]
+    assert (target.context, target.svc_ns, target.data_ns) == TARGETS[environment]
+    assert target.cluster == f"{environment}-postgres-product"
+    assert target.ca_name == f"{environment}-postgres-product-ca"
+    assert (
+        target.hostname == f"{environment}-postgres-product-rw.{data_namespace}.svc.cluster.local"
+    )
+    assert target.secret_name == f"{environment}-product-postgres-reader-creds"
+    assert target.target_secret == f"{environment}-product-postgres-admin-target"
 
 
 def test_inspect_uses_service_local_snapshot_without_confirmation(
@@ -151,9 +236,10 @@ def test_inspect_uses_service_local_snapshot_without_confirmation(
     # given
     manager = object()
     expected = {"roles": {}, "secrets": {}, "productTable": False}
-    monkeypatch.setenv("PRODUCT_RESOURCE_ENV", "qa")
+    for key, setting in operator_inputs("qa").items():
+        monkeypatch.setenv(key, setting)
     monkeypatch.delenv("PRODUCT_RESOURCE_CONFIRM", raising=False)
-    monkeypatch.setattr(administration, "AdministrationKubernetes", lambda _environment: manager)
+    monkeypatch.setattr(administration, "AdministrationKubernetes", lambda _target: manager)
     monkeypatch.setattr(
         administration, "snapshot", lambda current: expected if current is manager else {}
     )

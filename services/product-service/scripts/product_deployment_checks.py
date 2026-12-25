@@ -807,12 +807,6 @@ def resource_environment(target: Target) -> dict[str, str]:
         "PRODUCT_RESOURCE_CONTEXT": target.context,
         "PRODUCT_RESOURCE_DATA_NS": target.data_namespace,
         "PRODUCT_RESOURCE_SVC_NS": target.namespace,
-        "PRODUCT_RESOURCE_CLUSTER": target.prefix + "postgres-product",
-        "PRODUCT_RESOURCE_READER_SECRET": target.secret,
-        "PRODUCT_RESOURCE_DB_HOST": target.prefix
-        + "postgres-product-rw."
-        + target.data_namespace
-        + ".svc.cluster.local",
     }
     environment = os.environ.copy()
     environment.update(resource_env)

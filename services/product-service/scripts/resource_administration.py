@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-"""Administer Product PostgreSQL resources outside the API process."""
+"""Administer Product PostgreSQL resources outside the API process.
+
+Run through `make -C services/product-service resource-{inspect,ensure,verify,rotate,revoke}`.
+The operator selects the target explicitly, and each coordinate must equal the service catalog:
+
+    PRODUCT_RESOURCE_ENV        local-dev or qa
+    PRODUCT_RESOURCE_CONTEXT    Kubernetes context
+    PRODUCT_RESOURCE_DATA_NS    CloudNativePG namespace
+    PRODUCT_RESOURCE_SVC_NS     Product workload namespace
+    PRODUCT_RESOURCE_CONFIRM    ensure, rotate or revoke only:
+                                <operation>-<environment>-product-resources
+
+The CloudNativePG cluster and host come from the target's `resourceAdministration` catalog block,
+and the managed Secret names follow `<environment>-product-postgres-<access>-creds` and
+`<environment>-product-postgres-admin-target`.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +43,11 @@ if str(SERVICE_SCRIPTS) not in sys.path:
 
 import administration as reader  # noqa: E402
 
+from scripts.go.service.configuration import (  # noqa: E402
+    ResourceTarget,
+    require_resource_confirmation,
+    resource_target,
+)
 from scripts.go.service.tooling_process import run_cli  # noqa: E402
 
 ROLES = ("go_product_reader", "go_product_migrator", "go_product_seeder")
@@ -94,8 +114,8 @@ def target_document(manager: AdministrationKubernetes, instance_id: str) -> dict
 class AdministrationKubernetes(reader.Kubernetes):
     """Exact Product role target plus named Secret operations."""
 
-    def __init__(self, environment: str):
-        super().__init__(environment)
+    def __init__(self, target: ResourceTarget):
+        super().__init__(target)
         cluster = json.loads(
             self.kubectl(
                 "-n", self.data_ns, "get", "cluster.postgresql.cnpg.io", self.cluster, "-o", "json"
@@ -106,7 +126,10 @@ class AdministrationKubernetes(reader.Kubernetes):
             bool(re.fullmatch(r"[0-9a-f-]{36}", self.cluster_uid)),
             "database cluster UID is unavailable",
         )
-        self.target_secret = f"{environment}-product-postgres-admin-target"
+
+    def select(self, target: ResourceTarget) -> None:
+        super().select(target)
+        self.target_secret = target.enrollment_secret()
 
     def role_secret(self, role: str) -> str:
         return f"{self.environment}-product-postgres-{SECRET_SUFFIX[role]}"
@@ -676,17 +699,6 @@ def revoke(manager: AdministrationKubernetes) -> None:
     print(f"product-resources: revoked {manager.environment} roles and Secrets")
 
 
-def require_confirmation(operation: str, environment: str) -> None:
-    reader.require(
-        environment in reader.ENVIRONMENTS, "PRODUCT_RESOURCE_ENV must be local-dev or qa"
-    )
-    expected = f"{operation}-{environment}-product-resources"
-    reader.require(
-        os.environ.get("PRODUCT_RESOURCE_CONFIRM") == expected,
-        f"PRODUCT_RESOURCE_CONFIRM must equal {expected}",
-    )
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     reader.require(
@@ -694,10 +706,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "unsupported resource operation",
     )
     action = arguments[0]
-    environment = os.environ.get("PRODUCT_RESOURCE_ENV", "")
     if action in {"ensure", "rotate", "revoke"}:
-        require_confirmation(action, environment)
-    manager = AdministrationKubernetes(environment)
+        require_resource_confirmation("product", action, os.environ)
+    manager = AdministrationKubernetes(resource_target(REPOSITORY_ROOT, "product", os.environ))
     if action == "inspect":
         print(json.dumps(snapshot(manager), sort_keys=True))
     elif action == "ensure":
