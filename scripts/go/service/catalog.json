@@ -550,7 +550,15 @@
           "namespace": "local-dev-all",
           "dataNamespace": "local-dev-all",
           "overlay": "k8s/overlays/local-dev/svc/payment",
-          "kindCluster": "local-dev-insurance-hub"
+          "kindCluster": "local-dev-insurance-hub",
+          "resourceAdministration": {
+            "postgresCluster": "local-dev-postgres-payment",
+            "postgresHost": "local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local",
+            "kafkaCluster": "local-dev-kafka",
+            "kafkaPublicCASecret": "local-dev-kafka-cluster-ca-cert",
+            "minioNamespace": "local-dev-minio-payment",
+            "minioEndpoint": "http://minio.local-dev-minio-payment.svc.cluster.local:80"
+          }
         },
         "qa": {
           "mode": "flux",
@@ -565,6 +573,14 @@
             "bundle": "k8s/flux/qa/releases/payment/release.yaml",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "PAYMENT_SERVICE_VERSION"
+          },
+          "resourceAdministration": {
+            "postgresCluster": "qa-postgres-payment",
+            "postgresHost": "qa-postgres-payment-rw.qa-data.svc.cluster.local",
+            "kafkaCluster": "qa-kafka",
+            "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert",
+            "minioNamespace": "qa-minio-payment",
+            "minioEndpoint": "https://minio.qa-minio-payment.svc.cluster.local:443"
           }
         }
       }

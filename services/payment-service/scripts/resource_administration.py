@@ -1,17 +1,19 @@
 """Inspect, ensure and verify the Payment PostgreSQL and Kafka trust boundaries.
 
-Run through `make -C services/payment-service resource-{inspect,ensure,verify}`. Every target
-coordinate is explicit and must equal the selected environment's contract:
+Run through `make -C services/payment-service resource-{inspect,ensure,verify}` or `migration`.
+The operator selects the target explicitly, and each coordinate must equal the service catalog:
 
     PAYMENT_RESOURCE_ENV        local-dev or qa
     PAYMENT_RESOURCE_CONTEXT    Kubernetes context
-    PAYMENT_RESOURCE_DATA_NS    CloudNativePG namespace
+    PAYMENT_RESOURCE_DATA_NS    CloudNativePG and Kafka namespace
     PAYMENT_RESOURCE_SVC_NS     Payment workload namespace
-    PAYMENT_RESOURCE_CLUSTER    CloudNativePG cluster
-    PAYMENT_RESOURCE_DB_HOST    read-write service host
-    PAYMENT_RESOURCE_MINIO_NS   Payment MinIO tenant namespace
-    PAYMENT_RESOURCE_MINIO_ENDPOINT  in-cluster MinIO endpoint of the reader Secret
     PAYMENT_RESOURCE_CONFIRM    ensure only: ensure-<environment>-payment-resources
+    PAYMENT_MIGRATION_CONFIRM   migrate only: migrate-<environment>-payment-schema
+
+The CloudNativePG cluster and host, the Kafka CA source and the MinIO tenant come from the
+target's `resourceAdministration` catalog block, and the managed Secret names follow
+`<environment>-payment-<dependency>-<access>-creds`, `<environment>-payment-kafka-ca` and
+`<environment>-payment-postgres-admin-target`.
 
 `inspect` prints one JSON document and never mutates. `ensure` copies the selected Strimzi public
 CA into a Payment-owned Secret and publishes recoverable database Secrets before it creates or
@@ -41,6 +43,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
+from scripts.go.service.configuration import (
+    ConfigurationError,
+    ResourceTarget,
+    require_resource_confirmation,
+    resource_target,
+)
 from scripts.go.service.tooling_contracts import (
     AdministrationError,
     OwnedPortForward,
@@ -59,10 +67,6 @@ CA_MOUNTS = {
 }
 SECRET_SUFFIX = {MIGRATOR: "migrator-creds", WRITER: "writer-creds"}
 COMPONENTS = {MIGRATOR: "postgres-migrator", WRITER: "postgres-writer"}
-ENVIRONMENTS = {
-    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
-    "qa": ("qa-insurance-hub", "qa-data", "qa-svc"),
-}
 COMMAND_SECONDS = 30
 PROBE_STATE = re.compile(r"payment-probe-state:([0-9A-Z]{5})")
 ADMINISTRATION = Path(__file__).resolve().parents[1] / "internal/administration"
@@ -70,11 +74,10 @@ PROVISION_SQL = ADMINISTRATION / "provisioning/provision-access.sql"
 INSPECT_ACCESS_SQL = ADMINISTRATION / "provisioning/inspect-access.sql"
 WRITER_GRANTS_SQL = ADMINISTRATION / "queries/apply-writer-grants.sql"
 MODULE_ROOT = Path(__file__).resolve().parents[1]
+ROOT = MODULE_ROOT.parents[1]
 MINIO_READER = "payment-reader"
 MINIO_BUCKET = "payments-import"
-MINIO_POLICY_FILE = (
-    MODULE_ROOT.parents[1] / "k8s/apps/svc/payment/minio/s3-policy-payments-import.json"
-)
+MINIO_POLICY_FILE = ROOT / "k8s/apps/svc/payment/minio/s3-policy-payments-import.json"
 MINIO_SECRET_KEYS = {"endpoint", "access-key", "secret-key", "ca.crt"}
 MINIO_DENIALS = ("AccessDenied", "Access Denied", "Insufficient permissions to access this path")
 MIGRATION_SECONDS = 180
@@ -191,36 +194,8 @@ ROLLBACK;
 class Kubernetes:
     """One explicitly selected Payment CNPG target and its service-namespace Secrets."""
 
-    def __init__(self, environment: str):
-        require(environment in ENVIRONMENTS, "PAYMENT_RESOURCE_ENV must be local-dev or qa")
-        self.environment = environment
-        self.context, self.data_ns, self.svc_ns = ENVIRONMENTS[environment]
-        self.kubectl_path = os.environ.get("KUBECTL", "kubectl")
-        self.cluster = f"{environment}-postgres-payment"
-        self.ca_name = f"{environment}-postgres-payment-ca"
-        self.kafka_cluster = f"{environment}-kafka"
-        self.kafka_public_ca_secret = f"{self.kafka_cluster}-cluster-ca-cert"
-        self.kafka_ca_secret = f"{environment}-payment-kafka-ca"
-        self.target_secret = f"{environment}-payment-postgres-admin-target"
-        self.hostname = f"{self.cluster}-rw.{self.data_ns}.svc.cluster.local"
-        self.minio_ns = f"{environment}-minio-payment"
-        self.minio_admin_secret = f"{self.minio_ns}-storage-config"
-        self.minio_port = 443 if environment == "qa" else 80
-        self.minio_host = f"minio.{self.minio_ns}.svc.cluster.local"
-        scheme = "https" if environment == "qa" else "http"
-        self.minio_endpoint = f"{scheme}://{self.minio_host}:{self.minio_port}"
-        self.minio_reader_secret = f"{environment}-payment-minio-reader-creds"
-        expected = {
-            "PAYMENT_RESOURCE_CONTEXT": self.context,
-            "PAYMENT_RESOURCE_DATA_NS": self.data_ns,
-            "PAYMENT_RESOURCE_SVC_NS": self.svc_ns,
-            "PAYMENT_RESOURCE_CLUSTER": self.cluster,
-            "PAYMENT_RESOURCE_DB_HOST": self.hostname,
-            "PAYMENT_RESOURCE_MINIO_NS": self.minio_ns,
-            "PAYMENT_RESOURCE_MINIO_ENDPOINT": self.minio_endpoint,
-        }
-        for key, value in expected.items():
-            require(os.environ.get(key) == value, f"{key} must explicitly equal {value}")
+    def __init__(self, target: ResourceTarget):
+        self.select(target)
         for namespace in {self.data_ns, self.svc_ns, self.minio_ns}:
             self.kubectl("get", "namespace", namespace, "-o", "name")
         cluster = json.loads(
@@ -245,6 +220,29 @@ class Kubernetes:
             ),
             "database primary pod identity/readiness mismatch",
         )
+
+    def select(self, target: ResourceTarget) -> None:
+        """Take the catalog-checked coordinates and derive the managed Secret names."""
+        self.environment = target.environment
+        self.context = target.context
+        self.data_ns = target.data_namespace
+        self.svc_ns = target.namespace
+        self.kubectl_path = os.environ.get("KUBECTL", "kubectl")
+        self.cluster = target.coordinate("postgresCluster")
+        self.ca_name = f"{self.cluster}-ca"
+        self.hostname = target.coordinate("postgresHost")
+        self.kafka_cluster = target.coordinate("kafkaCluster")
+        self.kafka_public_ca_secret = target.coordinate("kafkaPublicCASecret")
+        self.kafka_ca_secret = target.trust_secret("kafka")
+        self.target_secret = target.enrollment_secret()
+        self.minio_ns = target.coordinate("minioNamespace")
+        self.minio_admin_secret = f"{self.minio_ns}-storage-config"
+        self.minio_endpoint = target.coordinate("minioEndpoint")
+        endpoint = urlsplit(self.minio_endpoint)
+        require(endpoint.hostname and endpoint.port, "MinIO endpoint is incomplete")
+        self.minio_host = endpoint.hostname
+        self.minio_port = endpoint.port
+        self.minio_reader_secret = target.credential_secret("minio", "reader")
 
     def kubectl(self, *args: str, input_text: str | None = None, sensitive=()) -> str:
         argv = [self.kubectl_path, f"--context={self.context}", *args]
@@ -975,13 +973,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     action = arguments[0]
     environment = os.environ.get("PAYMENT_RESOURCE_ENV", "")
-    require(environment in ENVIRONMENTS, "PAYMENT_RESOURCE_ENV must be local-dev or qa")
     if action == "ensure":
-        expected = f"ensure-{environment}-payment-resources"
-        require(
-            os.environ.get("PAYMENT_RESOURCE_CONFIRM") == expected,
-            f"PAYMENT_RESOURCE_CONFIRM must equal {expected}",
-        )
+        require_resource_confirmation("payment", "ensure", os.environ)
     operation = os.environ.get("PAYMENT_MIGRATION_OPERATION", "")
     if action == "migration":
         require(
@@ -993,7 +986,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             operation == "status" or os.environ.get("PAYMENT_MIGRATION_CONFIRM") == expected,
             f"PAYMENT_MIGRATION_CONFIRM must equal {expected}",
         )
-    manager = Kubernetes(environment)
+    manager = Kubernetes(resource_target(ROOT, "payment", os.environ))
     if action == "migration":
         print(migration(manager, operation))
     elif action == "inspect":
@@ -1011,7 +1004,7 @@ def cli(argv: Sequence[str] | None = None) -> int:
     def execute() -> int:
         try:
             return main(argv)
-        except (ResourceError, AdministrationError) as error:
+        except (ResourceError, AdministrationError, ConfigurationError) as error:
             print(f"payment-resources: {error}", file=sys.stderr)
         except OSError, ValueError, KeyError, TypeError, AttributeError:
             print("payment-resources: resource data or local operation failed", file=sys.stderr)

@@ -76,7 +76,10 @@ class FakeTarget:
         return ""
 
 
-@pytest.mark.parametrize("environment, confirmation", [("production", ""), ("qa", "wrong")])
+@pytest.mark.parametrize(
+    "environment, confirmation",
+    [("production", ""), ("qa", "wrong"), ("qa", "ensure-local-dev-payment-resources")],
+)
 def test_ensure_refuses_unconfirmed_target_before_access(monkeypatch, environment, confirmation):
     # given
     monkeypatch.setenv("PAYMENT_RESOURCE_ENV", environment)
@@ -84,25 +87,91 @@ def test_ensure_refuses_unconfirmed_target_before_access(monkeypatch, environmen
     monkeypatch.setattr(resources, "Kubernetes", lambda *_: pytest.fail("target accessed"))
 
     # when / then
-    with pytest.raises(resources.ResourceError):
+    with pytest.raises((resources.ResourceError, ValueError), match="PAYMENT_RESOURCE_CONFIRM"):
         resources.main(["ensure"])
 
 
-def test_wrong_coordinates_fail_before_cluster_access(monkeypatch):
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_ensure_accepts_its_environment_confirmation_and_selects_the_target(
+    monkeypatch, environment
+):
     # given
-    for key, value in {
-        "PAYMENT_RESOURCE_CONTEXT": "kind-local-dev-insurance-hub",
-        "PAYMENT_RESOURCE_DATA_NS": "local-dev-all",
-        "PAYMENT_RESOURCE_SVC_NS": "local-dev-all",
-        "PAYMENT_RESOURCE_CLUSTER": "local-dev-postgres-pricing",
-        "PAYMENT_RESOURCE_DB_HOST": FakeTarget.hostname,
-    }.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(resources, "command", lambda *_, **__: pytest.fail("cluster accessed"))
+    monkeypatch.setenv("PAYMENT_RESOURCE_ENV", environment)
+    monkeypatch.setenv("PAYMENT_RESOURCE_CONFIRM", f"ensure-{environment}-payment-resources")
+
+    def selected(*_args):
+        raise resources.ResourceError("target selected")
+
+    monkeypatch.setattr(resources, "resource_target", selected)
 
     # when / then
-    with pytest.raises(resources.ResourceError, match="PAYMENT_RESOURCE_CLUSTER"):
-        resources.Kubernetes("local-dev")
+    with pytest.raises(resources.ResourceError, match="target selected"):
+        resources.main(["ensure"])
+
+
+TARGETS = {
+    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
+    "qa": ("qa-insurance-hub", "qa-svc", "qa-data"),
+}
+
+
+def operator_inputs(environment):
+    context, namespace, data_namespace = TARGETS[environment]
+    return {
+        "PAYMENT_RESOURCE_ENV": environment,
+        "PAYMENT_RESOURCE_CONTEXT": context,
+        "PAYMENT_RESOURCE_SVC_NS": namespace,
+        "PAYMENT_RESOURCE_DATA_NS": data_namespace,
+    }
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PAYMENT_RESOURCE_ENV", "production"),
+        ("PAYMENT_RESOURCE_CONTEXT", "kind-local-dev-insurance-hub"),
+        ("PAYMENT_RESOURCE_SVC_NS", "payment-specific-namespace"),
+        ("PAYMENT_RESOURCE_DATA_NS", "qa-svc"),
+    ],
+)
+def test_wrong_coordinates_fail_before_cluster_access(monkeypatch, capsys, variable, value):
+    # given
+    for key, setting in (operator_inputs("qa") | {variable: value}).items():
+        monkeypatch.setenv(key, setting)
+    monkeypatch.setattr(resources, "command", lambda *_, **__: pytest.fail("cluster accessed"))
+
+    # when
+    result = resources.cli(["inspect"])
+
+    # then
+    assert result == 1
+    assert variable in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_catalog_target_selects_coordinates_and_secret_names(environment):
+    # given
+    selected = resources.resource_target(resources.ROOT, "payment", operator_inputs(environment))
+    target = object.__new__(resources.Kubernetes)
+
+    # when
+    target.select(selected)
+
+    # then
+    data_namespace = TARGETS[environment][2]
+    assert (target.context, target.svc_ns, target.data_ns) == TARGETS[environment]
+    assert target.cluster == f"{environment}-postgres-payment"
+    assert target.ca_name == f"{environment}-postgres-payment-ca"
+    assert (
+        target.hostname == f"{environment}-postgres-payment-rw.{data_namespace}.svc.cluster.local"
+    )
+    assert target.kafka_public_ca_secret == f"{environment}-kafka-cluster-ca-cert"
+    assert target.kafka_ca_secret == f"{environment}-payment-kafka-ca"
+    assert target.target_secret == f"{environment}-payment-postgres-admin-target"
+    assert target.minio_ns == f"{environment}-minio-payment"
+    assert target.minio_host == f"minio.{environment}-minio-payment.svc.cluster.local"
+    assert target.minio_port == (443 if environment == "qa" else 80)
+    assert target.minio_reader_secret == f"{environment}-payment-minio-reader-creds"
 
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
@@ -323,7 +392,8 @@ def test_command_failure_redacts_subprocess_output(monkeypatch, capsys):
         raise CommandError("kubectl failed", stdout=sentinel, stderr=sentinel)
 
     monkeypatch.setattr(resources, "run_command", failure)
-    monkeypatch.setenv("PAYMENT_RESOURCE_ENV", "local-dev")
+    for key, setting in operator_inputs("local-dev").items():
+        monkeypatch.setenv(key, setting)
     monkeypatch.setattr(resources, "Kubernetes", lambda _: resources.command(["kubectl"]))
 
     # when
@@ -369,34 +439,6 @@ def test_verify_requires_permission_denied_sqlstate(monkeypatch):
     # when / then
     with pytest.raises(resources.ResourceError, match="SQLSTATE 42501"):
         resources.verify(target)
-
-
-@pytest.mark.parametrize("environment", ["local-dev", "qa"])
-def test_service_specific_namespace_is_rejected(monkeypatch, environment):
-    # given
-    context = resources.ENVIRONMENTS[environment][0]
-    cluster = f"{environment}-postgres-payment"
-    namespace = "payment-specific-namespace"
-    for key, value in {
-        "PAYMENT_RESOURCE_CONTEXT": context,
-        "PAYMENT_RESOURCE_DATA_NS": namespace,
-        "PAYMENT_RESOURCE_SVC_NS": namespace,
-        "PAYMENT_RESOURCE_CLUSTER": cluster,
-        "PAYMENT_RESOURCE_DB_HOST": f"{cluster}-rw.{namespace}.svc.cluster.local",
-    }.items():
-        monkeypatch.setenv(key, value)
-    contacted = []
-
-    def stop_at_cluster(argv, **_options):
-        contacted.append(argv)
-        raise resources.ResourceError("stop before cluster contact")
-
-    monkeypatch.setattr(resources, "command", stop_at_cluster)
-
-    # when / then
-    with pytest.raises(resources.ResourceError) as raised:
-        resources.Kubernetes(environment)
-    assert "must explicitly equal" in str(raised.value) and not contacted
 
 
 @pytest.mark.parametrize(
