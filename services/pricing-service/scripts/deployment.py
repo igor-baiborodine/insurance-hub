@@ -320,7 +320,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
                 "name": "PRICING_DATABASE_URL",
                 "valueFrom": {
                     "secretKeyRef": {
-                        "name": f"{environment}-postgres-pricing-reader-creds",
+                        "name": f"{environment}-pricing-postgres-reader-creds",
                         "key": "database-url",
                     }
                 },
@@ -339,7 +339,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
             {
                 "name": "postgres-ca",
                 "secret": {
-                    "secretName": f"{environment}-postgres-pricing-reader-creds",
+                    "secretName": f"{environment}-pricing-postgres-reader-creds",
                     "items": [{"key": "ca.crt", "path": "ca.crt"}],
                 },
             }
@@ -515,11 +515,11 @@ def validate_administration(environment: str, text: str) -> dict:
     require(
         secrets
         == {
-            "target": f"{environment}-postgres-pricing-admin-target",
-            "migrator": f"{environment}-postgres-pricing-migrator-creds",
-            "seeder": f"{environment}-postgres-pricing-seeder-creds",
+            "target": f"{environment}-pricing-postgres-admin-target",
+            "migrator": f"{environment}-pricing-postgres-migrator-creds",
+            "seeder": f"{environment}-pricing-postgres-seeder-creds",
         }
-        and f"{environment}-postgres-pricing-reader-creds" not in secrets.values(),
+        and f"{environment}-pricing-postgres-reader-creds" not in secrets.values(),
         "Pricing administration Secret binding differs",
     )
     return job
@@ -609,7 +609,7 @@ class Target:
         ):
             require(os.environ.get(key) == expected, f"{key} must explicitly equal {expected}")
         self.deployment = f"{self.environment}-pricing-api"
-        self.secret = f"{self.environment}-postgres-pricing-reader-creds"
+        self.secret = f"{self.environment}-pricing-postgres-reader-creds"
         self.administration_overlay = ROOT / self.configuration["initialization"]["overlay"]
         self.kubectl_binary = os.environ.get("KUBECTL", "kubectl")
 

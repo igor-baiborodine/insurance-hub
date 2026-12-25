@@ -381,7 +381,7 @@ as the selected target.
 | `PRICING_RESOURCE_DATA_NS` | `local-dev-all` | `qa-data` |
 | `PRICING_RESOURCE_SVC_NS` | `local-dev-all` | `qa-svc` |
 | `PRICING_RESOURCE_CLUSTER` | `local-dev-postgres-pricing` | `qa-postgres-pricing` |
-| `PRICING_RESOURCE_READER_SECRET` | `local-dev-postgres-pricing-reader-creds` | `qa-postgres-pricing-reader-creds` |
+| `PRICING_RESOURCE_READER_SECRET` | `local-dev-pricing-postgres-reader-creds` | `qa-pricing-postgres-reader-creds` |
 | `PRICING_RESOURCE_DB_HOST` | `local-dev-postgres-pricing-rw.local-dev-all.svc.cluster.local` | `qa-postgres-pricing-rw.qa-data.svc.cluster.local` |
 
 From the repository root, run `make -C services/pricing-service resource-inspect`

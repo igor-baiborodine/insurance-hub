@@ -78,7 +78,7 @@ class Kubernetes:
         self.environment = environment
         self.context, self.data_ns, self.svc_ns = ENVIRONMENTS[environment]
         self.cluster = f"{environment}-postgres-pricing"
-        self.secret_name = f"{environment}-postgres-pricing-reader-creds"
+        self.secret_name = f"{environment}-pricing-postgres-reader-creds"
         self.ca_name = f"{environment}-postgres-pricing-ca"
         self.hostname = f"{self.cluster}-rw.{self.data_ns}.svc.cluster.local"
         expected = {

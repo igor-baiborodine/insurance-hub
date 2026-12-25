@@ -62,7 +62,7 @@ spec:
             - name: PRICING_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: postgres-pricing-reader-creds
+                  name: pricing-postgres-reader-creds
                   key: database-url
             - name: SERVICE_INSTANCE_ID
               valueFrom:
@@ -110,7 +110,7 @@ spec:
       volumes:
         - name: postgres-ca
           secret:
-            secretName: postgres-pricing-reader-creds
+            secretName: pricing-postgres-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt

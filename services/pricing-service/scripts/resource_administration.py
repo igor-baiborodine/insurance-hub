@@ -87,7 +87,7 @@ class AdministrationKubernetes(reader.Kubernetes):
 
     def __init__(self, environment: str):
         super().__init__(environment)
-        self.target_secret = f"{environment}-postgres-pricing-admin-target"
+        self.target_secret = f"{environment}-pricing-postgres-admin-target"
 
     def get_secret(self, name: str, namespace: str, *, owner: str | None = None):
         if namespace == self.svc_ns and (
@@ -97,7 +97,7 @@ class AdministrationKubernetes(reader.Kubernetes):
         return super().get_secret(name, namespace, owner=owner)
 
     def role_secret(self, role: str) -> str:
-        return f"{self.environment}-postgres-pricing-{SECRET_SUFFIX[role]}"
+        return f"{self.environment}-pricing-postgres-{SECRET_SUFFIX[role]}"
 
     def put_named_secret(self, name: str, values: dict[str, bytes]) -> None:
         components = {
