@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "owner": "issue-293",
+  "owner": "dashboard",
   "index": "policy_stats",
   "mapping": {
     "properties": {
@@ -26,13 +26,13 @@
     }
   },
   "reader": {
-    "role": "go_dashboard_total_sales_reader",
-    "user": "go_dashboard_total_sales_reader",
+    "role": "go_dashboard_reader",
+    "user": "go_dashboard_reader",
     "privileges": ["read", "view_index_metadata"]
   },
   "writer": {
-    "role": "go_dashboard_policy_stats_writer",
-    "user": "go_dashboard_policy_stats_writer",
+    "role": "go_dashboard_writer",
+    "user": "go_dashboard_writer",
     "privileges": ["index"]
   },
   "topic": "policy-registered",

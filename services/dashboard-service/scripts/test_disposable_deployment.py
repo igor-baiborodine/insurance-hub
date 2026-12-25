@@ -7,7 +7,7 @@ import pytest
 
 
 def test_registration_render_uses_only_ordinary_coordinates() -> None:
-    cluster = disposable_deployment.Cluster("issue-293-unit")
+    cluster = disposable_deployment.Cluster("dashboard-unit")
 
     _text, items = disposable_deployment.render(
         cluster,

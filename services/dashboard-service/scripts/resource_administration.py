@@ -21,11 +21,10 @@ import administration as shared  # noqa: E402
 from scripts.go.service.configuration import service_record, target_record  # noqa: E402
 from scripts.python.process_runner import CommandError  # noqa: E402
 
-OWNER = "issue-293"
-READER_OWNER = "issue-287"
+OWNER = "dashboard"
 INDEX = "policy_stats"
-READER = "go_dashboard_total_sales_reader"
-WRITER = "go_dashboard_policy_stats_writer"
+READER = "go_dashboard_reader"
+WRITER = "go_dashboard_writer"
 TOPIC = "policy-registered"
 GROUP = "dashboard-service"
 ASSET = ROOT / "services/dashboard-service/internal/administration/registration.json"
@@ -315,7 +314,7 @@ class Target:
             self.elasticsearch_ca_secret,
             {"ca.crt": certificate.decode()},
             "elasticsearch-trust",
-            owner=READER_OWNER,
+            owner=OWNER,
         )
         self.verify_elasticsearch_trust(certificate)
 
@@ -329,7 +328,7 @@ class Target:
 
     def validate_elasticsearch_trust(self, value: dict[str, Any], certificate: bytes) -> None:
         self.validate_secret(
-            value, self.elasticsearch_ca_secret, {"ca.crt"}, "elasticsearch-trust", READER_OWNER
+            value, self.elasticsearch_ca_secret, {"ca.crt"}, "elasticsearch-trust", OWNER
         )
         try:
             stored = base64.b64decode(value["data"]["ca.crt"], validate=True)
@@ -580,7 +579,7 @@ def verify_reader(client: shared.ElasticsearchClient) -> None:
     require(
         user.get("roles") == [READER]
         and user.get("enabled") is True
-        and user.get("metadata") == {"owner": READER_OWNER},
+        and user.get("metadata") == {"owner": OWNER},
         "registration reader user differs",
     )
 
@@ -597,7 +596,7 @@ def reader_role() -> dict[str, Any]:
         ],
         "applications": [],
         "run_as": [],
-        "metadata": {"owner": READER_OWNER},
+        "metadata": {"owner": OWNER},
         "remote_indices": [],
         "remote_cluster": [],
     }
@@ -658,10 +657,8 @@ def identity_exists(client: shared.ElasticsearchClient, identity: str) -> bool:
 
 def ensure_reader_password(target: Target, admin: shared.ElasticsearchClient) -> str:
     """Reuse the stored reader credential; create one only when the identity is absent too."""
-    require_identity_owned_or_absent(admin, READER, READER_OWNER)
-    password = target.optional_password(
-        target.reader_secret, READER, "elasticsearch-reader", READER_OWNER
-    )
+    require_identity_owned_or_absent(admin, READER, OWNER)
+    password = target.optional_password(target.reader_secret, READER, "elasticsearch-reader", OWNER)
     if password:
         return password
     # A new credential for an existing identity would silently rotate it.
@@ -679,10 +676,8 @@ def rotate_reader(
     certificate: bytes,
 ) -> None:
     """Replace the reader credential; restore the previous one when apply or verify fails."""
-    require_identity_owned_or_absent(admin, READER, READER_OWNER)
-    previous = target.optional_password(
-        target.reader_secret, READER, "elasticsearch-reader", READER_OWNER
-    )
+    require_identity_owned_or_absent(admin, READER, OWNER)
+    previous = target.optional_password(target.reader_secret, READER, "elasticsearch-reader", OWNER)
     password = shared.new_password()
     apply_reader(admin, password)
     try:
@@ -690,7 +685,7 @@ def rotate_reader(
             target.reader_secret,
             {"username": READER, "password": password},
             "elasticsearch-reader",
-            owner=READER_OWNER,
+            owner=OWNER,
             force_conflicts=True,
         )
         reader = shared.client_for(target, READER, password, port, certificate)
@@ -704,7 +699,7 @@ def rotate_reader(
                     target.reader_secret,
                     {"username": READER, "password": previous},
                     "elasticsearch-reader",
-                    owner=READER_OWNER,
+                    owner=OWNER,
                     force_conflicts=True,
                 )
             except BaseException as rollback_error:
@@ -760,7 +755,7 @@ def apply_writer(client: shared.ElasticsearchClient, password: str) -> None:
         {
             "password": password,
             "roles": [WRITER],
-            "full_name": "Dashboard policy statistics writer",
+            "full_name": "Dashboard writer",
             "metadata": {"owner": OWNER},
             "enabled": True,
         },
@@ -778,8 +773,8 @@ def apply_reader(client: shared.ElasticsearchClient, password: str) -> None:
         {
             "password": password,
             "roles": [READER],
-            "full_name": "Dashboard total-sales reader",
-            "metadata": {"owner": READER_OWNER},
+            "full_name": "Dashboard reader",
+            "metadata": {"owner": OWNER},
             "enabled": True,
         },
     )
@@ -836,7 +831,7 @@ def verify_effective_privileges(client: shared.ElasticsearchClient, identity: st
 def verify_secrets(target: Target) -> tuple[str, str]:
     reader = target.json("get", "secret", target.reader_secret)
     target.validate_secret(
-        reader, target.reader_secret, {"username", "password"}, "elasticsearch-reader", READER_OWNER
+        reader, target.reader_secret, {"username", "password"}, "elasticsearch-reader", OWNER
     )
     username = base64.b64decode(reader["data"]["username"], validate=True).decode()
     require(username == READER, "registration reader Secret username differs")
@@ -898,7 +893,7 @@ def execute(operation: str) -> None:
                 target.reader_secret,
                 {"username": READER, "password": reader_password},
                 "elasticsearch-reader",
-                owner=READER_OWNER,
+                owner=OWNER,
             )
             require_identity_owned_or_absent(admin, WRITER, OWNER)
             writer_password = target.optional_writer_password() or shared.new_password()

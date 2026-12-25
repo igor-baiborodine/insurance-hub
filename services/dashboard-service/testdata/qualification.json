@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "ownership": "issue-292-disposable",
+  "ownership": "dashboard-disposable",
   "measurement": {
     "requestsPerQuery": 10,
     "maximumSeconds": 300,

@@ -16,7 +16,7 @@ from scripts.python.process_runner import CommandError, child_environment
 
 MODULE_ROOT = Path(__file__).resolve().parent.parent
 TEST_USERNAME = "elastic"
-TEST_PASSWORD = "issue-287-disposable-password"
+TEST_PASSWORD = "dashboard-disposable-password"
 
 
 class IntegrationError(ValueError):

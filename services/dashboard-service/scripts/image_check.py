@@ -22,9 +22,9 @@ from scripts.python.process_runner import CommandError, child_environment, run_c
 
 MODULE_ROOT = Path(__file__).resolve().parent.parent
 ADMIN_USERNAME = "elastic"
-ADMIN_PASSWORD = "issue-287-image-admin-password"
+ADMIN_PASSWORD = "dashboard-image-admin-password"
 READER_USERNAME = "dashboard_image_reader"
-READER_PASSWORD = "issue-287-image-reader-password"
+READER_PASSWORD = "dashboard-image-reader-password"
 
 
 class ImageCheckError(ValueError):
