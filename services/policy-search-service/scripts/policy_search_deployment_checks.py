@@ -368,7 +368,7 @@ def validate_render(
             "QA Elasticsearch CA mount differs",
         )
     env = {item.get("name"): item for item in container.get("env", [])}
-    expected_secret = f"{environment}-policy-search-elasticsearch"
+    expected_secret = f"{environment}-policy-search-elasticsearch-reader-creds"
     for name, key in (
         ("ELASTICSEARCH_USERNAME", "username"),
         ("ELASTICSEARCH_PASSWORD", "password"),
@@ -378,7 +378,7 @@ def validate_render(
             == {"name": expected_secret, "key": key},
             f"{name} Secret reference differs",
         )
-    writer_secret = f"{environment}-policy-search-elasticsearch-writer"
+    writer_secret = f"{environment}-policy-search-elasticsearch-writer-creds"
     for name, key in (
         ("ELASTICSEARCH_WRITER_USERNAME", "username"),
         ("ELASTICSEARCH_WRITER_PASSWORD", "password"),

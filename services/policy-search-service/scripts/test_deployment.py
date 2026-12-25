@@ -133,10 +133,10 @@ def test_steady_state_render_uses_canonical_resources(environment: str, egress_c
         == config["data"]
     )
     assert env["ELASTICSEARCH_USERNAME"]["valueFrom"]["secretKeyRef"]["name"] == (
-        f"{environment}-policy-search-elasticsearch"
+        f"{environment}-policy-search-elasticsearch-reader-creds"
     )
     assert env["ELASTICSEARCH_WRITER_USERNAME"]["valueFrom"]["secretKeyRef"]["name"] == (
-        f"{environment}-policy-search-elasticsearch-writer"
+        f"{environment}-policy-search-elasticsearch-writer-creds"
     )
     assert any(volume["name"] == "kafka-ca" for volume in pod["volumes"])
     assert len(policy["spec"]["egress"]) == egress_count

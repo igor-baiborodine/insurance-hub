@@ -145,14 +145,14 @@ class Target:
             require(name in administration, f"canonical target is missing {name}")
         expected_secret_target = {
             "local-dev": {
-                "canonicalReaderSecret": "local-dev-policy-search-elasticsearch",
-                "canonicalWriterSecret": "local-dev-policy-search-elasticsearch-writer",
+                "canonicalReaderSecret": "local-dev-policy-search-elasticsearch-reader-creds",
+                "canonicalWriterSecret": "local-dev-policy-search-elasticsearch-writer-creds",
                 "canonicalElasticsearchCASecret": "",
                 "canonicalKafkaCASecret": "local-dev-policy-search-kafka-ca",
             },
             "qa": {
-                "canonicalReaderSecret": "qa-policy-search-elasticsearch",
-                "canonicalWriterSecret": "qa-policy-search-elasticsearch-writer",
+                "canonicalReaderSecret": "qa-policy-search-elasticsearch-reader-creds",
+                "canonicalWriterSecret": "qa-policy-search-elasticsearch-writer-creds",
                 "canonicalElasticsearchCASecret": "qa-policy-search-elasticsearch-ca",
                 "canonicalKafkaCASecret": "qa-policy-search-kafka-ca",
             },

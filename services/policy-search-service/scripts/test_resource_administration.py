@@ -136,8 +136,8 @@ def test_target_uses_only_ordinary_secret_names(
     ):
         target = administration.Target()
 
-    assert target.reader_secret == f"{environment}-policy-search-elasticsearch"
-    assert target.writer_secret == f"{environment}-policy-search-elasticsearch-writer"
+    assert target.reader_secret == f"{environment}-policy-search-elasticsearch-reader-creds"
+    assert target.writer_secret == f"{environment}-policy-search-elasticsearch-writer-creds"
     assert target.kafka_ca_secret == f"{environment}-policy-search-kafka-ca"
 
 
