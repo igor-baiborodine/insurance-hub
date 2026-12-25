@@ -71,12 +71,29 @@ def test_target_document_binds_cluster_uid_and_separate_namespaces() -> None:
     }
 
 
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_managed_secrets_use_the_service_first_names(environment: str) -> None:
+    # given
+    manager = object.__new__(administration.AdministrationKubernetes)
+    manager.environment = environment
+
+    # when
+    names = [manager.role_secret(role) for role in administration.ROLES]
+
+    # then
+    assert names == [
+        f"{environment}-product-postgres-reader-creds",
+        f"{environment}-product-postgres-migrator-creds",
+        f"{environment}-product-postgres-seeder-creds",
+    ]
+
+
 def test_named_secret_uses_stable_service_ownership_labels() -> None:
     # given
     manager = object.__new__(administration.AdministrationKubernetes)
     manager.environment = "qa"
     manager.svc_ns = "qa-svc"
-    manager.target_secret = "qa-postgres-product-admin-target"
+    manager.target_secret = "qa-product-postgres-admin-target"
     sent = {}
 
     def kubectl(*_arguments: str, input_text: str | None = None) -> str:
@@ -87,13 +104,13 @@ def test_named_secret_uses_stable_service_ownership_labels() -> None:
 
     # when
     manager.put_named_secret(
-        "qa-postgres-product-reader-creds",
+        "qa-product-postgres-reader-creds",
         {"database-url": b"synthetic", "ca.crt": b"test-ca"},
     )
 
     # then
     assert sent["metadata"] == {
-        "name": "qa-postgres-product-reader-creds",
+        "name": "qa-product-postgres-reader-creds",
         "namespace": "qa-svc",
         "labels": {
             "app.kubernetes.io/name": "product-api",
@@ -173,7 +190,7 @@ class DisposableAdministration:
     cluster = "qa-postgres-product"
     cluster_uid = "00000000-0000-4000-8000-000000000190"
     hostname = "127.0.0.1"
-    target_secret = "qa-postgres-product-admin-target"
+    target_secret = "qa-product-postgres-admin-target"
 
     def __init__(self, container: str, port: int):
         self.container = container
@@ -182,7 +199,7 @@ class DisposableAdministration:
         self.fail_secret: str | None = None
 
     def role_secret(self, role: str) -> str:
-        return f"qa-postgres-product-{administration.SECRET_SUFFIX[role]}"
+        return f"qa-product-postgres-{administration.SECRET_SUFFIX[role]}"
 
     def admin(self, sql: str) -> str:
         return run(

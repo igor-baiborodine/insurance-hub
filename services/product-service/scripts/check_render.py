@@ -375,7 +375,7 @@ def validate_go_environment(
         "local-dev": {
             "prefix": "local-dev-",
             "namespace": "local-dev-all",
-            "secret": "local-dev-postgres-product-reader-creds",
+            "secret": "local-dev-product-postgres-reader-creds",
             "image": re.compile(r"insurance-hub-product-api:1\.0\.0-local\.0{12}"),
             "pull": "Never",
             "version": PLACEHOLDER_VERSION,
@@ -383,7 +383,7 @@ def validate_go_environment(
         "qa": {
             "prefix": "qa-",
             "namespace": "qa-svc",
-            "secret": "qa-postgres-product-reader-creds",
+            "secret": "qa-product-postgres-reader-creds",
             "image": re.compile(
                 r"ghcr\.io/igor-baiborodine/insurance-hub/product-api:"
                 r"(?:\$\{PRODUCT_SERVICE_VERSION\}|git-(?!0{12})[0-9a-f]{12})"

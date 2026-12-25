@@ -108,7 +108,7 @@ source revision, image, catalog, roles, and unexpected writers after every switc
 | Data namespace | `local-dev-all` | `qa-data` |
 | CNPG cluster | `local-dev-postgres-product` | `qa-postgres-product` |
 | Database host | `local-dev-postgres-product-rw.local-dev-all.svc.cluster.local` | `qa-postgres-product-rw.qa-data.svc.cluster.local` |
-| Reader Secret | `local-dev-postgres-product-reader-creds` | `qa-postgres-product-reader-creds` |
+| Reader Secret | `local-dev-product-postgres-reader-creds` | `qa-product-postgres-reader-creds` |
 | API image | Source-matched `1.0.0-local.<12-hex-source>` tag | Published semantic tag with its recorded digest |
 
 Export one complete selection. For local-dev:
@@ -125,7 +125,7 @@ export PRODUCT_RESOURCE_CONTEXT="$DEPLOY_CONTEXT"
 export PRODUCT_RESOURCE_SVC_NS="$DEPLOY_SVC_NS"
 export PRODUCT_RESOURCE_DATA_NS="$DEPLOY_DATA_NS"
 export PRODUCT_RESOURCE_CLUSTER=local-dev-postgres-product
-export PRODUCT_RESOURCE_READER_SECRET=local-dev-postgres-product-reader-creds
+export PRODUCT_RESOURCE_READER_SECRET=local-dev-product-postgres-reader-creds
 export PRODUCT_RESOURCE_DB_HOST=local-dev-postgres-product-rw.local-dev-all.svc.cluster.local
 ```
 

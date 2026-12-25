@@ -119,7 +119,7 @@ export PRODUCT_RESOURCE_CONTEXT=qa-insurance-hub
 export PRODUCT_RESOURCE_DATA_NS=qa-data
 export PRODUCT_RESOURCE_SVC_NS=qa-svc
 export PRODUCT_RESOURCE_CLUSTER=qa-postgres-product
-export PRODUCT_RESOURCE_READER_SECRET=qa-postgres-product-reader-creds
+export PRODUCT_RESOURCE_READER_SECRET=qa-product-postgres-reader-creds
 export PRODUCT_RESOURCE_DB_HOST=qa-postgres-product-rw.qa-data.svc.cluster.local
 export PRODUCT_RESOURCE_CONFIRM=ensure-qa-product-resources
 make -C services/product-service resource-ensure
@@ -337,7 +337,7 @@ export PRODUCT_RESOURCE_CONTEXT=qa-insurance-hub
 export PRODUCT_RESOURCE_DATA_NS=qa-data
 export PRODUCT_RESOURCE_SVC_NS=qa-svc
 export PRODUCT_RESOURCE_CLUSTER=qa-postgres-product
-export PRODUCT_RESOURCE_READER_SECRET=qa-postgres-product-reader-creds
+export PRODUCT_RESOURCE_READER_SECRET=qa-product-postgres-reader-creds
 export PRODUCT_RESOURCE_DB_HOST=qa-postgres-product-rw.qa-data.svc.cluster.local
 export PRODUCT_RESOURCE_CONFIRM=ensure-qa-product-resources
 make -C services/product-service resource-ensure

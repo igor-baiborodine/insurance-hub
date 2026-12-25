@@ -537,7 +537,7 @@ def run_scenarios(
         f"{cluster.namespace}.svc.cluster.local:5432/product?sslmode=verify-full&"
         "sslrootcert=/etc/product-service/postgres/ca.crt"
     )
-    credential = "local-dev-postgres-product-reader-creds"
+    credential = "local-dev-product-postgres-reader-creds"
     cluster.apply(secret(credential, cluster.namespace, {"database-url": url, "ca.crt": ca_text}))
     setup = (
         "REVOKE ALL ON DATABASE product FROM PUBLIC;\n"
