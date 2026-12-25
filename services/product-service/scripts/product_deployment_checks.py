@@ -478,8 +478,14 @@ class Target:
                 == go_labels["app.kubernetes.io/instance"],
                 "Go Pod workload identity differs from rendered identity",
             )
-            # A Pod of the declared predecessor still uses its own Secret references.
-            exact_references = require_deployment or self.mode == "flux"
+            # A Pod of the declared predecessor, running or terminating, still uses its own
+            # Secret references; pod_image_allowed limits when such a Pod may exist.
+            exact_references = self.mode == "flux" or not (
+                previous
+                and all(
+                    container.get("image") == previous for container in spec.get("containers", [])
+                )
+            )
             require(
                 spec.get("automountServiceAccountToken") is False
                 and spec.get("securityContext") == desired_spec["securityContext"]

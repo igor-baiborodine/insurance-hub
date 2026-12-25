@@ -674,6 +674,11 @@ class DeploymentGuardTests(unittest.TestCase):
             # when / then the predecessor Pod may still use its Secret references
             with self.assertRaisesRegex(AssertionError, "checked past the Pods"):
                 target.live(documents, require_deployment=False)
+            # and a Pod of the rendered image must use the rendered references
+            pod["spec"]["containers"][0]["image"] = template["spec"]["containers"][0]["image"]
+            with self.assertRaisesRegex(deployment.DeploymentError, "security settings differ"):
+                target.live(documents, require_deployment=False)
+            pod["spec"]["containers"][0]["image"] = previous
             # and its security settings stay exact
             pod["spec"]["securityContext"] = {"runAsNonRoot": False}
             with self.assertRaisesRegex(deployment.DeploymentError, "security settings differ"):
