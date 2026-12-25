@@ -187,7 +187,7 @@ def test_render_rejects_weakened_target_security() -> None:
             'EVENT_WORKERS_ENABLED: "true"', 'EVENT_WORKERS_ENABLED: "false"'
         ),
         lambda rendered: rendered.replace(
-            "KAFKA_GROUP: documents-service", "KAFKA_GROUP: document-service"
+            "KAFKA_GROUP: document-service", "KAFKA_GROUP: documents-service"
         ),
         lambda rendered: rendered.replace(
             "name: qa-postgres-document-writer-creds",
@@ -218,7 +218,7 @@ def test_qa_render_rejects_wrong_transfer_authority(mutation) -> None:
             'EVENT_WORKERS_ENABLED: "true"', 'EVENT_WORKERS_ENABLED: "false"'
         ),
         lambda rendered: rendered.replace(
-            "KAFKA_GROUP: documents-service", "KAFKA_GROUP: document-service"
+            "KAFKA_GROUP: document-service", "KAFKA_GROUP: documents-service"
         ),
         lambda rendered: rendered.replace(
             "name: local-dev-postgres-document-writer-creds",
