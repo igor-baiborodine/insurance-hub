@@ -275,6 +275,9 @@ dependency, and absence of mutable tags. A successful release workflow does not 
 
 ### Promote a manifest-only QA change
 
+The [manifest-only promotion](../../docs/go-implementation/kubernetes-deployment.md#manifest-only-promotion) section of the Kubernetes deployment guide explains when this path applies, its
+inputs, its stop conditions and its identity outcome. The commands below are this service's own.
+
 **Go Service Release** runs only when a qualifying Go service build input changes. A reviewed
 change limited to Kubernetes manifests, initialization configuration, or other release assets does
 not publish an image or advance the immutable QA tuple automatically. If the existing Product image

@@ -151,6 +151,9 @@ inspect that pulled image and require the published digest to match the ready Po
 
 ### Promote a manifest-only QA change
 
+The [manifest-only promotion](../../docs/go-implementation/kubernetes-deployment.md#manifest-only-promotion) section of the Kubernetes deployment guide explains when this path applies, its
+inputs, its stop conditions and its identity outcome. The commands below are this service's own.
+
 Use this when a reviewed change merged to `main` touches only Pricing manifests, initialization
 configuration or release assets, and the published image is still the intended executable. The
 promotion advances the configuration revision to the later commit. It keeps the published version,
