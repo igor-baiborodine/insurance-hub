@@ -118,16 +118,12 @@ export PRODUCT_RESOURCE_ENV=qa
 export PRODUCT_RESOURCE_CONTEXT=qa-insurance-hub
 export PRODUCT_RESOURCE_DATA_NS=qa-data
 export PRODUCT_RESOURCE_SVC_NS=qa-svc
-export PRODUCT_RESOURCE_CLUSTER=qa-postgres-product
-export PRODUCT_RESOURCE_READER_SECRET=qa-product-postgres-reader-creds
-export PRODUCT_RESOURCE_DB_HOST=qa-postgres-product-rw.qa-data.svc.cluster.local
 export PRODUCT_RESOURCE_CONFIRM=ensure-qa-product-resources
 make -C services/product-service resource-ensure
 unset PRODUCT_RESOURCE_CONFIRM
 make -C services/product-service resource-verify
 unset PRODUCT_RESOURCE_ENV PRODUCT_RESOURCE_CONTEXT PRODUCT_RESOURCE_DATA_NS
-unset PRODUCT_RESOURCE_SVC_NS PRODUCT_RESOURCE_CLUSTER PRODUCT_RESOURCE_READER_SECRET
-unset PRODUCT_RESOURCE_DB_HOST
+unset PRODUCT_RESOURCE_SVC_NS
 make cluster-svc-deploy
 make flux-reconcile
 make flux-status
@@ -336,16 +332,12 @@ export PRODUCT_RESOURCE_ENV=qa
 export PRODUCT_RESOURCE_CONTEXT=qa-insurance-hub
 export PRODUCT_RESOURCE_DATA_NS=qa-data
 export PRODUCT_RESOURCE_SVC_NS=qa-svc
-export PRODUCT_RESOURCE_CLUSTER=qa-postgres-product
-export PRODUCT_RESOURCE_READER_SECRET=qa-product-postgres-reader-creds
-export PRODUCT_RESOURCE_DB_HOST=qa-postgres-product-rw.qa-data.svc.cluster.local
 export PRODUCT_RESOURCE_CONFIRM=ensure-qa-product-resources
 make -C services/product-service resource-ensure
 unset PRODUCT_RESOURCE_CONFIRM
 make -C services/product-service resource-verify
 unset PRODUCT_RESOURCE_ENV PRODUCT_RESOURCE_CONTEXT PRODUCT_RESOURCE_DATA_NS
-unset PRODUCT_RESOURCE_SVC_NS PRODUCT_RESOURCE_CLUSTER PRODUCT_RESOURCE_READER_SECRET
-unset PRODUCT_RESOURCE_DB_HOST
+unset PRODUCT_RESOURCE_SVC_NS
 ```
 
 The provision target creates a random credential and the two-key workload Secret without printing

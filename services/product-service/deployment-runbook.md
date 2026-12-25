@@ -124,10 +124,11 @@ export PRODUCT_RESOURCE_ENV="$DEPLOY_ENV"
 export PRODUCT_RESOURCE_CONTEXT="$DEPLOY_CONTEXT"
 export PRODUCT_RESOURCE_SVC_NS="$DEPLOY_SVC_NS"
 export PRODUCT_RESOURCE_DATA_NS="$DEPLOY_DATA_NS"
-export PRODUCT_RESOURCE_CLUSTER=local-dev-postgres-product
-export PRODUCT_RESOURCE_READER_SECRET=local-dev-product-postgres-reader-creds
-export PRODUCT_RESOURCE_DB_HOST=local-dev-postgres-product-rw.local-dev-all.svc.cluster.local
 ```
+
+The resource targets reject a `PRODUCT_RESOURCE_*` value that differs from the service catalog
+before any cluster contact. The CNPG cluster and host come from the catalog only, and the Secret
+names follow the naming rule.
 
 For QA, replace every environment-specific value above with the QA column and set the release
 source and image variables as shown in
@@ -137,7 +138,7 @@ context or namespace and rejects coordinates that differ from the selected envir
 ```sh
 kubectl config use-context "$DEPLOY_CONTEXT"
 kubectl config set-context --current --namespace="$DEPLOY_SVC_NS"
-kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_DATA_NS" get cluster "$PRODUCT_RESOURCE_CLUSTER"
+kubectl --context "$DEPLOY_CONTEXT" -n "$DEPLOY_DATA_NS" get cluster "${DEPLOY_ENV}-postgres-product"
 ```
 
 Before administration, confirm that no unexpected writer/session or role membership can interfere.

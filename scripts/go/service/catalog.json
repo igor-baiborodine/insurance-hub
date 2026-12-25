@@ -59,7 +59,11 @@
             "attempt": 1,
             "waitSeconds": 420
           },
-          "kindCluster": "local-dev-insurance-hub"
+          "kindCluster": "local-dev-insurance-hub",
+          "resourceAdministration": {
+            "postgresCluster": "local-dev-postgres-product",
+            "postgresHost": "local-dev-postgres-product-rw.local-dev-all.svc.cluster.local"
+          }
         },
         "qa": {
           "mode": "flux",
@@ -84,6 +88,10 @@
             "initializationTimeout": "6m",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "PRODUCT_SERVICE_VERSION"
+          },
+          "resourceAdministration": {
+            "postgresCluster": "qa-postgres-product",
+            "postgresHost": "qa-postgres-product-rw.qa-data.svc.cluster.local"
           }
         }
       }
