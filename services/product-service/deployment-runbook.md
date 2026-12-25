@@ -25,7 +25,7 @@ Use this runbook to provision Product database access, deploy the catalog API, v
 or recover from an initialization or rollout failure. Run commands from the repository root.
 Prepare the pinned tools and the target cluster using [CONTRIBUTING](../../CONTRIBUTING.md) and
 the [cluster setup guide](../../k8s/cluster-apps-how-tos.md). Use the
-[service resource administration guide](../../docs/migration/phase-4/go-service-resource-administration.md)
+[service resource administration guide](../../docs/go-implementation/dependency-resource-administration.md)
 for the shared role and Secret interface.
 
 The API uses only the reader Secret. Database migration and base-catalog seeding run in a separate
