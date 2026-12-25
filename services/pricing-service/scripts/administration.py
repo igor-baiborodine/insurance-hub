@@ -9,14 +9,12 @@ import os
 import re
 import subprocess
 
+from scripts.go.service.configuration import ResourceTarget
+
 ROLE = "go_pricing_reader"
 DATABASE = "pricing"
 CA_MOUNT = "/etc/pricing-service/postgres/ca.crt"
 KUBECTL = os.environ.get("KUBECTL", "kubectl")
-ENVIRONMENTS = {
-    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
-    "qa": ("qa-insurance-hub", "qa-data", "qa-svc"),
-}
 
 
 class RoleError(Exception):
@@ -73,24 +71,8 @@ ROLLBACK;
 
 
 class Kubernetes:
-    def __init__(self, environment: str):
-        require(environment in ENVIRONMENTS, "PRICING_RESOURCE_ENV must be local-dev or qa")
-        self.environment = environment
-        self.context, self.data_ns, self.svc_ns = ENVIRONMENTS[environment]
-        self.cluster = f"{environment}-postgres-pricing"
-        self.secret_name = f"{environment}-pricing-postgres-reader-creds"
-        self.ca_name = f"{environment}-postgres-pricing-ca"
-        self.hostname = f"{self.cluster}-rw.{self.data_ns}.svc.cluster.local"
-        expected = {
-            "PRICING_RESOURCE_CONTEXT": self.context,
-            "PRICING_RESOURCE_DATA_NS": self.data_ns,
-            "PRICING_RESOURCE_SVC_NS": self.svc_ns,
-            "PRICING_RESOURCE_CLUSTER": self.cluster,
-            "PRICING_RESOURCE_READER_SECRET": self.secret_name,
-            "PRICING_RESOURCE_DB_HOST": self.hostname,
-        }
-        for key, value in expected.items():
-            require(os.environ.get(key) == value, f"{key} must explicitly equal {value}")
+    def __init__(self, target: ResourceTarget):
+        self.select(target)
         require(
             command([KUBECTL, "config", "current-context"]) == self.context,
             "current Kubernetes context differs from explicit target",
@@ -123,6 +105,17 @@ class Kubernetes:
             ),
             "database primary pod identity/readiness mismatch",
         )
+
+    def select(self, target: ResourceTarget) -> None:
+        """Take the catalog-checked coordinates and derive the reader Secret name."""
+        self.environment = target.environment
+        self.context = target.context
+        self.data_ns = target.data_namespace
+        self.svc_ns = target.namespace
+        self.cluster = target.coordinate("postgresCluster")
+        self.hostname = target.coordinate("postgresHost")
+        self.ca_name = f"{self.cluster}-ca"
+        self.secret_name = target.credential_secret("postgres", "reader")
 
     def kubectl(self, *args: str, input_text: str | None = None) -> str:
         return command([KUBECTL, f"--context={self.context}", *args], input_text=input_text)

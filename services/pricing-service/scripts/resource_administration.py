@@ -1,4 +1,18 @@
-"""Inspect, ensure and verify the Pricing PostgreSQL administration boundary."""
+"""Inspect, ensure and verify the Pricing PostgreSQL administration boundary.
+
+Run through `make -C services/pricing-service resource-{inspect,ensure,verify}`. The operator
+selects the target explicitly, and each coordinate must equal the service catalog:
+
+    PRICING_RESOURCE_ENV        local-dev or qa
+    PRICING_RESOURCE_CONTEXT    Kubernetes context
+    PRICING_RESOURCE_DATA_NS    CloudNativePG namespace
+    PRICING_RESOURCE_SVC_NS     Pricing workload namespace
+    PRICING_RESOURCE_CONFIRM    ensure only: ensure-<environment>-pricing-resources
+
+The CloudNativePG cluster and host come from the target's `resourceAdministration` catalog block,
+and the managed Secret names follow `<environment>-pricing-postgres-<access>-creds` and
+`<environment>-pricing-postgres-admin-target`.
+"""
 
 from __future__ import annotations
 
@@ -19,7 +33,15 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 import administration as reader
+from scripts.go.service.configuration import (
+    ConfigurationError,
+    ResourceTarget,
+    require_resource_confirmation,
+    resource_target,
+)
 from scripts.go.service.tooling_process import run_cli
+
+ROOT = Path(__file__).resolve().parents[3]
 
 ROLES = ("go_pricing_reader", "go_pricing_migrator", "go_pricing_seeder")
 CA_MOUNTS = {
@@ -85,9 +107,12 @@ def target_document(manager: AdministrationKubernetes, instance_id: str) -> dict
 class AdministrationKubernetes(reader.Kubernetes):
     """Exact Pricing role target plus named Secret operations."""
 
-    def __init__(self, environment: str):
-        super().__init__(environment)
-        self.target_secret = f"{environment}-pricing-postgres-admin-target"
+    def __init__(self, target: ResourceTarget):
+        super().__init__(target)
+
+    def select(self, target: ResourceTarget) -> None:
+        super().select(target)
+        self.target_secret = target.enrollment_secret()
 
     def get_secret(self, name: str, namespace: str, *, owner: str | None = None):
         if namespace == self.svc_ns and (
@@ -522,17 +547,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("pricing-resources: expected inspect, ensure or verify", file=sys.stderr)
         return 2
     action = arguments[0]
-    environment = os.environ.get("PRICING_RESOURCE_ENV", "")
-    reader.require(
-        environment in reader.ENVIRONMENTS, "PRICING_RESOURCE_ENV must be local-dev or qa"
-    )
     if action == "ensure":
-        expected = f"ensure-{environment}-pricing-resources"
-        reader.require(
-            os.environ.get("PRICING_RESOURCE_CONFIRM") == expected,
-            f"PRICING_RESOURCE_CONFIRM must equal {expected}",
-        )
-    manager = AdministrationKubernetes(environment)
+        require_resource_confirmation("pricing", "ensure", os.environ)
+    manager = AdministrationKubernetes(resource_target(ROOT, "pricing", os.environ))
     if action == "inspect":
         state = role_inventory(manager)
         state["databaseCompatible"] = manager.admin(BOUNDARY_SQL) == "t"
@@ -557,7 +574,7 @@ def cli(argv: Sequence[str] | None = None) -> int:
     def execute() -> int:
         try:
             return main(argv)
-        except reader.RoleError as error:
+        except (reader.RoleError, ConfigurationError) as error:
             print(f"pricing-resources: {error}", file=sys.stderr)
         except OSError, ValueError, KeyError, TypeError, AttributeError:
             print(
