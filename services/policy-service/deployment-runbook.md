@@ -310,13 +310,13 @@ with the selected Strimzi public CA before deployment.
 ## PostgreSQL storage
 
 The local-dev overlay injects `POLICY_DATABASE_URL` from Secret
-`local-dev-postgres-policy-writer-creds` and mounts only its `ca.crt` at
+`local-dev-policy-postgres-writer-creds` and mounts only its `ca.crt` at
 `/etc/policy-service/postgres`. Database egress is limited to port 5432 of the
 `local-dev-postgres-policy` CNPG Pods. Readiness fails until the writer's bounded query reads every
 Policy table, and the Pod logs `policy database ready` with `database_role=go_policy_writer`.
 `go-svc-deploy-verify` requires both.
 
-QA uses the same contract with Secret `qa-postgres-policy-writer-creds` in `qa-svc` and the
+QA uses the same contract with Secret `qa-policy-postgres-writer-creds` in `qa-svc` and the
 `qa-postgres-policy` CNPG cluster in `qa-data`. A QA release carrying these settings starts only
 after that Secret exists and the schema is migrated, so run `resource-ensure`, migration `status`
 and `migrate`, then `resource-verify` with the QA coordinates before merging such a release.
@@ -343,9 +343,9 @@ kubectl config use-context kind-local-dev-insurance-hub
 1. Record the existing Policy Cluster UID, PVCs, Secrets and private Go resources. Manually delete
    only `cluster.postgresql.cnpg.io/local-dev-postgres-policy`, PVCs labeled
    `cnpg.io/cluster=local-dev-postgres-policy`, Secrets
-   `local-dev-postgres-policy-user-creds`, `local-dev-postgres-policy-admin-target`,
-   `local-dev-postgres-policy-migrator-creds` and
-   `local-dev-postgres-policy-writer-creds`, plus Deployment
+   `local-dev-postgres-policy-user-creds`, `local-dev-policy-postgres-admin-target`,
+   `local-dev-policy-postgres-migrator-creds` and
+   `local-dev-policy-postgres-writer-creds`, plus Deployment
    `local-dev-policy-api`, ConfigMaps named `local-dev-policy-config-<hash>` and NetworkPolicy
    `local-dev-policy-api`. Wait for deletion and confirm the empty Policy start. Do not turn this
    one-time reset into a Make target or delete any unrelated resource.
@@ -378,8 +378,8 @@ kubectl config use-context kind-local-dev-insurance-hub
 | --- | --- | --- |
 | `postgres` (CNPG superuser) | Enrollment schema `policy_admin` | Runs ensure/verify through `kubectl exec`; writes the marker once |
 | `policy` (CNPG owner) | Database and every Policy table | Owner privileges; DDL only through the migrator's `SET ROLE` |
-| `go_policy_migrator` | Secret `local-dev-postgres-policy-migrator-creds` (operator only) | `CONNECT`; `SET ROLE policy`; reads the enrollment marker |
-| `go_policy_writer` | Secret `local-dev-postgres-policy-writer-creds` (workload) | `CONNECT`; `USAGE` on `public`; `SELECT, INSERT, UPDATE` on the six business tables and `policy_outbox` |
+| `go_policy_migrator` | Secret `local-dev-policy-postgres-migrator-creds` (operator only) | `CONNECT`; `SET ROLE policy`; reads the enrollment marker |
+| `go_policy_writer` | Secret `local-dev-policy-postgres-writer-creds` (workload) | `CONNECT`; `USAGE` on `public`; `SELECT, INSERT, UPDATE` on the six business tables and `policy_outbox` |
 
 `PUBLIC` has no database or `public` schema privileges. Migration reapplies the writer grants on
 every run, so a replay converges on the same access. Credentials stay in their

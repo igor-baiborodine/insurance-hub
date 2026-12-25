@@ -86,7 +86,7 @@ def test_local_render_mounts_only_the_writer_database_path(defect: str) -> None:
     items = policy.validate_render("local-dev", policy.render("local-dev"))
     pod = items["Deployment"]["spec"]["template"]["spec"]
     if defect == "migrator credential":
-        pod["volumes"][0]["secret"]["secretName"] = "local-dev-postgres-policy-migrator-creds"
+        pod["volumes"][0]["secret"]["secretName"] = "local-dev-policy-postgres-migrator-creds"
     elif defect == "extra mount":
         pod["containers"][0]["volumeMounts"].append({"name": "admin", "mountPath": "/admin"})
     else:
@@ -913,7 +913,7 @@ def test_policy_in_owned_disposable_kind_namespace(monkeypatch: pytest.MonkeyPat
     )
     _, items, selected = target.rendered()
     require(selected == image, "disposable image differs")
-    writer_secret_name = f"{target.environment}-postgres-policy-writer-creds"
+    writer_secret_name = f"{target.environment}-policy-postgres-writer-creds"
     source_secret = target.json("get", "secret", writer_secret_name)
     secret_data = source_secret.get("data")
     require(

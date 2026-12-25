@@ -461,7 +461,7 @@ disposable harnesses.
    earlier probe. Confirm Kafka on the first complete probe after recovery. Lifecycle gRPC calls
    end `UNAVAILABLE`, and publication is deferred.
 3. Check the `qa-postgres-policy` cluster in `qa-data`, the NetworkPolicy path to its Pods on
-   port 5432, and the writer Secret `qa-postgres-policy-writer-creds` and its CA:
+   port 5432, and the writer Secret `qa-policy-postgres-writer-creds` and its CA:
 
    ```sh
    kubectl --context qa-insurance-hub -n qa-data get cluster.postgresql.cnpg.io qa-postgres-policy \

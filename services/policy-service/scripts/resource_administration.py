@@ -197,7 +197,7 @@ class Kubernetes:
         self.kafka_cluster = f"{environment}-kafka"
         self.kafka_public_ca_secret = f"{self.kafka_cluster}-cluster-ca-cert"
         self.kafka_ca_secret = f"{environment}-policy-kafka-ca"
-        self.target_secret = f"{environment}-postgres-policy-admin-target"
+        self.target_secret = f"{environment}-policy-postgres-admin-target"
         self.hostname = f"{self.cluster}-rw.{self.data_ns}.svc.cluster.local"
         expected = {
             "POLICY_RESOURCE_CONTEXT": self.context,
@@ -262,7 +262,7 @@ class Kubernetes:
         )
 
     def role_secret(self, role: str) -> str:
-        return f"{self.environment}-postgres-policy-{SECRET_SUFFIX[role]}"
+        return f"{self.environment}-policy-postgres-{SECRET_SUFFIX[role]}"
 
     def get_secret(self, name: str, namespace: str) -> dict[str, bytes] | None:
         raw = self.kubectl(
@@ -528,7 +528,7 @@ def ensure(manager: Kubernetes) -> None:
             {"target.json": json.dumps(target, sort_keys=True).encode()},
         )
     if stored_kafka_ca is None:
-        manager.put_secret(manager.kafka_ca_secret, "kafka-producer", {"ca.crt": kafka_ca})
+        manager.put_secret(manager.kafka_ca_secret, "kafka-trust", {"ca.crt": kafka_ca})
     for role, value in stored.items():
         if value is None:
             manager.put_secret(
