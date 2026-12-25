@@ -20,11 +20,11 @@ search indexes, roles and users, Kafka topics, workload Secrets and dependency t
 implementation service-local and proportionate to this learning project.
 
 The implemented references are Dashboard's
-[resource administration](../../../services/dashboard-service/scripts/resource_administration.py),
+[resource administration](../../services/dashboard-service/scripts/resource_administration.py),
 and Policy Search's
-[resource administration](../../../services/policy-search-service/scripts/resource_administration.py).
+[resource administration](../../services/policy-search-service/scripts/resource_administration.py).
 Product adopts the same public interface through its
-[resource administration](../../../services/product-service/scripts/resource_administration.py)
+[resource administration](../../services/product-service/scripts/resource_administration.py)
 while retaining its PostgreSQL-specific resource contract.
 
 Resource administration is separate from application startup and ordinary deployment. A service

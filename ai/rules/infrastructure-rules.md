@@ -43,7 +43,7 @@ Makefile, and linked deployment runbook for supported capabilities, tool bootstr
 coordinates, and cleanup. For monitoring, inspect the selected service and environment records
 under [observability assets](../../k8s/observability). For database roles and related Secrets,
 follow the selected service's Makefile and owning runbook; use the
-[resource-administration guide](../../docs/migration/phase-4/go-service-resource-administration.md)
+[resource-administration guide](../../docs/go-implementation/dependency-resource-administration.md)
 when the service adopts that interface.
 
 A generic target name does not establish coverage for every service. Confirm that the selected
