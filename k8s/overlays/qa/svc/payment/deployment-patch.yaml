@@ -16,17 +16,17 @@ spec:
             - name: MINIO_ENDPOINT
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-payment-reader-creds
+                  name: qa-payment-minio-reader-creds
                   key: endpoint
             - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-payment-reader-creds
+                  name: qa-payment-minio-reader-creds
                   key: access-key
             - name: MINIO_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-payment-reader-creds
+                  name: qa-payment-minio-reader-creds
                   key: secret-key
           volumeMounts:
             - name: postgres-ca
@@ -47,7 +47,7 @@ spec:
                 path: ca.crt
         - name: minio-ca
           secret:
-            secretName: qa-minio-payment-reader-creds
+            secretName: qa-payment-minio-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt

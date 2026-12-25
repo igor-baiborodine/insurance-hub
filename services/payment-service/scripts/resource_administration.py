@@ -9,13 +9,17 @@ coordinate is explicit and must equal the selected environment's contract:
     PAYMENT_RESOURCE_SVC_NS     Payment workload namespace
     PAYMENT_RESOURCE_CLUSTER    CloudNativePG cluster
     PAYMENT_RESOURCE_DB_HOST    read-write service host
+    PAYMENT_RESOURCE_MINIO_NS   Payment MinIO tenant namespace
+    PAYMENT_RESOURCE_MINIO_ENDPOINT  in-cluster MinIO endpoint of the reader Secret
     PAYMENT_RESOURCE_CONFIRM    ensure only: ensure-<environment>-payment-resources
 
 `inspect` prints one JSON document and never mutates. `ensure` copies the selected Strimzi public
 CA into a Payment-owned Secret and publishes recoverable database Secrets before it creates or
 updates roles, so an interrupted run is retried with the same credentials, then runs `verify`.
 `verify` compares Kafka trust, reads catalog state and probes each login's denials inside rolled-
-back transactions. Each child command has a 30-second deadline; the CNPG primary is reached
+back transactions. The MinIO reader is administered through the tenant administrator over an owned
+loopback port-forward: `ensure` creates its policy, user and binding only when absent, enables
+bucket versioning and publishes its Secret first; `verify` authenticates as the reader. Each child command has a 30-second deadline; the CNPG primary is reached
 through `kubectl exec` (administrator) or an owned loopback port-forward (logins).
 Exit status: 0 success, 1 operational failure, 2 usage error, 130/143 interruption.
 """
@@ -28,6 +32,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sys
 import tempfile
 import uuid
@@ -65,6 +70,13 @@ PROVISION_SQL = ADMINISTRATION / "provisioning/provision-access.sql"
 INSPECT_ACCESS_SQL = ADMINISTRATION / "provisioning/inspect-access.sql"
 WRITER_GRANTS_SQL = ADMINISTRATION / "queries/apply-writer-grants.sql"
 MODULE_ROOT = Path(__file__).resolve().parents[1]
+MINIO_READER = "payment-reader"
+MINIO_BUCKET = "payments-import"
+MINIO_POLICY_FILE = (
+    MODULE_ROOT.parents[1] / "k8s/apps/svc/payment/minio/s3-policy-payments-import.json"
+)
+MINIO_SECRET_KEYS = {"endpoint", "access-key", "secret-key", "ca.crt"}
+MINIO_DENIALS = ("AccessDenied", "Access Denied", "Insufficient permissions to access this path")
 MIGRATION_SECONDS = 180
 MIGRATION_OPERATIONS = {"migrate", "status"}
 MANAGED_TABLES = ("policy_account", "accounting_entry", "statement_receipt")
@@ -191,16 +203,25 @@ class Kubernetes:
         self.kafka_ca_secret = f"{environment}-payment-kafka-ca"
         self.target_secret = f"{environment}-payment-postgres-admin-target"
         self.hostname = f"{self.cluster}-rw.{self.data_ns}.svc.cluster.local"
+        self.minio_ns = f"{environment}-minio-payment"
+        self.minio_admin_secret = f"{self.minio_ns}-storage-config"
+        self.minio_port = 443 if environment == "qa" else 80
+        self.minio_host = f"minio.{self.minio_ns}.svc.cluster.local"
+        scheme = "https" if environment == "qa" else "http"
+        self.minio_endpoint = f"{scheme}://{self.minio_host}:{self.minio_port}"
+        self.minio_reader_secret = f"{environment}-payment-minio-reader-creds"
         expected = {
             "PAYMENT_RESOURCE_CONTEXT": self.context,
             "PAYMENT_RESOURCE_DATA_NS": self.data_ns,
             "PAYMENT_RESOURCE_SVC_NS": self.svc_ns,
             "PAYMENT_RESOURCE_CLUSTER": self.cluster,
             "PAYMENT_RESOURCE_DB_HOST": self.hostname,
+            "PAYMENT_RESOURCE_MINIO_NS": self.minio_ns,
+            "PAYMENT_RESOURCE_MINIO_ENDPOINT": self.minio_endpoint,
         }
         for key, value in expected.items():
             require(os.environ.get(key) == value, f"{key} must explicitly equal {value}")
-        for namespace in {self.data_ns, self.svc_ns}:
+        for namespace in {self.data_ns, self.svc_ns, self.minio_ns}:
             self.kubectl("get", "namespace", namespace, "-o", "name")
         cluster = json.loads(
             self.kubectl(
@@ -328,6 +349,72 @@ class Kubernetes:
             "Kafka public CA Secret has no usable ca.crt",
         )
         return source["ca.crt"]
+
+    def minio_admin(self) -> tuple[str, str]:
+        """Read the tenant administrator from its configuration Secret; never print it."""
+        raw = json.loads(
+            self.kubectl(
+                "-n", self.minio_ns, "get", "secret", self.minio_admin_secret, "-o", "json"
+            )
+        )
+        require(
+            raw.get("kind") == "Secret"
+            and raw["metadata"].get("namespace") == self.minio_ns
+            and set(raw.get("data", {})) == {"config.env"},
+            "MinIO administrator Secret identity or keys differ",
+        )
+        try:
+            config = base64.b64decode(raw["data"]["config.env"], validate=True).decode()
+        except (ValueError, TypeError, binascii.Error, UnicodeDecodeError) as error:
+            raise ResourceError("MinIO administrator Secret data is malformed") from error
+        entries: dict[str, str] = {}
+        for line in config.splitlines():
+            require(line.startswith("export ") and "=" in line, "invalid MinIO configuration")
+            try:
+                assignment = shlex.split(line[7:])
+            except ValueError as error:
+                raise ResourceError("invalid MinIO configuration") from error
+            require(len(assignment) == 1 and "=" in assignment[0], "invalid MinIO configuration")
+            key, value = assignment[0].split("=", 1)
+            entries[key] = value
+        user, password = entries.get("MINIO_ROOT_USER", ""), entries.get("MINIO_ROOT_PASSWORD", "")
+        require(user and len(password) >= 16, "MinIO administrator configuration differs")
+        return user, password
+
+    def minio_ca(self) -> bytes:
+        """QA trusts the tenant namespace root CA; local-dev MinIO serves plain HTTP."""
+        if self.environment == "local-dev":
+            return b""
+        raw = json.loads(
+            self.kubectl("-n", self.minio_ns, "get", "configmap", "kube-root-ca.crt", "-o", "json")
+        )
+        ca = raw.get("data", {}).get("ca.crt", "").encode()
+        require(ca.startswith(b"-----BEGIN CERTIFICATE-----"), "MinIO public CA source is invalid")
+        return ca
+
+    @contextmanager
+    def minio(self, access_key: str = "", secret_key: str = "") -> Iterator[Minio]:
+        """Reach the tenant as its administrator, or as one identity, over an owned forward."""
+        if not access_key:
+            access_key, secret_key = self.minio_admin()
+        port = loopback_port()
+        spec = PortForwardSpec(self.context, self.minio_ns, "service/minio", port, self.minio_port)
+        with (
+            tempfile.TemporaryDirectory(prefix="payment-minio-") as directory,
+            OwnedPortForward(
+                spec,
+                cwd=Path.cwd(),
+                env=kubernetes_environment(),
+                startup_seconds=10,
+                kubectl=self.kubectl_path,
+            ),
+        ):
+            root = Path(directory)
+            ca = self.minio_ca()
+            if ca:
+                (root / "certs" / "CAs").mkdir(parents=True, mode=0o700)
+                (root / "certs" / "CAs" / "ca.crt").write_bytes(ca)
+            yield Minio(self, root, port, access_key, secret_key)
 
     @contextmanager
     def role_connection(
@@ -704,6 +791,183 @@ def migration(manager: Kubernetes, operation: str) -> str:
     return result.stdout.strip()
 
 
+class Minio:
+    """`mc` bound to one identity, the private configuration directory and the owned forward."""
+
+    def __init__(
+        self, manager: Kubernetes, config: Path, port: int, access_key: str, secret_key: str
+    ):
+        self.manager, self.config, self.port = manager, config, port
+        self.access_key, self.secret_key = access_key, secret_key
+
+    def mc(self, *args: str, text: str | None = None, missing: Sequence[str] = ()) -> str:
+        scheme = "https" if self.manager.environment == "qa" else "http"
+        credentials = f"{quote(self.access_key, safe='')}:{quote(self.secret_key, safe='')}"
+        host = self.manager.minio_host
+        try:
+            return command(
+                [
+                    os.environ.get("MC", "mc"),
+                    "--json",
+                    "--config-dir",
+                    str(self.config),
+                    "--resolve",
+                    f"{host}:{self.port}=127.0.0.1",
+                    *args,
+                ],
+                input_text=text,
+                # The credential travels only in the child environment, as mc requires.
+                environment={"MC_HOST_payment": f"{scheme}://{credentials}@{host}:{self.port}"},
+            )[0]
+        except ResourceError as error:
+            output = getattr(error.__cause__, "stdout", "") or ""
+            if missing and any(marker in output for marker in missing):
+                return ""
+            raise
+
+    def denied(self, *args: str) -> None:
+        try:
+            self.mc(*args)
+        except ResourceError as error:
+            cause = error.__cause__
+            output = f"{getattr(cause, 'stdout', '')}{getattr(cause, 'stderr', '')}"
+            require(
+                any(marker in output for marker in MINIO_DENIALS),
+                "MinIO probe failed without an authorization denial",
+            )
+        else:
+            raise ResourceError("MinIO reader received forbidden access")
+
+
+def canonical_policy(value: object) -> tuple:
+    require(
+        isinstance(value, dict) and value.get("Version") == "2012-10-17",
+        "unsupported MinIO policy shape",
+    )
+    statements = []
+    for statement in value.get("Statement", []):
+        require(not statement.get("Condition"), "unexpected MinIO policy conditions")
+        actions, resources = statement["Action"], statement["Resource"]
+        actions = [actions] if isinstance(actions, str) else actions
+        resources = [resources] if isinstance(resources, str) else resources
+        statements.append((statement["Effect"], tuple(sorted(actions)), tuple(sorted(resources))))
+    return tuple(sorted(statements))
+
+
+def minio_state(minio: Minio) -> dict[str, bool]:
+    """Report the reader's bucket, policy, user and binding; refuse foreign or drifted state."""
+    bucket = f"payment/{MINIO_BUCKET}"
+    present = bool(minio.mc("stat", bucket, missing=("does not exist",)))
+    versioned = private = False
+    if present:
+        versioning = json.loads(minio.mc("version", "info", bucket)).get("versioning", {})
+        versioned = versioning.get("status") == "Enabled"
+        anonymous = json.loads(minio.mc("anonymous", "get-json", bucket))
+        private = anonymous.get("permission") == "private"
+    user = minio.mc(
+        "admin", "user", "info", "payment", MINIO_READER, missing=("XMinioAdminNoSuchUser",)
+    )
+    bound = False
+    if user:
+        record = json.loads(user)
+        require(
+            record.get("policyName", "") in ("", MINIO_READER)
+            and record.get("userStatus") == "enabled"
+            and not record.get("memberOf"),
+            "MinIO reader user is foreign or incompatible",
+        )
+        bound = record.get("policyName") == MINIO_READER
+    policy = minio.mc(
+        "admin", "policy", "info", "payment", MINIO_READER, missing=("XMinioAdminNoSuchPolicy",)
+    )
+    if policy:
+        info = json.loads(policy).get("policyInfo", {})
+        require(info.get("PolicyName") == MINIO_READER, "MinIO reader policy identity differs")
+        require(
+            canonical_policy(info.get("Policy"))
+            == canonical_policy(json.loads(MINIO_POLICY_FILE.read_text())),
+            "MinIO reader policy differs from the accepted policy",
+        )
+    return {
+        "bucket": present,
+        "versioned": versioned,
+        "private": private,
+        "user": bool(user),
+        "policy": bool(policy),
+        "bound": bound,
+    }
+
+
+def minio_reader_values(manager: Kubernetes, secret_key: str, ca: bytes) -> dict[str, bytes]:
+    return {
+        "endpoint": manager.minio_endpoint.encode(),
+        "access-key": MINIO_READER.encode(),
+        "secret-key": secret_key.encode(),
+        "ca.crt": ca,
+    }
+
+
+def stored_minio_reader(manager: Kubernetes) -> dict[str, bytes] | None:
+    stored = manager.get_secret(manager.minio_reader_secret, manager.svc_ns)
+    if stored is not None:
+        require(set(stored) == MINIO_SECRET_KEYS, "MinIO reader Secret keys differ")
+        require(
+            stored
+            == minio_reader_values(manager, stored["secret-key"].decode(), manager.minio_ca()),
+            "MinIO reader Secret differs from the tenant coordinates",
+        )
+        require(
+            re.fullmatch(r"[0-9a-f]{40}", stored["secret-key"].decode()),
+            "MinIO reader credential is not canonical",
+        )
+    return stored
+
+
+def inspect_minio(manager: Kubernetes) -> dict[str, object]:
+    with manager.minio() as minio:
+        state: dict[str, object] = dict(minio_state(minio))
+    state["readerSecret"] = "present" if stored_minio_reader(manager) else "missing"
+    return state
+
+
+def ensure_minio(manager: Kubernetes) -> None:
+    """Adopt or create the reader without rotation, publishing its Secret before the user."""
+    stored = stored_minio_reader(manager)
+    with manager.minio() as minio:
+        state = minio_state(minio)
+        require(state["bucket"], f"{MINIO_BUCKET} is missing; the platform tenant provisions it")
+        require(state["private"], f"{MINIO_BUCKET} permits anonymous access")
+        require(not state["user"] or stored, "MinIO reader exists without its Secret")
+        secret_key = stored["secret-key"].decode() if stored else secrets.token_hex(20)
+        if stored is None:
+            manager.put_secret(
+                manager.minio_reader_secret,
+                "minio-reader",
+                minio_reader_values(manager, secret_key, manager.minio_ca()),
+            )
+        if not state["versioned"]:
+            minio.mc("version", "enable", f"payment/{MINIO_BUCKET}")
+        if not state["policy"]:
+            minio.mc("admin", "policy", "create", "payment", MINIO_READER, str(MINIO_POLICY_FILE))
+        if not state["user"]:
+            minio.mc("admin", "user", "add", "payment", text=f"{MINIO_READER}\n{secret_key}\n")
+        if not state["bound"]:
+            minio.mc("admin", "policy", "attach", "payment", MINIO_READER, "--user", MINIO_READER)
+    verify_minio(manager)
+
+
+def verify_minio(manager: Kubernetes) -> None:
+    stored = stored_minio_reader(manager)
+    require(stored is not None, "MinIO reader Secret is missing")
+    with manager.minio() as minio:
+        require(all(minio_state(minio).values()), "MinIO reader resources are incomplete")
+    with manager.minio(MINIO_READER, stored["secret-key"].decode()) as reader:
+        reader.mc("stat", f"payment/{MINIO_BUCKET}")
+        reader.denied("stat", "payment/payment-unrelated-probe")
+        reader.denied("admin", "user", "list", "payment")
+    print(f"payment-resources: verified {manager.environment} MinIO reader")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) != 1 or arguments[0] not in {"inspect", "ensure", "verify", "migration"}:
@@ -733,11 +997,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if action == "migration":
         print(migration(manager, operation))
     elif action == "inspect":
-        print(json.dumps(inspect(manager), sort_keys=True))
+        print(json.dumps({**inspect(manager), "minio": inspect_minio(manager)}, sort_keys=True))
     elif action == "ensure":
         ensure(manager)
+        ensure_minio(manager)
     else:
         verify(manager)
+        verify_minio(manager)
     return 0
 
 

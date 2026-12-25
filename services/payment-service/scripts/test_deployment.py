@@ -1323,7 +1323,7 @@ def test_payment_in_owned_disposable_kind_namespace(monkeypatch: pytest.MonkeyPa
     secrets = []
     for name, keys in (
         (
-            f"{target.environment}-minio-payment-reader-creds",
+            f"{target.environment}-payment-minio-reader-creds",
             {"endpoint", "access-key", "secret-key", "ca.crt"},
         ),
         (f"{target.environment}-payment-kafka-ca", {"ca.crt"}),
