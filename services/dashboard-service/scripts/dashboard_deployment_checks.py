@@ -1485,6 +1485,52 @@ def _wait_for_port(port: int, name: str) -> None:
     raise DeploymentError(f"{name} port-forward was not reachable")
 
 
+def startup_identity_matches(logs: str, expected: dict[str, str]) -> bool:
+    """Return whether the log holds a startup record that carries the expected identity."""
+    for line in logs.splitlines():
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("msg") == "service started"
+            and expected.items() <= record.items()
+        ):
+            return True
+    return False
+
+
+def verify_runtime_identity(target: Target, items: list[dict[str, Any]]) -> dict[str, str]:
+    """Require every running Pod to have started with its deployed runtime identity."""
+    deployment = resource(items, "Deployment", target.deployment)
+    config = config_map(items, f"{target.environment}-")
+    selector = deployment["spec"]["selector"]["matchLabels"]
+    listing = target.json(
+        "get", "pods", "-l", ",".join(f"{key}={value}" for key, value in sorted(selector.items()))
+    )
+    pods = [
+        pod
+        for pod in listing.get("items", [])
+        if not pod.get("metadata", {}).get("deletionTimestamp")
+    ]
+    require(bool(pods), "no running Dashboard Pod to verify")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]["name"]
+    expected: dict[str, str] = {}
+    for pod in pods:
+        expected = {
+            "service_name": "dashboard-service",
+            "service_namespace": "insurance-hub",
+            "service_version": config["data"]["SERVICE_VERSION"],
+            "service_instance_id": pod["metadata"]["uid"],
+            "deployment_environment_name": target.environment,
+            "service_implementation": "go",
+        }
+        logs = target.kubectl("logs", f"pod/{pod['metadata']['name']}", "-c", container)
+        require(startup_identity_matches(logs, expected), "Dashboard runtime identity differs")
+    return expected
+
+
 def verify(target: Target, items: list[dict[str, Any]]) -> None:
     workload_dependencies(target)
     target.live(items, require_deployment=True)
@@ -1580,7 +1626,13 @@ def verify(target: Target, items: list[dict[str, Any]]) -> None:
         run_access_qualification(target)
     except Exception as error:
         failures.append(f"access qualification: {error}")
+    identity: dict[str, str] = {}
+    try:
+        identity = verify_runtime_identity(target, items)
+    except Exception as error:
+        failures.append(f"runtime identity: {error}")
     require(not failures, "Dashboard verification failed: " + " | ".join(failures))
+    print(f"Dashboard runtime identity passed: {identity}")
 
 
 def stop(target: Target, _items: list[dict[str, Any]]) -> None:

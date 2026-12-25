@@ -200,6 +200,8 @@ deploy-test-tooling: python-toolchain-check ## Exercise fail-closed Dashboard de
 		scripts/test_deployment.py::test_render_requires_common_template_labels \
 		scripts/test_deployment.py::test_render_keeps_grpc_on_loopback_with_hashed_config_and_probe_margin \
 		scripts/test_deployment.py::test_live_state_accepts_spec_changes_only_before_replacement \
+		scripts/test_deployment.py::test_live_identity_accepts_the_startup_record_of_the_running_pod \
+		scripts/test_deployment.py::test_live_identity_rejects_a_pod_without_its_deployed_identity \
 		scripts/test_event_integration.py::test_main_passes_only_exact_ordinary_coordinates_to_go \
 		scripts/test_disposable_command.py \
 		scripts/test_disposable_deployment.py \
