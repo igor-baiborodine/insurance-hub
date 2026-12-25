@@ -586,6 +586,49 @@ class DeploymentGuardTests(unittest.TestCase):
         ):
             target.live(documents, require_deployment=True)
 
+    def test_live_accepts_the_predecessor_runtime_version_only_before_replacement(self) -> None:
+        # given a rendered ConfigMap whose live copy still names the declared predecessor
+        previous = "insurance-hub-product-api:1.0.0-local.08140dbf4017"
+        expected = {
+            "kind": "ConfigMap",
+            "metadata": {"name": "local-dev-product-config-hash"},
+            "data": {"SERVICE_NAME": "product-service", "SERVICE_VERSION": "git-749f7029ec90"},
+        }
+        live = deepcopy(expected)
+        live["data"]["SERVICE_VERSION"] = "git-08140dbf4017"
+        target = deployment.Target.__new__(deployment.Target)
+        target.mode = "direct"
+        target.deployment = "local-dev-product-api"
+        target.business = target.deployment
+        target.management = target.deployment + "-management"
+
+        def json(_operation, kind, *_arguments):
+            if kind == "deployment":
+                return {}
+            if kind == "configmap":
+                return live
+            raise AssertionError("checked past the ConfigMap")
+
+        target.json = json
+
+        # when / then the replacement may update its runtime version
+        with (
+            patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous}, clear=True),
+            self.assertRaisesRegex(AssertionError, "checked past the ConfigMap"),
+        ):
+            target.live([expected], require_deployment=False)
+        # and any other difference, or an undeclared predecessor, is still rejected
+        for environment, version in (
+            ({"DEPLOY_PREVIOUS_IMAGE_REF": previous}, "git-111111111111"),
+            ({}, "git-08140dbf4017"),
+        ):
+            live["data"]["SERVICE_VERSION"] = version
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                self.assertRaisesRegex(deployment.DeploymentError, "ConfigMap differs"),
+            ):
+                target.live([expected], require_deployment=False)
+
     def test_live_rejects_external_exposure(self) -> None:
         target = deployment.Target.__new__(deployment.Target)
         target.environment = "local-dev"

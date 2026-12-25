@@ -390,8 +390,21 @@ class Target:
             "get", "configmap", expected_config["metadata"]["name"], "--ignore-not-found"
         )
         if config.get("kind") == "ConfigMap":
+            live_data = dict(config.get("data") or {})
+            previous = os.environ.get("DEPLOY_PREVIOUS_IMAGE_REF", "")
+            # The name hashes the placeholder version, so the declared predecessor's
+            # ConfigMap may still carry its own runtime version until the apply.
+            if (
+                previous
+                and not require_deployment
+                and self.mode == "direct"
+                and live_data.get("SERVICE_VERSION") == "git-" + previous.rsplit(".", 1)[-1]
+            ):
+                live_data["SERVICE_VERSION"] = expected_config.get("data", {}).get(
+                    "SERVICE_VERSION"
+                )
             require(
-                config.get("data") == expected_config.get("data"),
+                live_data == expected_config.get("data"),
                 "live Go ConfigMap differs from rendered configuration",
             )
         else:
