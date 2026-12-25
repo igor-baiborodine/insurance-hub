@@ -45,7 +45,14 @@ def test_disposable_workload_namespace_does_not_redirect_resource_inspection(
     target.namespace = "pricing-smoke-example"
 
     # then
-    assert pricing.resource_environment(target)["PRICING_RESOURCE_SVC_NS"] == "local-dev-all"
+    environment = pricing.resource_environment(target)
+    assert environment["PRICING_RESOURCE_SVC_NS"] == "local-dev-all"
+    assert {key for key in environment if key.startswith("PRICING_RESOURCE_")} == {
+        "PRICING_RESOURCE_ENV",
+        "PRICING_RESOURCE_CONTEXT",
+        "PRICING_RESOURCE_DATA_NS",
+        "PRICING_RESOURCE_SVC_NS",
+    }
 
 
 @pytest.mark.parametrize(
