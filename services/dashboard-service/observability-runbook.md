@@ -79,6 +79,9 @@ test "$(kubectl config current-context)" = qa-insurance-hub
 kubectl --context qa-insurance-hub -n flux-system get \
   kustomization/qa-dashboard-api -o json \
   > "$MONITORING_EVIDENCE_DIR/flux-dashboard-api.json"
+release_source="$(jq -r '.spec.sourceRef.name' "$MONITORING_EVIDENCE_DIR/flux-dashboard-api.json")"
+export DASHBOARD_RELEASE_REVISION="$(kubectl --context qa-insurance-hub -n flux-system get \
+  "gitrepository/$release_source" -o jsonpath='{.spec.ref.commit}')"
 kubectl --context qa-insurance-hub -n qa-svc get \
   deployment/qa-dashboard-api -o json \
   > "$MONITORING_EVIDENCE_DIR/dashboard-deployment.json"
@@ -118,7 +121,8 @@ The final guard stops when only one monitoring object exists. Before a live oper
 of the following:
 
 - the full reviewed repository commit containing the monitoring assets;
-- the `qa-dashboard-api` configuration and applied revisions;
+- the `qa-dashboard-api` configuration revision (`DASHBOARD_RELEASE_REVISION`) and its applied
+  revision;
 - the running Dashboard image reference, registry digest, Pod image ID, OCI source revision and
   runtime `service.version`;
 - current UIDs and serialized source hashes for `qa-dashboard-service` and
@@ -141,7 +145,7 @@ make verify-service-observability \
   ENV_NAME=qa \
   SVC_NAME=dashboard \
   VERIFY_MODE=pre-provision \
-  VERIFY_SOURCE_REVISION="$DASHBOARD_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$DASHBOARD_RELEASE_REVISION"
 ```
 
 Render the exact objects into the evidence directory, retain their hashes, and ask the API server
@@ -206,15 +210,16 @@ sha256sum \
   > "$MONITORING_EVIDENCE_DIR/rerendered.sha256"
 ```
 
-After apply, use the full reconciled source revision rather than a branch name or short SHA:
+After apply, use the full `DASHBOARD_RELEASE_REVISION` from the preflight, the configuration
+revision applied by `qa-dashboard-api`, rather than a branch name or short SHA:
 
 ```sh
-: "${MONITORING_SOURCE_REVISION:?set the full reconciled monitoring source revision}"
+: "${DASHBOARD_RELEASE_REVISION:?set the configuration revision applied by qa-dashboard-api}"
 make verify-service-observability \
   ENV_NAME=qa \
   SVC_NAME=dashboard \
   VERIFY_MODE=enabled \
-  VERIFY_SOURCE_REVISION="$MONITORING_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$DASHBOARD_RELEASE_REVISION"
 ```
 
 Use `VERIFY_MODE=disabled` only when the deployed workload has `OTEL_ENABLED=false`. Current QA has

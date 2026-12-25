@@ -8,7 +8,7 @@
     "chat": {
       "business_service": "qa-chat-api",
       "deployment": "qa-chat-api",
-      "flux_kustomization": "qa-svc",
+      "flux_kustomization": "qa-chat-api",
       "flux_namespace": "flux-system",
       "flux_source": "insurance-hub",
       "loki_service": "qa-loki",
@@ -20,7 +20,7 @@
     "dashboard": {
       "business_service": "qa-dashboard-api",
       "deployment": "qa-dashboard-api",
-      "flux_kustomization": "qa-svc",
+      "flux_kustomization": "qa-dashboard-api",
       "flux_namespace": "flux-system",
       "flux_source": "insurance-hub",
       "loki_service": "qa-loki",
@@ -32,7 +32,7 @@
     "document": {
       "business_service": "qa-document-api",
       "deployment": "qa-document-api",
-      "flux_kustomization": "qa-svc",
+      "flux_kustomization": "qa-document-api",
       "flux_namespace": "flux-system",
       "flux_source": "insurance-hub",
       "loki_service": "qa-loki",
@@ -68,7 +68,7 @@
     "policy": {
       "business_service": "qa-policy-api",
       "deployment": "qa-policy-api",
-      "flux_kustomization": "qa-svc",
+      "flux_kustomization": "qa-policy-api",
       "flux_namespace": "flux-system",
       "flux_source": "insurance-hub",
       "loki_service": "qa-loki",
@@ -80,7 +80,7 @@
     "policy-search": {
       "business_service": "qa-policy-search-api",
       "deployment": "qa-policy-search-api",
-      "flux_kustomization": "qa-svc",
+      "flux_kustomization": "qa-policy-search-api",
       "flux_namespace": "flux-system",
       "flux_source": "insurance-hub",
       "loki_service": "qa-loki",
@@ -92,7 +92,7 @@
     "payment": {
       "business_service": "qa-payment-api",
       "deployment": "qa-payment-api",
-      "flux_kustomization": "qa-svc",
+      "flux_kustomization": "qa-payment-api",
       "flux_namespace": "flux-system",
       "flux_source": "insurance-hub",
       "loki_service": "qa-loki",

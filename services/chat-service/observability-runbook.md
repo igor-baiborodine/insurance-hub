@@ -65,16 +65,19 @@ Grafana dashboard in place. Provisioning monitoring does not authorize applicati
 
 ## Live verification
 
-After the exact candidate is running and with separately authorized target access, require the full
-reconciled source revision:
+After the exact candidate is running and with separately authorized target access, pass the
+configuration revision that Chat's release bundle pins and `qa-chat-api` applies:
 
 ```sh
-: "${MONITORING_SOURCE_REVISION:?set the full reconciled monitoring source revision}"
+release_source="$(kubectl --context qa-insurance-hub -n flux-system get \
+  kustomization/qa-chat-api -o jsonpath='{.spec.sourceRef.name}')"
+export CHAT_RELEASE_REVISION="$(kubectl --context qa-insurance-hub -n flux-system get \
+  "gitrepository/$release_source" -o jsonpath='{.spec.ref.commit}')"
 make verify-service-observability \
   ENV_NAME=qa \
   SVC_NAME=chat \
   VERIFY_MODE=enabled \
-  VERIFY_SOURCE_REVISION="$MONITORING_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$CHAT_RELEASE_REVISION"
 ```
 
 The verifier may create bounded local port-forwards and must remove them. A present active-

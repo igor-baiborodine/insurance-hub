@@ -133,6 +133,10 @@ test -z "$(git status --porcelain)"
 test "$(kubectl config current-context)" = qa-insurance-hub
 kubectl config set-context --current --namespace=qa-svc
 kubectl --context qa-insurance-hub -n flux-system get kustomization qa-policy-search-api
+release_source="$(kubectl --context qa-insurance-hub -n flux-system get \
+  kustomization/qa-policy-search-api -o jsonpath='{.spec.sourceRef.name}')"
+export POLICY_SEARCH_RELEASE_REVISION="$(kubectl --context qa-insurance-hub -n flux-system get \
+  "gitrepository/$release_source" -o jsonpath='{.spec.ref.commit}')"
 kubectl --context qa-insurance-hub -n qa-svc get \
   deployment/qa-policy-search-api -o json
 kubectl --context qa-insurance-hub -n qa-monitoring get \
@@ -140,7 +144,8 @@ kubectl --context qa-insurance-hub -n qa-monitoring get \
   configmap/qa-policy-search-dashboard -o json --ignore-not-found
 ```
 
-Require `qa-policy-search-api` to be Ready at the configuration revision of its release bundle.
+Require `qa-policy-search-api` to be Ready at the configuration revision of its release bundle,
+`POLICY_SEARCH_RELEASE_REVISION`; the live verifier checks that owner against it.
 Capture the Policy Search image ID, image digest/tag, Deployment generation, ConfigMap identity,
 Pod UID, replica readiness and event-worker mode. Capture the existing Product rule/dashboard
 hashes and alert state so continuity can be checked after each stage.
@@ -150,7 +155,7 @@ Before provisioning, run the selected-service read-only verifier:
 ```sh
 make verify-service-observability \
   ENV_NAME=qa SVC_NAME=policy-search VERIFY_MODE=pre-provision \
-  VERIFY_SOURCE_REVISION="$POLICY_SEARCH_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$POLICY_SEARCH_RELEASE_REVISION"
 ```
 
 This pre-provision mode checks the exact target, Flux revision, OTEL-enabled Deployment, immutable
@@ -195,7 +200,7 @@ kubectl --context qa-insurance-hub -n qa-monitoring get \
 
 make verify-service-observability \
   ENV_NAME=qa SVC_NAME=policy-search VERIFY_MODE=enabled \
-  VERIFY_SOURCE_REVISION="$POLICY_SEARCH_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$POLICY_SEARCH_RELEASE_REVISION"
 ```
 
 Require exactly 12 Policy Search alerts, dashboard UID

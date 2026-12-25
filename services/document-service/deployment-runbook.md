@@ -8,6 +8,8 @@
   - [Manual Java workload retirement](#manual-java-workload-retirement)
   - [Local development](#local-development)
   - [QA release and verification](#qa-release-and-verification)
+    - [Observe QA](#observe-qa)
+    - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Monitoring coordinates and guarded QA operation](#monitoring-coordinates-and-guarded-qa-operation)
   - [Explicit database, writer and template administration](#explicit-database-writer-and-template-administration)
     - [Fresh schema initialization and compatible adoption](#fresh-schema-initialization-and-compatible-adoption)
@@ -19,7 +21,7 @@
 
 The private Go lookup uses catalog key `document`. Local development is directly owned at
 context `kind-local-dev-insurance-hub`, namespace `local-dev-all`; QA is reconciled by
-`GitRepository/insurance-hub` and `Kustomization/qa-svc` in `flux-system` into namespace `qa-svc`.
+`Kustomization/qa-document-api` from its release bundle into namespace `qa-svc`.
 The Go Deployment is `<environment>-document-api`, configured from the generated
 `<environment>-document-config-<hash>` ConfigMap. Its private business Service exposes HTTP 80
 only; gRPC binds Pod loopback for the in-process gateway and has no Service port.
@@ -33,7 +35,7 @@ zero replicas but are not part of either ordinary owner. The final QA source ena
 `documents-service` worker, mounts separate writer and Kafka trust inputs, admits only the labeled
 gateway and permits the required Kafka/JSReport egress. These checked-in desired states grant no
 permission to mutate either environment; QA changes only when a separately authorized commit is
-merged and reconciled by Flux.
+merged into the release bundle and reconciled by Flux.
 
 Use the companion [observability runbook](observability-runbook.md) for Document monitoring source
 validation, guarded QA provisioning/read-back, investigation and restoration. The two procedures
@@ -155,8 +157,8 @@ retained authenticated lookup, unauthenticated denial, one bounded synthetic gen
 nondecreasing complete Kafka progress. Do not reset offsets or remove the retained synthetic
 effect without a separate cleanup owner.
 
-QA is reconciled by `Kustomization/qa-svc` with pruning enabled, so normal reconciliation must not
-perform retirement. Qualify and review a source revision that removes only `./document/legacy`
+The QA shared aggregate is reconciled by `Kustomization/qa-svc` with pruning enabled, so normal
+reconciliation must not perform retirement. Qualify and review a source revision that removes only `./document/legacy`
 from the active QA aggregate. After separate action-specific authorization, verify and suspend
 only `qa-svc`, publish that exact revision while it remains suspended, and require the shared Git
 source to observe it. Manually delete only the refreshed three-object candidate, verify absence,
@@ -251,36 +253,132 @@ Java.
 
 ## QA release and verification
 
-The Document overlay is already selected once in `k8s/overlays/qa/svc/kustomization.yaml`. The
-main-branch `.github/workflows/go-release-svc.yml` owner builds and pushes the image, resolves its
-registry digest, then `go-svc-release-prepare` updates the semantic tag, its digest and the
-source-derived runtime version while keeping the shared activation idempotent. QA pins
-`document-api:<semver>@sha256:<digest>` with pull policy `IfNotPresent`. Document has no catalog
-initialization owner or release bundle. The actual
-owner is the shared `GitRepository/insurance-hub` plus `Kustomization/qa-svc`; do not apply the QA
-overlay directly or invent a per-service GitOps owner.
+QA is owned by Document's release bundle, `k8s/flux/qa/releases/document/release.yaml`, which the
+`flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full commit and
+the stable `qa-document-api` owner for `./k8s/overlays/qa/svc/document`, with the image pinned as
+`document-api:<semver>@sha256:<digest>` and pull policy `IfNotPresent`. Document has no catalog
+initialization owner. Merging a change to `main` does not change QA; only a new bundle does. Do not
+apply the QA overlay directly. Every bundle document records two revisions:
 
-After Flux reports the shared source and `qa-svc` owner Ready at the release commit, supply the
-Flux-applied revision, immutable image digest and exact coordinates for read-only status and the
-bounded verification fixture:
+- **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
+  It identifies the executable. `DOCUMENT_SERVICE_VERSION`, and so `SERVICE_VERSION`, the version
+  labels and the telemetry `service.version`, is always `git-<first 12 hex of the image source>`.
+- **Configuration revision** (GitRepository `spec.ref.commit` and
+  `insurance-hub.io/source-revision`). It identifies the manifests Flux applies. Flux reports it
+  as `qa-document-api`'s `lastAppliedRevision`.
+
+QA changes on two paths. Both write the bundle through `make go-svc-release-prepare`:
+
+- **Image release.** A `main` push that changes Document build inputs runs
+  `.github/workflows/go-release-svc.yml`. It builds and pushes the image, resolves its registry
+  digest, then writes the bundle at that commit, so both revisions are equal.
+- **Manifest-only promotion.** A reviewed pull request advances the configuration revision and
+  keeps the published version, digest and runtime version. See
+  [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change).
+
+### Observe QA
+
+Read the stable API owner `qa-document-api` in the bundle:
+
+- set `DEPLOY_IMAGE_SOURCE_REVISION` to its `insurance-hub.io/image-source-revision`;
+- set `DEPLOY_SOURCE_REVISION` to its `insurance-hub.io/source-revision`;
+- set `RELEASE_VERSION` to its `images[0].newTag`, and `DEPLOY_IMAGE_DIGEST` to its
+  `images[0].digest`.
+
+Status and the bounded verification fixture render the overlay at the configuration revision, as
+Flux does, so the checkout must contain that commit:
 
 ```sh
+git fetch origin main
+: "${DEPLOY_IMAGE_SOURCE_REVISION:?set the full image source revision from the bundle}"
+: "${DEPLOY_SOURCE_REVISION:?set the full configuration revision from the bundle}"
+: "${RELEASE_VERSION:?set the published semantic version from the bundle}"
+: "${DEPLOY_IMAGE_DIGEST:?set the sha256 digest from the bundle}"
+export DEPLOY_IMAGE_SOURCE_REVISION DEPLOY_SOURCE_REVISION RELEASE_VERSION DEPLOY_IMAGE_DIGEST
 export DEPLOY_ENV=qa
 export DEPLOY_CONTEXT=qa-insurance-hub
 export DEPLOY_SVC_NS=qa-svc
 export DEPLOY_DATA_NS=qa-data
-export DEPLOY_SOURCE_REVISION='FULL_FLUX_APPLIED_COMMIT'
-export DEPLOY_IMAGE_DIGEST='sha256:64_LOWERCASE_HEX'
-
+export DEPLOY_IMAGE_REF="ghcr.io/igor-baiborodine/insurance-hub/document-api:$RELEASE_VERSION@$DEPLOY_IMAGE_DIGEST"
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-document-api
 make go-svc-deploy-status SVC_NAME=document
 make go-svc-deploy-verify SVC_NAME=document
 ```
 
-Record the image source commit separately from the later Flux release commit. Stop if the selected
-context, namespaces, source revision, digest, Pod image ID, runtime version, rendered inventory or
-legacy separation differs. Normal recovery uses a reviewed release commit or Flux reconciliation;
-never patch QA or restore Java. Suspending the shared owner and removing the exact Java retirement
-candidate are allowed only inside the separately authorized bounded retirement sequence above.
+Stop if the selected context, namespaces, configuration revision, digest, Pod image ID, runtime
+version, rendered inventory or legacy separation differs. Normal recovery reverts
+`k8s/flux/qa/releases/document/release.yaml` to the last verified bundle through a reviewed pull
+request; never patch QA or restore Java. Suspending the shared owner and removing the exact Java
+retirement candidate are allowed only inside the separately authorized bounded retirement sequence
+above.
+
+### Promote a manifest-only QA change
+
+Use this when a reviewed change merged to `main` touches only Document manifests, and the published
+image is still the intended executable. The promotion advances the configuration revision to the
+later commit, and keeps the published version, digest and runtime version. No image is built.
+
+Start from a clean checkout at the canonical commit that owns the desired manifests. Take
+`images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
+`qa-document-api` in `k8s/flux/qa/releases/document/release.yaml`. Then run the stop checks:
+
+```sh
+git fetch origin main
+source_commit="$(git rev-parse 'origin/main^{commit}')"
+test "$(git rev-parse 'HEAD^{commit}')" = "$source_commit"
+test -z "$(git status --porcelain --untracked-files=no)"
+image=ghcr.io/igor-baiborodine/insurance-hub/document-api
+release_version='<images[0].newTag of qa-document-api>'
+image_digest='<images[0].digest of qa-document-api>'
+image_source='<insurance-hub.io/image-source-revision of qa-document-api>'
+# The registry still resolves the published version to the pinned digest.
+test "$(docker buildx imagetools inspect "$image:$release_version" \
+  --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$image_digest"
+# The pinned image was built from the recorded image source.
+test "$(docker buildx imagetools inspect "$image@$image_digest" \
+  --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')" = "$image_source"
+# No Document build input changed since the image source; such a change needs a release instead.
+test -z "$(git diff --name-only "$image_source" "$source_commit" -- \
+  services/document-service/Dockerfile services/document-service/.dockerignore \
+  services/document-service/go.mod services/document-service/go.sum \
+  services/document-service/cmd services/document-service/gen \
+  services/document-service/internal \
+  ':(exclude,glob)services/document-service/**/*_test.go' \
+  ':(exclude)services/document-service/internal/testing' \
+  ':(exclude)services/document-service/internal/postgres/sql')"
+```
+
+Stop if any check fails. Generate the bundle, then review it. Preparation reads the image's OCI
+revision again, and stops before writing if it differs from `RELEASE_IMAGE_SOURCE_COMMIT`:
+
+```sh
+make go-svc-release-prepare \
+  RELEASE_SERVICE=document RELEASE_TARGET=qa \
+  RELEASE_REPOSITORY=igor-baiborodine/insurance-hub \
+  RELEASE_VERSION="$release_version" \
+  RELEASE_SOURCE_COMMIT="$source_commit" \
+  RELEASE_IMAGE_SOURCE_COMMIT="$image_source" \
+  RELEASE_IMAGE_DIGEST="$image_digest" \
+  RELEASE_OUTPUT=/tmp/document-release-paths
+git diff --check -- k8s/flux/qa/releases/document/release.yaml
+git diff -- k8s/flux/qa/releases/document/release.yaml
+make go-svc-deploy-check SVC_NAME=document
+```
+
+Require all of the following before proposing the bundle:
+
+- the bundle holds exactly one GitRepository and `qa-document-api`, with no `dependsOn`;
+- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+  `source_commit`;
+- every `insurance-hub.io/image-source-revision` equals `image_source`;
+- the image keeps `image_digest`, with `release_version` as its tag;
+- `DOCUMENT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+
+Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
+authorized QA activation. After Flux applies it, run [Observe QA](#observe-qa) with
+`DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
+The digest and runtime version must be unchanged, and `qa-document-api` must report
+`source_commit` as its `lastAppliedRevision`.
 
 ## Monitoring coordinates and guarded QA operation
 
@@ -288,8 +386,10 @@ The registered monitoring selection is environment `qa`, service `document`, con
 `qa-insurance-hub` and namespace `qa-monitoring`. It renders PrometheusRule
 `qa-document-service`, ConfigMap `qa-document-dashboard` and Grafana dashboard UID
 `insurance-hub-document-service`. The application remains Deployment `qa-document-api` in
-`qa-svc`, reconciled by `GitRepository/insurance-hub` and `Kustomization/qa-svc` in `flux-system`.
-Monitoring operations do not transfer workload ownership away from Flux.
+`qa-svc`, reconciled by `Kustomization/qa-document-api` in `flux-system`. Monitoring operations do
+not transfer workload ownership away from Flux. The live verifier checks that owner, so it takes
+the configuration revision of the release bundle (`DOCUMENT_RELEASE_REVISION`), which the
+[observability runbook](observability-runbook.md) preflight reads from `qa-document-api`.
 
 Validate the candidate without contacting QA before considering a live operation:
 
@@ -304,8 +404,8 @@ Alloy-to-backend delivery respectively. They do not apply QA resources or establ
 behavior.
 
 Immediately before any separately authorized QA monitoring write or live-signal acceptance,
-perform a fresh read-only identity preflight. Read only the exact context/namespaces, Flux
-source/applied revision, Document Deployment/Pod/config/image identity, worker-enabled setting and
+perform a fresh read-only identity preflight. Read only the exact context/namespaces, the
+`qa-document-api` configuration and applied revisions, Document Deployment/Pod/config/image identity, worker-enabled setting and
 the two monitoring objects or their verified absence. Record full application image source,
 semantic reference, registry digest,
 Pod image ID, runtime `service.version`, Pod UID and full monitoring source revision. Do not read
@@ -316,12 +416,12 @@ For a first installation, both monitoring objects must be absent. Run the select
 read-only pre-provision check before creating either one:
 
 ```sh
-: "${MONITORING_SOURCE_REVISION:?set the full reviewed monitoring source revision}"
+: "${DOCUMENT_RELEASE_REVISION:?set the configuration revision applied by qa-document-api}"
 make verify-service-observability \
   ENV_NAME=qa \
   SVC_NAME=document \
   VERIFY_MODE=pre-provision \
-  VERIFY_SOURCE_REVISION="$MONITORING_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$DOCUMENT_RELEASE_REVISION"
 ```
 
 Render the exact objects, retain their hashes and request server admission without persistence:
@@ -358,14 +458,14 @@ make -C k8s grafana-dashboard-apply ENV_NAME=qa SVC_NAME=document
 Read back the PrometheusRule and ConfigMap, record their UIDs, and compare a fresh render with the
 retained candidate. Inspect the active `insurance-hub-document-service` Prometheus group and the
 Grafana dashboard by UID. Only then run the separately authorized read-only live verifier with the
-full reconciled monitoring source revision:
+configuration revision applied by `qa-document-api`:
 
 ```sh
 make verify-service-observability \
   ENV_NAME=qa \
   SVC_NAME=document \
   VERIFY_MODE=enabled \
-  VERIFY_SOURCE_REVISION="$MONITORING_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$DOCUMENT_RELEASE_REVISION"
 ```
 
 `VERIFY_MODE=enabled` means the verifier expects OTel export and the final

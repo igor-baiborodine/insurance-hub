@@ -102,11 +102,12 @@ test -z "$(git status --porcelain)"
 test "$(kubectl config current-context)" = qa-insurance-hub
 
 kubectl --context qa-insurance-hub -n flux-system get \
-  gitrepository/insurance-hub -o json \
-  > "$MONITORING_EVIDENCE_DIR/flux-source.json"
+  kustomization/qa-document-api -o json \
+  > "$MONITORING_EVIDENCE_DIR/flux-document-api.json"
+release_source="$(jq -er '.spec.sourceRef.name' "$MONITORING_EVIDENCE_DIR/flux-document-api.json")"
 kubectl --context qa-insurance-hub -n flux-system get \
-  kustomization/qa-svc -o json \
-  > "$MONITORING_EVIDENCE_DIR/flux-qa-svc.json"
+  "gitrepository/$release_source" -o json \
+  > "$MONITORING_EVIDENCE_DIR/flux-release-source.json"
 kubectl --context qa-insurance-hub -n qa-svc get \
   deployment/qa-document-api -o json \
   > "$MONITORING_EVIDENCE_DIR/document-deployment.json"
@@ -118,13 +119,12 @@ kubectl --context qa-insurance-hub -n qa-monitoring get \
   > "$MONITORING_EVIDENCE_DIR/prior-dashboard.json"
 
 test "$(jq -er '.status.artifact.revision' \
-  "$MONITORING_EVIDENCE_DIR/flux-source.json")" = \
+  "$MONITORING_EVIDENCE_DIR/flux-release-source.json")" = \
   "$(jq -er '.status.lastAppliedRevision' \
-  "$MONITORING_EVIDENCE_DIR/flux-qa-svc.json")"
-export MONITORING_SOURCE_REVISION="$(jq -er \
-  '.status.lastAppliedRevision | capture("sha1:(?<sha>[0-9a-f]{40})$").sha' \
-  "$MONITORING_EVIDENCE_DIR/flux-qa-svc.json")"
-test "$MONITORING_SOURCE_REVISION" = "$(git rev-parse HEAD)"
+  "$MONITORING_EVIDENCE_DIR/flux-document-api.json")"
+export DOCUMENT_RELEASE_REVISION="$(jq -er '.spec.ref.commit' \
+  "$MONITORING_EVIDENCE_DIR/flux-release-source.json")"
+export MONITORING_SOURCE_REVISION="$(git rev-parse --verify 'HEAD^{commit}')"
 
 if test -s "$MONITORING_EVIDENCE_DIR/prior-rule.json"; then
   test -s "$MONITORING_EVIDENCE_DIR/prior-dashboard.json"
@@ -142,7 +142,7 @@ make verify-service-observability \
   ENV_NAME=qa \
   SVC_NAME=document \
   VERIFY_MODE=pre-provision \
-  VERIFY_SOURCE_REVISION="$MONITORING_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$DOCUMENT_RELEASE_REVISION"
 ```
 
 Stop for an unexpected context, namespace, Flux revision, Deployment/Pod/configuration/image
@@ -210,16 +210,16 @@ cmp "$MONITORING_EVIDENCE_DIR/candidate-dashboard.yaml" \
 
 Inspect the active Prometheus group and immutable Grafana dashboard by UID. The repository's
 foreground Grafana access owner is `make -C k8s grafana-ui`; stop it with Ctrl+C after the bounded
-read-only inspection. Reuse the full reconciled `MONITORING_SOURCE_REVISION` established by the
-preflight, never a branch or short SHA:
+read-only inspection. Reuse the full `DOCUMENT_RELEASE_REVISION` established by the preflight, the
+configuration revision applied by `qa-document-api`, never a branch or short SHA:
 
 ```sh
-: "${MONITORING_SOURCE_REVISION:?set the full reconciled monitoring source revision}"
+: "${DOCUMENT_RELEASE_REVISION:?set the configuration revision applied by qa-document-api}"
 make verify-service-observability \
   ENV_NAME=qa \
   SVC_NAME=document \
   VERIFY_MODE=enabled \
-  VERIFY_SOURCE_REVISION="$MONITORING_SOURCE_REVISION"
+  VERIFY_SOURCE_REVISION="$DOCUMENT_RELEASE_REVISION"
 ```
 
 `VERIFY_MODE=enabled` means the verifier expects OTel export and the final enabled worker state; it
