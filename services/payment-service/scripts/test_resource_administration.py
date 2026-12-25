@@ -25,26 +25,28 @@ class FakeTarget:
     cluster = "local-dev-postgres-payment"
     cluster_uid = CLUSTER_UID
     hostname = "local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local"
-    target_secret = "local-dev-postgres-payment-admin-target"
+    target_secret = "local-dev-payment-postgres-admin-target"
     kafka_ca_secret = "local-dev-payment-kafka-ca"
 
     def __init__(self, roles: str = ""):
         self.secrets: dict[str, dict[str, bytes]] = {}
+        self.components: dict[str, str] = {}
         self.mutations: list[str] = []
         self.role_statements: list[str] = []
         self.roles = roles
         self.fail_roles = False
 
     def role_secret(self, role):
-        return f"local-dev-postgres-payment-{resources.SECRET_SUFFIX[role]}"
+        return f"local-dev-payment-postgres-{resources.SECRET_SUFFIX[role]}"
 
     def get_secret(self, name, namespace):
         assert namespace == self.svc_ns
         return self.secrets.get(name)
 
-    def put_secret(self, name, _component, values):
+    def put_secret(self, name, component, values):
         assert name not in self.secrets
         self.secrets[name] = values
+        self.components[name] = component
         self.mutations.append(name)
 
     def ca(self):
@@ -101,6 +103,39 @@ def test_wrong_coordinates_fail_before_cluster_access(monkeypatch):
     # when / then
     with pytest.raises(resources.ResourceError, match="PAYMENT_RESOURCE_CLUSTER"):
         resources.Kubernetes("local-dev")
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_managed_secrets_use_the_service_first_names(environment):
+    # given
+    target = object.__new__(resources.Kubernetes)
+    target.environment = environment
+
+    # when
+    names = [target.role_secret(role) for role in resources.ROLES]
+
+    # then
+    assert names == [
+        f"{environment}-payment-postgres-migrator-creds",
+        f"{environment}-payment-postgres-writer-creds",
+    ]
+
+
+def test_ensure_labels_each_managed_secret_with_its_component(monkeypatch):
+    # given
+    target = FakeTarget()
+    monkeypatch.setattr(resources, "verify", lambda _target: None)
+
+    # when
+    resources.ensure(target)
+
+    # then
+    assert target.components == {
+        target.target_secret: "postgres-administration",
+        target.kafka_ca_secret: "kafka-trust",
+        target.role_secret(resources.MIGRATOR): "postgres-migrator",
+        target.role_secret(resources.WRITER): "postgres-writer",
+    }
 
 
 def test_interrupted_ensure_retries_with_published_credentials(monkeypatch):
@@ -170,7 +205,7 @@ def test_secret_owned_by_another_service_is_refused(monkeypatch):
     manager.svc_ns = "local-dev-all"
     record = {
         "metadata": {
-            "name": "local-dev-postgres-payment-writer-creds",
+            "name": "local-dev-payment-postgres-writer-creds",
             "namespace": "local-dev-all",
             "labels": {
                 "insurance-hub.io/owner": "pricing",
@@ -183,7 +218,7 @@ def test_secret_owned_by_another_service_is_refused(monkeypatch):
 
     # when / then
     with pytest.raises(resources.ResourceError, match="not owned by Payment"):
-        manager.get_secret("local-dev-postgres-payment-writer-creds", "local-dev-all")
+        manager.get_secret("local-dev-payment-postgres-writer-creds", "local-dev-all")
 
 
 def test_cnpg_ca_secret_does_not_require_application_labels(monkeypatch):

@@ -136,7 +136,7 @@ startup check. Either condition stalls `qa-payment-api`.
 | Input | Where | Contents |
 | --- | --- | --- |
 | Login `go_payment_writer` | `qa-postgres-payment` in `qa-data` | `LOGIN`, `CONNECT` on `payment`; no ownership, membership or `CREATE` (see [PostgreSQL login](#postgresql-login)) |
-| Secret `qa-postgres-payment-writer-creds` | `qa-svc` | `database-url`, `ca.crt` from `qa-postgres-payment-ca` |
+| Secret `qa-payment-postgres-writer-creds` | `qa-svc` | `database-url`, `ca.crt` from `qa-postgres-payment-ca` |
 | MinIO user and policy `payment-reader` | `qa-minio-payment` tenant | Get, put and delete objects plus list and location on `payments-import` only (see [MinIO reader](#minio-reader)) |
 | Secret `qa-minio-payment-reader-creds` | `qa-svc` | `endpoint`, `access-key`, `secret-key`, `ca.crt` from the tenant namespace `kube-root-ca.crt` |
 | Secret `qa-payment-kafka-ca` | `qa-svc` | `ca.crt` copied from `qa-kafka-cluster-ca-cert` in `qa-data` |
@@ -391,9 +391,9 @@ make -C services/payment-service resource-verify
 ```
 
 `resource-inspect` prints one JSON document and never mutates. `resource-ensure` publishes the
-target enrollment `<environment>-postgres-payment-admin-target`, the Payment Kafka CA
+target enrollment `<environment>-payment-postgres-admin-target`, the Payment Kafka CA
 `<environment>-payment-kafka-ca` copied from `<environment>-kafka-cluster-ca-cert`, and the
-`<environment>-postgres-payment-migrator-creds` and `<environment>-postgres-payment-writer-creds`
+`<environment>-payment-postgres-migrator-creds` and `<environment>-payment-postgres-writer-creds`
 Secrets before it creates the `go_payment_migrator` and `go_payment_writer` logins and the
 `payment_admin.target_identity` marker, so an interrupted run is retried with the same
 credentials. It then runs `resource-verify`. Each credential Secret holds only `database-url` and
@@ -477,7 +477,7 @@ jq -S '(.Statement[].Action) |= sort | (.Statement[].Resource) |= sort |
   .Statement |= sort_by(.Resource | join(","))' \
   "$work/payment-reader-effective.json" > "$work/payment-reader-observed.json"
 cmp "$work/payment-reader-expected.json" "$work/payment-reader-observed.json"
-kubectl --context "$CTX" -n "$SVC_NS" get secret "$ENV-postgres-payment-writer-creds" \
+kubectl --context "$CTX" -n "$SVC_NS" get secret "$ENV-payment-postgres-writer-creds" \
   "$ENV-minio-payment-reader-creds" "$ENV-payment-kafka-ca" \
   -o go-template='{{range .items}}{{.metadata.name}}:{{range $key, $_ := .data}} {{$key}}{{end}}{{"\n"}}{{end}}'
 kill "$minio_forward_pid"

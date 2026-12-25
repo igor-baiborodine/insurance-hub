@@ -92,7 +92,7 @@ def disposable_postgres_resources(target: payment.Target) -> tuple[list[dict], t
         return base64.b64encode(value).decode("ascii")
 
     app_secret = (
-        f"{target.environment}-postgres-payment-writer-creds",
+        f"{target.environment}-payment-postgres-writer-creds",
         {
             "database-url": encode(
                 (
@@ -259,7 +259,7 @@ def test_disposable_postgres_uses_owned_c04_fixture(
     config = resources[2]["data"]
     assert "CREATE TABLE public.policy_account" in config["001-schema.sql"]
     assert "SYN-ACCOUNT-A" in config["002-fixture.sql"]
-    assert writer_secret[0] == "local-dev-postgres-payment-writer-creds"
+    assert writer_secret[0] == "local-dev-payment-postgres-writer-creds"
     database_url = base64.b64decode(writer_secret[1]["database-url"]).decode()
     assert "@payment-smoke-postgres:5432/payment?sslmode=verify-full" in database_url
     assert "local-dev-postgres-payment" not in database_url
