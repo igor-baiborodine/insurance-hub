@@ -2,18 +2,18 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-dashboard-release-da52371993be17b1
+  name: qa-dashboard-release-396bcf93c554986c
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: da52371993be17b1a21f3a42e2adf80298b4946580d38b13623615b71c36b22d
-    insurance-hub.io/source-revision: 4f12e87f253c4e67609392c5ad3a5d70cdee6de6
-    insurance-hub.io/image-digest: sha256:4cbe6e329ccedfbd2f9fbbbaf04c97fb5d9822d31b65e648b8a5106bfbbfc5a3
-    insurance-hub.io/image-source-revision: 156a43c79dd9465fb2f0578de11e8c39f19fa6e4
+    insurance-hub.io/release-identity: 396bcf93c554986c797d3d70226754ff5dbc440a30f8c56c7f5a3b0e6f360f0a
+    insurance-hub.io/source-revision: c36dd03567b8fab96fce1e0bb61cef085d5497ac
+    insurance-hub.io/image-digest: sha256:006270d5f4053b89c7d405be496487631e933fa2ae28574a0c02302e8bc22a64
+    insurance-hub.io/image-source-revision: c36dd03567b8fab96fce1e0bb61cef085d5497ac
 spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: 4f12e87f253c4e67609392c5ad3a5d70cdee6de6
+    commit: c36dd03567b8fab96fce1e0bb61cef085d5497ac
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -21,10 +21,10 @@ metadata:
   name: qa-dashboard-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: da52371993be17b1a21f3a42e2adf80298b4946580d38b13623615b71c36b22d
-    insurance-hub.io/source-revision: 4f12e87f253c4e67609392c5ad3a5d70cdee6de6
-    insurance-hub.io/image-digest: sha256:4cbe6e329ccedfbd2f9fbbbaf04c97fb5d9822d31b65e648b8a5106bfbbfc5a3
-    insurance-hub.io/image-source-revision: 156a43c79dd9465fb2f0578de11e8c39f19fa6e4
+    insurance-hub.io/release-identity: 396bcf93c554986c797d3d70226754ff5dbc440a30f8c56c7f5a3b0e6f360f0a
+    insurance-hub.io/source-revision: c36dd03567b8fab96fce1e0bb61cef085d5497ac
+    insurance-hub.io/image-digest: sha256:006270d5f4053b89c7d405be496487631e933fa2ae28574a0c02302e8bc22a64
+    insurance-hub.io/image-source-revision: c36dd03567b8fab96fce1e0bb61cef085d5497ac
 spec:
   interval: 5m
   timeout: 5m
@@ -33,13 +33,13 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-dashboard-release-da52371993be17b1
+    name: qa-dashboard-release-396bcf93c554986c
   path: ./k8s/overlays/qa/svc/dashboard
   images:
   - name: insurance-hub-dashboard-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/dashboard-api
-    newTag: 1.7.12
-    digest: sha256:4cbe6e329ccedfbd2f9fbbbaf04c97fb5d9822d31b65e648b8a5106bfbbfc5a3
+    newTag: 1.8.0
+    digest: sha256:006270d5f4053b89c7d405be496487631e933fa2ae28574a0c02302e8bc22a64
   postBuild:
     substitute:
-      DASHBOARD_SERVICE_VERSION: git-156a43c79dd9
+      DASHBOARD_SERVICE_VERSION: git-c36dd03567b8
