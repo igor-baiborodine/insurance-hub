@@ -482,7 +482,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     ports = {(item.get("name"), item.get("containerPort")) for item in container.get("ports", [])}
     require(ports == {("http", 8080), ("management", 8081)}, "container ports differ")
     env = {item.get("name"): item for item in container.get("env", [])}
-    reader_secret = f"{environment}-dashboard-elasticsearch"
+    reader_secret = f"{environment}-dashboard-elasticsearch-reader-creds"
     expected_env_names = {
         "SERVICE_INSTANCE_ID",
         "ELASTICSEARCH_USERNAME",
@@ -500,7 +500,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         and set(env) == expected_env_names,
         "runtime identity environment differs",
     )
-    writer_secret = f"{environment}-dashboard-elasticsearch-writer"
+    writer_secret = f"{environment}-dashboard-elasticsearch-writer-creds"
     require(
         env["ELASTICSEARCH_WRITER_USERNAME"].get("valueFrom", {}).get("secretKeyRef")
         == {"name": writer_secret, "key": "username"}
@@ -990,7 +990,7 @@ def secret_value(item: dict[str, Any], name: str, key: str) -> bytes:
 
 
 def workload_dependencies(target: Target) -> None:
-    reader_name = f"{target.environment}-dashboard-elasticsearch"
+    reader_name = f"{target.environment}-dashboard-elasticsearch-reader-creds"
     reader = target.json("get", "secret", reader_name, "--ignore-not-found")
     require(
         reader.get("metadata", {}).get("namespace") == target.namespace,
@@ -1162,7 +1162,7 @@ def qualification_pod(
                 "name": "ES_USER",
                 "valueFrom": {
                     "secretKeyRef": {
-                        "name": f"{target.environment}-dashboard-elasticsearch",
+                        "name": f"{target.environment}-dashboard-elasticsearch-reader-creds",
                         "key": "username",
                     }
                 },
@@ -1171,7 +1171,7 @@ def qualification_pod(
                 "name": "ES_PASSWORD",
                 "valueFrom": {
                     "secretKeyRef": {
-                        "name": f"{target.environment}-dashboard-elasticsearch",
+                        "name": f"{target.environment}-dashboard-elasticsearch-reader-creds",
                         "key": "password",
                     }
                 },

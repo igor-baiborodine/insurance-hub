@@ -214,9 +214,10 @@ The predecessor input accepts only a source-derived local Dashboard image. It pe
 image, Deployment version labels and ConfigMap `SERVICE_VERSION` only before apply. Final status
 and verification require the selected replacement identity everywhere.
 
-Preflight requires the namespace-local `local-dev-dashboard-elasticsearch` Secret to contain only
-the exact reader username and password, requires the reader identity `go_dashboard_reader`, and
-verifies the selected ECK HTTP Service before image or workload mutation. It never prints or passes credential values on a host command line.
+Preflight requires the namespace-local `local-dev-dashboard-elasticsearch-reader-creds` Secret to
+contain only the exact reader username and password, requires the reader identity
+`go_dashboard_reader`, and verifies the selected ECK HTTP Service before image or workload
+mutation. It never prints or passes credential values on a host command line.
 
 Verify the permitted HTTP total-sales, agent-sales and sales-trends requests, all three direct sales
 RPCs and both management endpoints through the existing port-forwards. Confirm that OCI,
@@ -305,9 +306,9 @@ make go-svc-deploy-status SVC_NAME=dashboard
 make go-svc-deploy-verify SVC_NAME=dashboard
 ```
 
-QA preflight and verification require `qa-dashboard-elasticsearch` with only the exact reader
-username/password and `qa-dashboard-elasticsearch-ca` with only `ca.crt`. The latter must equal the
-`ca.crt` value in `qa-data/qa-elasticsearch-es-http-certs-public`. The workload verifies
+QA preflight and verification require `qa-dashboard-elasticsearch-reader-creds` with only the exact
+reader username/password and `qa-dashboard-elasticsearch-ca` with only `ca.crt`. The latter must
+equal the `ca.crt` value in `qa-data/qa-elasticsearch-es-http-certs-public`. The workload verifies
 `qa-elasticsearch-es-http.qa-data.svc` with TLS 1.2 or newer; no insecure or server-name override is
 supported.
 

@@ -30,7 +30,7 @@ def test_registration_render_uses_only_ordinary_coordinates() -> None:
     assert config["KAFKA_REGISTERED_TOPIC"] == "policy-registered"
     assert config["KAFKA_GROUP"] == "dashboard-service"
     assert environment["ELASTICSEARCH_WRITER_USERNAME"]["valueFrom"]["secretKeyRef"] == {
-        "name": "local-dev-dashboard-elasticsearch-writer",
+        "name": "local-dev-dashboard-elasticsearch-writer-creds",
         "key": "username",
     }
 

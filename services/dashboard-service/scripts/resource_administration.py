@@ -135,8 +135,9 @@ class Target:
             require(os.environ.get(name, "") == value, f"{name} differs from the catalog")
         event = selected.get("registrationAdministration", {})
         require(
-            event.get("readerSecret") == f"{self.environment}-dashboard-elasticsearch"
-            and event.get("writerSecret") == f"{self.environment}-dashboard-elasticsearch-writer"
+            event.get("readerSecret") == f"{self.environment}-dashboard-elasticsearch-reader-creds"
+            and event.get("writerSecret")
+            == f"{self.environment}-dashboard-elasticsearch-writer-creds"
             and event.get("kafkaWorkloadCASecret") == f"{self.environment}-dashboard-kafka-ca"
             and event.get("elasticsearchCASecret")
             == (

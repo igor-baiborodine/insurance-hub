@@ -277,8 +277,8 @@
           "registrationAdministration": {
             "service": "local-dev-elasticsearch-es-http",
             "adminSecret": "local-dev-elasticsearch-es-elastic-user",
-            "readerSecret": "local-dev-dashboard-elasticsearch",
-            "writerSecret": "local-dev-dashboard-elasticsearch-writer",
+            "readerSecret": "local-dev-dashboard-elasticsearch-reader-creds",
+            "writerSecret": "local-dev-dashboard-elasticsearch-writer-creds",
             "publicCASecret": "",
             "elasticsearchCASecret": "",
             "serverName": "",
@@ -306,8 +306,8 @@
           "registrationAdministration": {
             "service": "qa-elasticsearch-es-http",
             "adminSecret": "qa-elasticsearch-es-elastic-user",
-            "readerSecret": "qa-dashboard-elasticsearch",
-            "writerSecret": "qa-dashboard-elasticsearch-writer",
+            "readerSecret": "qa-dashboard-elasticsearch-reader-creds",
+            "writerSecret": "qa-dashboard-elasticsearch-writer-creds",
             "publicCASecret": "qa-elasticsearch-es-http-certs-public",
             "elasticsearchCASecret": "qa-dashboard-elasticsearch-ca",
             "serverName": "qa-elasticsearch-es-http.qa-data.svc",

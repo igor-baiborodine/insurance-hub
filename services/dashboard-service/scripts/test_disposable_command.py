@@ -79,7 +79,7 @@ def rendered_items() -> list[dict[str, object]]:
                                         "name": "ELASTICSEARCH_PASSWORD",
                                         "valueFrom": {
                                             "secretKeyRef": {
-                                                "name": "local-dev-dashboard-elasticsearch",
+                                                "name": "local-dev-dashboard-elasticsearch-reader-creds",
                                                 "key": "password",
                                             }
                                         },
@@ -88,7 +88,7 @@ def rendered_items() -> list[dict[str, object]]:
                                         "name": "ELASTICSEARCH_WRITER_USERNAME",
                                         "valueFrom": {
                                             "secretKeyRef": {
-                                                "name": "local-dev-dashboard-elasticsearch-writer",
+                                                "name": "local-dev-dashboard-elasticsearch-writer-creds",
                                                 "key": "username",
                                             }
                                         },
@@ -97,7 +97,7 @@ def rendered_items() -> list[dict[str, object]]:
                                         "name": "ELASTICSEARCH_WRITER_PASSWORD",
                                         "valueFrom": {
                                             "secretKeyRef": {
-                                                "name": "local-dev-dashboard-elasticsearch-writer",
+                                                "name": "local-dev-dashboard-elasticsearch-writer-creds",
                                                 "key": "password",
                                             }
                                         },
@@ -237,11 +237,11 @@ def test_registration_enabled_render_uses_only_ordinary_inputs(
     container = deployment["spec"]["template"]["spec"]["containers"][0]
     environment = {item["name"]: item for item in container["env"]}
     assert environment["ELASTICSEARCH_USERNAME"]["valueFrom"]["secretKeyRef"]["name"] == (
-        "local-dev-dashboard-elasticsearch"
+        "local-dev-dashboard-elasticsearch-reader-creds"
     )
     assert (
         environment["ELASTICSEARCH_WRITER_USERNAME"]["valueFrom"]["secretKeyRef"]["name"]
-        == "local-dev-dashboard-elasticsearch-writer"
+        == "local-dev-dashboard-elasticsearch-writer-creds"
     )
     assert container["volumeMounts"] == [
         {"name": "kafka-ca", "mountPath": "/etc/dashboard/kafka", "readOnly": True}

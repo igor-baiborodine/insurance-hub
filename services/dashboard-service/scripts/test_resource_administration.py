@@ -63,8 +63,8 @@ def target(name: str = "local-dev") -> dict[str, object]:
         "dataNamespace": "local-dev-all" if local else "qa-data",
         "registrationAdministration": common
         | {
-            "readerSecret": f"{prefix}-dashboard-elasticsearch",
-            "writerSecret": f"{prefix}-dashboard-elasticsearch-writer",
+            "readerSecret": f"{prefix}-dashboard-elasticsearch-reader-creds",
+            "writerSecret": f"{prefix}-dashboard-elasticsearch-writer-creds",
             "kafkaWorkloadCASecret": f"{prefix}-dashboard-kafka-ca",
             "elasticsearchCASecret": "" if local else "qa-dashboard-elasticsearch-ca",
         },
@@ -79,11 +79,26 @@ def test_target_selects_only_ordinary_registration_secrets(name: str) -> None:
         patch.object(administration, "target_record", return_value=target(name)),
     ):
         selected = administration.Target()
-    assert selected.reader_secret == f"{name}-dashboard-elasticsearch"
-    assert selected.writer_secret == f"{name}-dashboard-elasticsearch-writer"
+    assert selected.reader_secret == f"{name}-dashboard-elasticsearch-reader-creds"
+    assert selected.writer_secret == f"{name}-dashboard-elasticsearch-writer-creds"
     assert selected.kafka_ca_secret == f"{name}-dashboard-kafka-ca"
     assert selected.elasticsearch_ca_secret == (
         "" if name == "local-dev" else "qa-dashboard-elasticsearch-ca"
+    )
+
+
+@pytest.mark.parametrize("name", ["local-dev", "qa"])
+def test_catalog_target_uses_the_service_first_secret_names(name: str) -> None:
+    # given the committed catalog
+    with patch.dict(os.environ, environment(name), clear=True):
+        # when
+        selected = administration.Target()
+
+    # then
+    assert (selected.reader_secret, selected.writer_secret, selected.kafka_ca_secret) == (
+        f"{name}-dashboard-elasticsearch-reader-creds",
+        f"{name}-dashboard-elasticsearch-writer-creds",
+        f"{name}-dashboard-kafka-ca",
     )
 
 
@@ -513,7 +528,7 @@ def test_ensure_rejects_a_reader_identity_without_its_secret() -> None:
 
 def rotation_target(previous: str, apply_secret: Mock) -> SimpleNamespace:
     return SimpleNamespace(
-        reader_secret="qa-dashboard-elasticsearch",
+        reader_secret="qa-dashboard-elasticsearch-reader-creds",
         optional_password=Mock(return_value=previous),
         apply_secret=apply_secret,
     )
@@ -714,7 +729,7 @@ def test_apply_secret_passes_values_only_through_stdin() -> None:
 
     # when
     selected.apply_secret(
-        "qa-dashboard-elasticsearch",
+        "qa-dashboard-elasticsearch-reader-creds",
         {"username": administration.READER, "password": password},
         "elasticsearch-reader",
         owner=administration.OWNER,
