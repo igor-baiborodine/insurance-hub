@@ -965,7 +965,7 @@ def test_live_state_accepts_declared_predecessor_only_before_rollout() -> None:
             target.live(items, require_deployment=True)
 
 
-def test_live_state_rejects_obsolete_environment_and_egress_before_rollout() -> None:
+def test_live_state_accepts_changed_environment_and_egress_only_before_rollout() -> None:
     items = rendered_items()
     deployment = next(item for item in items if item["kind"] == "Deployment")
     policy = next(item for item in items if item["kind"] == "NetworkPolicy")
@@ -980,13 +980,20 @@ def test_live_state_rejects_obsolete_environment_and_egress_before_rollout() -> 
     ][0]
     container["image"] = previous_image
     container["env"] = [item for item in container["env"] if item["name"] == "SERVICE_INSTANCE_ID"]
+    template = actual[("deployment", deployment["metadata"]["name"])]["spec"]["template"]
+    template["spec"]["volumes"] = []
 
-    with (
-        patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True),
-        pytest.raises(checks.DeploymentError, match="container env differs"),
-    ):
+    with patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True):
+        # the replacement may change the Secret references and volumes; only the result is verified.
         target.live(items, require_deployment=False)
+        container["image"] = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
+        with pytest.raises(checks.DeploymentError, match="pod security settings differ"):
+            target.live(items, require_deployment=True)
+        template["spec"]["volumes"] = deployment["spec"]["template"]["spec"]["volumes"]
+        with pytest.raises(checks.DeploymentError, match="container env differs"):
+            target.live(items, require_deployment=True)
 
+    container["image"] = previous_image
     container["env"] = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
     actual[("networkpolicy", policy["metadata"]["name"])]["spec"].pop("egress")
     with patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous_image}, clear=True):
