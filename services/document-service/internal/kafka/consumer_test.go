@@ -911,7 +911,7 @@ func TestNewWorker_DefersConsumerAndRejectsInvalidCA(t *testing.T) {
 	)
 	server.Close()
 	settings := Settings{
-		Brokers: []string{"kafka.example:9093"}, Group: "documents-service",
+		Brokers: []string{"kafka.example:9093"}, Group: "document-service",
 		Topic: "policy-registered", ClientID: "policy-registered-document-listener",
 		CACert: certificate, EventType: "registered",
 	}
@@ -999,7 +999,7 @@ func TestVerifyStartable_RequiresTopicAndInactiveGroupOnly(t *testing.T) {
 				context.Background(),
 				&client,
 				"policy-registered",
-				"documents-service",
+				"document-service",
 			)
 
 			// then
@@ -1032,7 +1032,7 @@ func TestVerifyStartable_StopsRetryingAtDeadline(t *testing.T) {
 	defer cancel()
 
 	// when
-	err := verifyStartable(ctx, &client, "policy-registered", "documents-service")
+	err := verifyStartable(ctx, &client, "policy-registered", "document-service")
 
 	// then
 	if err == nil || !strings.Contains(err.Error(), "group coordinator unavailable") {

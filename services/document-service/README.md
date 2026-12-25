@@ -201,7 +201,7 @@ do not repeat its supplied value.
 | `MINIO_FETCH_TIMEOUT` | `3s` | Positive per-object fetch duration. |
 | `EVENT_WORKERS_ENABLED` | `false` | Enables registration consumption. Disabled mode requires every Kafka, renderer and writer-only setting below to be unset and constructs none of those resources. |
 | `KAFKA_BROKERS` | required when workers are enabled | Comma-separated TLS `host:port` bootstrap addresses. |
-| `KAFKA_GROUP` | `documents-service` when enabled | The ordinary serving group. It needs no prepared progress: without a committed position the worker starts from the earliest retained offset. Qualification overrides belong only to owned fixture inputs, not serving configuration. |
+| `KAFKA_GROUP` | `document-service` when enabled | The ordinary serving group. It needs no prepared progress: without a committed position the worker starts from the earliest retained offset. Qualification overrides belong only to owned fixture inputs, not serving configuration. |
 | `KAFKA_REGISTERED_TOPIC` | `policy-registered` when enabled | Must select the registration topic exactly. |
 | `KAFKA_CA_FILE` | required when enabled | Bounded CA bundle for TLS 1.2+ with hostname verification; plaintext and reset fallback are unavailable. |
 | `JSREPORT_URL` | required when enabled | Private HTTP origin on port `5488`; credentials, another scheme/port, path, query or fragment are rejected. Runtime calls only fixed `/api/report`. |
@@ -419,10 +419,11 @@ the shared deadline.
 When `EVENT_WORKERS_ENABLED=false`, composition constructs no Kafka inspector/consumer, JSReport
 client, PostgreSQL writer pool or MinIO writer. When enabled, startup builds the generation runtime,
 verifies the topic and that the group has no active member, acquires the consumer and waits for a
-stable assignment before readiness. Without a committed position, with one below the log start, or
-with one beyond the log end that carries no leader epoch, the worker starts from the earliest
-retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset; the
-warning carries no topic, group, partition, offset or error detail. A detected log truncation logs
+stable assignment before readiness. Without a committed position the worker starts from the
+earliest retained offset. With one below the log start, or with one beyond the log end that carries
+no leader epoch, it resets to the earliest retained offset and logs one fixed
+`kafka offset reset to earliest` warning; the warning carries no topic, group, partition, offset or
+error detail. A detected log truncation logs
 one equally fixed `kafka data loss detected` warning, and the worker keeps running from where the
 client resumed. The worker handles at most one
 record per poll and commits each record only after its document is generated or it is skipped as
