@@ -804,6 +804,8 @@ class Target:
                     f"live Deployment/{name} pod version identity differs",
                 )
             pod = template.get("spec", {})
+            # A direct replacement may move the workload to other Secret references.
+            exact_references = require_deployment or self.configuration["mode"] == "flux"
             desired_pod = desired_template["spec"]
             require(
                 pod.get("automountServiceAccountToken") is False
@@ -816,7 +818,7 @@ class Target:
                 and pod.get("hostIPC") is not True
                 and pod.get("serviceAccountName") in (None, "default")
                 and not pod.get("initContainers")
-                and pod.get("volumes") == desired_pod.get("volumes"),
+                and (not exact_references or pod.get("volumes") == desired_pod.get("volumes")),
                 f"live Deployment/{name} pod security settings differ",
             )
             containers = pod.get("containers", [])
@@ -858,7 +860,10 @@ class Target:
                     continue
                 if field == "env":
                     require(
-                        matching_named_entries(container.get(field), desired_container.get(field)),
+                        not exact_references
+                        or matching_named_entries(
+                            container.get(field), desired_container.get(field)
+                        ),
                         f"live Deployment/{name} container {field} differs",
                     )
                     continue
