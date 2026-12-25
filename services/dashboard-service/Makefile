@@ -10,8 +10,7 @@ export INSURANCE_HUB_ROOT
 TOOLING_REPOSITORY_ROOT ?= $(abspath $(CURDIR)/../..)
 PYTHON_TOOLING_FILES := $(wildcard scripts/administration.py \
 	scripts/dashboard_deployment_checks.py scripts/deployment.py \
-	scripts/resource_administration.py scripts/reader_administration.py \
-	scripts/test_resource_administration.py scripts/test_reader_administration.py \
+	scripts/resource_administration.py scripts/test_resource_administration.py \
 	scripts/disposable_deployment.py scripts/image_check.py scripts/test_image_check.py \
 	scripts/elasticsearch_integration.py scripts/test_elasticsearch_integration.py \
 	scripts/event_integration.py scripts/test_event_integration.py \
@@ -26,7 +25,6 @@ PYTHON_FAST_TEST_FILES := $(wildcard scripts/test_check_gateway_contract.py \
 	scripts/test_deployment.py \
 	scripts/test_disposable_deployment.py \
 	scripts/test_resource_administration.py \
-	scripts/test_reader_administration.py \
 	scripts/test_disposable_command.py)
 
 include $(INSURANCE_HUB_ROOT)/scripts/python/toolchain.mk
@@ -118,8 +116,7 @@ include $(COMMON_GO_TOOLING_DIR)/common.mk
 	test-coverage-tooling test-integration test-elasticsearch-integration test-event-integration build vulncheck check-go-pr check test-tooling check-servicekit check-candidate-servicekit run \
 	dockerfile-generate dockerfile-check image-build image-check _image-check-existing deploy-render deploy-check \
 	deploy-preflight deploy-status image-load deploy deploy-verify stop \
-	reader-ensure reader-verify reader-rotate resource-inspect resource-ensure \
-	resource-verify \
+	resource-inspect resource-ensure resource-verify resource-rotate \
 	deploy-test-tooling deploy-smoke _deploy-smoke-rpc \
 	shared-fast-build shared-fast-unit shared-candidate-format shared-candidate-lint \
 	shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability \
@@ -165,11 +162,11 @@ deploy-preflight deploy-status image-load deploy deploy-verify stop: python-runt
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
 		KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" "$(PYTHON)" scripts/deployment.py '$@'
 
-reader-ensure reader-verify reader-rotate: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/reader_administration.py '$(@:reader-%=%)'
-
-resource-inspect resource-ensure resource-verify: python-runtime-check
+resource-inspect: ## Inspect the Dashboard index, identities and Kafka progress without mutation
+resource-ensure: ## Create missing Dashboard resources without changing compatible state (confirmed)
+resource-verify: ## Verify the Dashboard index, least-privilege identities and trust Secrets
+resource-rotate: ## Rotate the Dashboard reader credential with recovery (confirmed)
+resource-inspect resource-ensure resource-verify resource-rotate: python-runtime-check
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
 		"$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
 
@@ -201,8 +198,7 @@ deploy-test-tooling: python-toolchain-check ## Exercise fail-closed Dashboard de
 		scripts/test_event_integration.py::test_main_passes_only_exact_ordinary_coordinates_to_go \
 		scripts/test_disposable_command.py \
 		scripts/test_disposable_deployment.py \
-		scripts/test_resource_administration.py \
-		scripts/test_reader_administration.py
+		scripts/test_resource_administration.py
 
 deploy-smoke: python-toolchain-check $(QUALIFICATION_IMAGE_PREREQUISITE) ## Smoke Dashboard in an owned disposable Kind namespace
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \

@@ -203,23 +203,18 @@ dispatch/release registration are owned at the repository root. The service owns
 render/check and guarded direct local-dev operations. QA remains Flux-owned; direct QA apply,
 image load, stop and Flux suspension are forbidden.
 
-Before either shared target is deployed or verified, its environment administrator provisions the
-dedicated Elasticsearch reader through the Dashboard owner. `reader-ensure` is idempotent for
-fully absent or fully owned state, `reader-verify` is read-only, and `reader-rotate` is the explicit
-recovery path when an owned reader identity exists without a recoverable workload Secret. Each
-mutation requires the environment-specific `DASHBOARD_READER_CONFIRM` value documented in the
-[deployment runbook](deployment-runbook.md). The
-owner never creates or changes `policy_stats`, prints credentials, or places credentials on a host
-command line.
-
-Ordinary resource administration is owned by the service-local `resource-inspect`,
-`resource-ensure` and `resource-verify` targets. It inspects the existing index and
-stable Kafka topic/group progress, reuses the issue-287 reader, and provisions the issue-293
-exact-index writer plus ordinary workload and Kafka-trust Secrets. Ensure creates the exact empty
-mapping, roles and trust only when absent, preserves compatible populated state, and rejects
-foreign ownership or incompatible state. It never seeds documents. Every operation requires the
-infra-owned `policy-registered` `KafkaTopic`, Ready and equal to the environment's Kafka overlay
-manifest, and never creates it: provision the topic with `make kafka-topics-deploy`.
+Resource administration is owned by the service-local `resource-inspect`, `resource-ensure`,
+`resource-verify` and `resource-rotate` targets. They inspect the existing index and stable Kafka
+topic/group progress, and provision the exact-index reader and writer, their workload Secrets, the
+Kafka trust Secret and, in QA, the Elasticsearch trust Secret. Ensure creates the exact empty
+mapping, roles and trust only when absent, preserves compatible populated state and stored
+credentials, and rejects foreign ownership or incompatible state. `resource-rotate` is the explicit
+reader rotation and the recovery path when the reader identity exists without its workload Secret.
+Each mutation requires the environment-specific `DASHBOARD_RESOURCE_CONFIRM` value documented in
+the [deployment runbook](deployment-runbook.md). The targets never seed documents, print
+credentials or place credentials on a host command line. Every operation requires the infra-owned
+`policy-registered` `KafkaTopic`, Ready and equal to the environment's Kafka overlay manifest, and
+never creates it: provision the topic with `make kafka-topics-deploy`.
 
 The guarded local-dev sequence uses catalog service `dashboard`, context
 `kind-local-dev-insurance-hub` and namespace coordinate `local-dev-all`:

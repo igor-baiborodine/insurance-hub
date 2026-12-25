@@ -125,9 +125,6 @@ def test_dashboard_supports_only_its_capabilities_and_target_data_coordinates() 
         "deploy",
         "deploy-verify",
         "stop",
-        "reader-ensure",
-        "reader-verify",
-        "reader-rotate",
         "deploy-test-tooling",
         "deploy-smoke",
     ]
@@ -191,7 +188,7 @@ def test_document_supports_foundation_capabilities_without_administration() -> N
     assert "administration" not in record
     assert all("initialization" not in target for target in record["deploymentTargets"].values())
     assert paths == ["services/document-service"] * len(expected)
-    for unsupported in ("reader-ensure", "initialize", "resource-ensure"):
+    for unsupported in ("initialize", "resource-ensure"):
         with pytest.raises(resolve.DispatchError, match="does not support capability"):
             resolve.resolve_service(root, script_dir / "catalog.json", "document", unsupported)
 
@@ -236,9 +233,7 @@ def test_chat_supports_only_foundation_capabilities_and_canonical_identity() -> 
     assert paths == ["services/chat-service"] * len(expected)
 
 
-@pytest.mark.parametrize(
-    "capability", ("reader-ensure", "initialize", "resource-ensure", "deploy-test")
-)
+@pytest.mark.parametrize("capability", ("initialize", "resource-ensure", "deploy-test"))
 def test_chat_rejects_unsupported_capability(capability: str) -> None:
     # given
     script_dir = Path(resolve.__file__).resolve().parent

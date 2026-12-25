@@ -4,7 +4,6 @@
 - [Dashboard deployment runbook](#dashboard-deployment-runbook)
   - [Deployment coordinates](#deployment-coordinates)
   - [Qualify the candidate](#qualify-the-candidate)
-  - [Provision reader prerequisites](#provision-reader-prerequisites)
   - [Prepare ordinary resources](#prepare-ordinary-resources)
   - [Deploy to local development](#deploy-to-local-development)
   - [Stop in local development](#stop-in-local-development)
@@ -83,12 +82,21 @@ Prometheus rule tests and the collected disposable fixture. The registration own
 disabled, enabled-idle and stalled state and reports fixed outcome/duration and commit failures.
 It does not infer broker lag from these signals. These checks do not prove QA Alloy delivery.
 
-## Provision reader prerequisites
+## Prepare ordinary resources
 
-The Dashboard environment administrator owns one guarded reader operation before deployment. It
-uses the target ECK administrator Secret only in host memory, sends workload Secret values through
-Kubernetes API stdin, and emits sanitized identity/status output. It never creates, seeds, remaps
-or writes `policy_stats`.
+The Dashboard environment administrator prepares the Elasticsearch and Kafka resources before
+deployment through the service-local `resource-*` targets. They use the target ECK administrator
+Secret only in host memory, send workload Secret values through Kubernetes API stdin and emit
+sanitized status output. They never seed or remap `policy_stats`.
+
+Inspection and verification are read-only. Ensure creates only what is absent: the accepted empty
+mapping, the `go_dashboard_total_sales_reader` and `go_dashboard_policy_stats_writer` roles and
+users, their workload Secrets and the Kafka CA Secret. In QA it also copies only `ca.crt` from the
+ECK public CA Secret to `qa-dashboard-elasticsearch-ca`. It preserves compatible populated state
+and stored credentials, and rejects foreign ownership or incompatible mappings. Every operation
+requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to
+`k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is
+absent; run `make kafka-topics-deploy` first.
 
 Set the exact target coordinates and make that context current. For local development:
 
@@ -97,11 +105,6 @@ export DEPLOY_ENV=local-dev
 export DEPLOY_CONTEXT=kind-local-dev-insurance-hub
 export DEPLOY_SVC_NS=local-dev-all
 export DEPLOY_DATA_NS=local-dev-all
-export DASHBOARD_READER_CONFIRM=ensure-local-dev-dashboard-reader
-
-make go-svc-reader-ensure SVC_NAME=dashboard
-unset DASHBOARD_READER_CONFIRM
-make go-svc-reader-verify SVC_NAME=dashboard
 ```
 
 For QA:
@@ -111,39 +114,9 @@ export DEPLOY_ENV=qa
 export DEPLOY_CONTEXT=qa-insurance-hub
 export DEPLOY_SVC_NS=qa-svc
 export DEPLOY_DATA_NS=qa-data
-export DASHBOARD_READER_CONFIRM=ensure-qa-dashboard-reader
-
-make go-svc-reader-ensure SVC_NAME=dashboard
-unset DASHBOARD_READER_CONFIRM
-make go-svc-reader-verify SVC_NAME=dashboard
 ```
 
-Ensure verifies the concrete compatible `policy_stats` mapping before mutation, creates the exact
-`go_dashboard_total_sales_reader` role/user, and grants only `read` plus
-`view_index_metadata` on that index. It creates the namespace-local workload Secret with only
-`username` and `password`. In QA it also copies only `ca.crt` from the ECK public CA Secret to
-`qa-dashboard-elasticsearch-ca` and verifies exact equality. Existing identities or Secrets not
-owned by issue 287 fail closed.
-
-If an interrupted first attempt leaves an owned reader role/user without a recoverable workload
-Secret, use explicit rotation instead of rerunning ensure:
-
-```sh
-export DASHBOARD_READER_CONFIRM=rotate-${DEPLOY_ENV}-dashboard-reader
-make go-svc-reader-rotate SVC_NAME=dashboard
-unset DASHBOARD_READER_CONFIRM
-make go-svc-reader-verify SVC_NAME=dashboard
-```
-
-Rotation generates a new credential, updates the dedicated identity, applies the workload Secret
-and verifies the effective privilege boundary. When an earlier owned Secret exists, a failed Secret
-apply or verification restores its credential. Do not hand-create, copy or print credential data.
-After QA ensure succeeds, leave `qa-dashboard-api` active and wait for it to reconcile; do not apply
-the Dashboard workload directly.
-
-## Prepare ordinary resources
-
-Resource inspection and verification are read-only. Ensure creates only the accepted empty mapping, ordinary reader and writer identities, workload Secrets and Kafka CA Secret when they are absent. Every operation requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to `k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is absent; run `make kafka-topics-deploy` first. It preserves compatible populated state, rejects foreign ownership or incompatible mappings and never seeds documents. Bind the exact catalog coordinates before running:
+Then:
 
 ```sh
 make -C services/dashboard-service resource-inspect
@@ -152,6 +125,25 @@ make -C services/dashboard-service resource-ensure
 unset DASHBOARD_RESOURCE_CONFIRM
 make -C services/dashboard-service resource-verify
 ```
+
+Verification proves each identity's exact index privileges and its denial of unrelated and
+administrative access, runs the total-sales aggregation with the reader credential, and requires
+the QA Elasticsearch CA Secret to equal the ECK public CA.
+
+If an interrupted first attempt leaves the reader role or user without its workload Secret, ensure
+stops instead of issuing a new credential. Rotate the reader explicitly instead:
+
+```sh
+export DASHBOARD_RESOURCE_CONFIRM="rotate-${DEPLOY_ENV}-dashboard-resources"
+make -C services/dashboard-service resource-rotate
+unset DASHBOARD_RESOURCE_CONFIRM
+make -C services/dashboard-service resource-verify
+```
+
+Rotation generates a new reader credential, updates the identity, applies the workload Secret and
+verifies the effective privileges. When a stored credential exists, a failed Secret apply or
+verification restores it. The workload reads its credentials at start, so restart the Dashboard Pod
+once after a rotation. Do not hand-create, copy or print credential data.
 
 The owners require two matching Kafka metadata/progress snapshots and the exact ordinary index and
 identities. When the consumer group exists, every topic partition must report its progress. A
@@ -336,7 +328,7 @@ delivery. Configuration or disposable evidence alone does not establish a QA res
 Use this when a reviewed change merged to `main` touches only Dashboard manifests, and the
 published image is still the intended executable. The promotion advances the configuration revision
 to the later commit, and keeps the published version, digest and runtime version. No image is
-built. The reader and registration prerequisites above must already be in place.
+built. The ordinary resources above must already be in place.
 
 Start from a clean checkout at the canonical commit that owns the desired manifests. Take
 `images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from

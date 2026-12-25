@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 import pytest
 import resource_administration as administration
+from scripts.python.process_runner import CommandError
 
 
 def environment(name: str = "local-dev") -> dict[str, str]:
@@ -62,6 +66,7 @@ def target(name: str = "local-dev") -> dict[str, object]:
             "readerSecret": f"{prefix}-dashboard-elasticsearch",
             "writerSecret": f"{prefix}-dashboard-elasticsearch-writer",
             "kafkaWorkloadCASecret": f"{prefix}-dashboard-kafka-ca",
+            "elasticsearchCASecret": "" if local else "qa-dashboard-elasticsearch-ca",
         },
     }
 
@@ -77,6 +82,9 @@ def test_target_selects_only_ordinary_registration_secrets(name: str) -> None:
     assert selected.reader_secret == f"{name}-dashboard-elasticsearch"
     assert selected.writer_secret == f"{name}-dashboard-elasticsearch-writer"
     assert selected.kafka_ca_secret == f"{name}-dashboard-kafka-ca"
+    assert selected.elasticsearch_ca_secret == (
+        "" if name == "local-dev" else "qa-dashboard-elasticsearch-ca"
+    )
 
 
 def test_ensure_requires_confirmation_before_target_selection() -> None:
@@ -409,3 +417,301 @@ def test_effective_writer_permission_rejects_mapping_admin_and_foreign_index() -
     client.request.side_effect = [(200, response)]
     with pytest.raises(administration.AdministrationError, match="effective privileges"):
         administration.verify_effective_privileges(client, administration.WRITER)
+
+
+@pytest.mark.parametrize("operation", ["ensure", "rotate"])
+def test_mutation_requires_its_own_confirmation_before_target_selection(operation: str) -> None:
+    # given a confirmation for the other mutation
+    other = "rotate" if operation == "ensure" else "ensure"
+    confirmed = environment() | {
+        "DASHBOARD_RESOURCE_CONFIRM": f"{other}-local-dev-dashboard-resources"
+    }
+
+    # when / then
+    with (
+        patch.dict(os.environ, confirmed, clear=True),
+        patch.object(administration, "Target") as selected,
+        pytest.raises(administration.AdministrationError, match="DASHBOARD_RESOURCE_CONFIRM"),
+    ):
+        administration.execute(operation)
+    selected.assert_not_called()
+
+
+def reader_admin(role: int, user: int) -> Mock:
+    admin = Mock()
+    responses = {
+        f"/_security/role/{administration.READER}": (
+            role,
+            {administration.READER: {"metadata": {"owner": administration.READER_OWNER}}},
+        ),
+        f"/_security/user/{administration.READER}": (
+            user,
+            {administration.READER: {"metadata": {"owner": administration.READER_OWNER}}},
+        ),
+    }
+    admin.request.side_effect = lambda method, path, body=None: responses[path]
+    return admin
+
+
+def test_ensure_reuses_the_stored_reader_credential() -> None:
+    # given
+    stored = SimpleNamespace(reader_secret="secret", optional_password=Mock(return_value="p" * 64))
+
+    # when
+    password = administration.ensure_reader_password(stored, reader_admin(200, 200))
+
+    # then
+    assert password == "p" * 64
+
+
+def test_ensure_creates_a_reader_credential_only_when_the_identity_is_absent() -> None:
+    # given
+    absent = SimpleNamespace(reader_secret="secret", optional_password=Mock(return_value=""))
+
+    # when
+    with patch.object(administration.shared, "new_password", return_value="n" * 64):
+        password = administration.ensure_reader_password(absent, reader_admin(404, 404))
+
+    # then
+    assert password == "n" * 64
+
+
+def test_ensure_rejects_a_reader_identity_without_its_secret() -> None:
+    # given an owned reader user whose workload Secret is gone
+    orphaned = SimpleNamespace(reader_secret="secret", optional_password=Mock(return_value=""))
+
+    # when / then
+    with pytest.raises(administration.AdministrationError, match="use resource-rotate"):
+        administration.ensure_reader_password(orphaned, reader_admin(404, 200))
+
+
+def rotation_target(previous: str, apply_secret: Mock) -> SimpleNamespace:
+    return SimpleNamespace(
+        reader_secret="qa-dashboard-elasticsearch",
+        optional_password=Mock(return_value=previous),
+        apply_secret=apply_secret,
+    )
+
+
+def test_rotation_restores_the_previous_credential_after_a_secret_apply_failure() -> None:
+    # given
+    previous, replacement = "d" * 64, "e" * 64
+    apply_secret = Mock(side_effect=[administration.AdministrationError("synthetic"), None])
+    selected = rotation_target(previous, apply_secret)
+    admin = reader_admin(200, 200)
+
+    # when
+    with (
+        patch.object(administration.shared, "new_password", return_value=replacement),
+        patch.object(administration, "apply_reader") as apply_reader,
+        pytest.raises(administration.AdministrationError, match="synthetic"),
+    ):
+        administration.rotate_reader(selected, admin, 19200, b"ca")
+
+    # then
+    assert apply_reader.call_args_list == [call(admin, replacement), call(admin, previous)]
+    assert apply_secret.call_args_list[-1] == call(
+        selected.reader_secret,
+        {"username": administration.READER, "password": previous},
+        "elasticsearch-reader",
+        owner=administration.READER_OWNER,
+        force_conflicts=True,
+    )
+
+
+def test_rotation_restores_the_previous_credential_after_a_verification_failure() -> None:
+    # given
+    previous = "f" * 64
+    apply_secret = Mock()
+    selected = rotation_target(previous, apply_secret)
+
+    # when
+    with (
+        patch.object(administration.shared, "new_password", return_value="g" * 64),
+        patch.object(administration.shared, "client_for"),
+        patch.object(administration, "apply_reader") as apply_reader,
+        patch.object(
+            administration,
+            "verify_reader_authority",
+            side_effect=administration.AdministrationError("authority"),
+        ),
+        pytest.raises(administration.AdministrationError, match="authority"),
+    ):
+        administration.rotate_reader(selected, reader_admin(200, 200), 19200, b"ca")
+
+    # then
+    assert apply_reader.call_args_list[-1].args[1] == previous
+    assert apply_secret.call_args_list[-1].args[1]["password"] == previous
+
+
+def test_rotation_reports_a_failed_rollback() -> None:
+    # given
+    apply_secret = Mock(side_effect=administration.AdministrationError("apply"))
+    selected = rotation_target("h" * 64, apply_secret)
+
+    # when / then
+    with (
+        patch.object(administration.shared, "new_password", return_value="i" * 64),
+        patch.object(administration, "apply_reader"),
+        pytest.raises(administration.AdministrationError, match="rollback failed"),
+    ):
+        administration.rotate_reader(selected, reader_admin(200, 200), 19200, b"ca")
+
+
+def test_rotation_without_a_stored_credential_recovers_the_identity() -> None:
+    # given an owned reader identity left without its Secret
+    apply_secret = Mock()
+    selected = rotation_target("", apply_secret)
+
+    # when
+    with (
+        patch.object(administration.shared, "new_password", return_value="j" * 64),
+        patch.object(administration.shared, "client_for"),
+        patch.object(administration, "apply_reader") as apply_reader,
+        patch.object(administration, "verify_reader_authority"),
+        patch.object(administration, "verify_total_sales_query"),
+    ):
+        administration.rotate_reader(selected, reader_admin(404, 200), 19200, b"")
+
+    # then
+    apply_reader.assert_called_once()
+    assert apply_secret.call_args.args[1] == {
+        "username": administration.READER,
+        "password": "j" * 64,
+    }
+
+
+def reader_privileges() -> dict[str, object]:
+    role = administration.reader_role()
+    role.pop("metadata")
+    return role
+
+
+def test_reader_authority_requires_exact_index_only_privileges() -> None:
+    # given
+    client = Mock()
+    client.request.return_value = (200, reader_privileges())
+
+    # when / then
+    administration.verify_reader_authority(client)
+    broadened = reader_privileges() | {"cluster": ["monitor"]}
+    client.request.return_value = (200, broadened)
+    with pytest.raises(administration.AdministrationError, match="effective privileges differ"):
+        administration.verify_reader_authority(client)
+
+
+def test_total_sales_query_accepts_only_the_total_sales_mapping() -> None:
+    # given
+    mapping = {
+        administration.INDEX: {
+            "mappings": {
+                "properties": {
+                    "productCode": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
+                    "from": {"type": "date"},
+                    "totalPremium": {"type": "float"},
+                }
+            }
+        }
+    }
+    client = Mock()
+    client.request.side_effect = lambda method, path, body=None: (
+        (200, mapping) if method == "GET" else (200, {})
+    )
+
+    # when / then
+    administration.verify_total_sales_query(client)
+    mapping[administration.INDEX]["mappings"]["properties"]["totalPremium"] = {"type": "keyword"}
+    with pytest.raises(administration.AdministrationError, match="mapping differs"):
+        administration.verify_total_sales_query(client)
+
+
+def trust_target(owner: str, certificate: bytes) -> administration.Target:
+    selected = object.__new__(administration.Target)
+    selected.elasticsearch_ca_secret = "qa-dashboard-elasticsearch-ca"
+    selected.namespace = "qa-svc"
+    selected.json = Mock(
+        return_value={
+            "kind": "Secret",
+            "metadata": {
+                "name": selected.elasticsearch_ca_secret,
+                "namespace": selected.namespace,
+                "labels": {
+                    "insurance-hub.io/owner": owner,
+                    "app.kubernetes.io/component": "elasticsearch-trust",
+                },
+            },
+            "type": "Opaque",
+            "data": {"ca.crt": base64.b64encode(certificate).decode()},
+        }
+    )
+    selected.apply_secret = Mock()
+    return selected
+
+
+def test_elasticsearch_trust_must_equal_the_eck_public_ca() -> None:
+    # given
+    selected = trust_target(administration.READER_OWNER, b"other-ca")
+
+    # when / then
+    with pytest.raises(administration.AdministrationError, match="differs from the ECK"):
+        selected.verify_elasticsearch_trust(b"-----BEGIN CERTIFICATE-----accepted")
+
+
+def test_elasticsearch_trust_rejects_a_foreign_secret_before_apply() -> None:
+    # given
+    certificate = b"-----BEGIN CERTIFICATE-----accepted"
+    selected = trust_target("another-owner", certificate)
+
+    # when / then
+    with pytest.raises(administration.AdministrationError, match="identity or keys"):
+        selected.ensure_elasticsearch_trust(certificate)
+    selected.apply_secret.assert_not_called()
+
+
+def test_local_dev_receives_no_elasticsearch_trust_secret() -> None:
+    # given
+    selected = object.__new__(administration.Target)
+    selected.elasticsearch_ca_secret = ""
+
+    # when / then
+    selected.ensure_elasticsearch_trust(b"")
+    with pytest.raises(administration.AdministrationError, match="must not receive"):
+        selected.ensure_elasticsearch_trust(b"-----BEGIN CERTIFICATE-----")
+
+
+def test_apply_secret_passes_values_only_through_stdin() -> None:
+    # given
+    selected = object.__new__(administration.Target)
+    selected.namespace = "qa-svc"
+    selected.run = Mock(return_value="")
+    password = "k" * 64
+
+    # when
+    selected.apply_secret(
+        "qa-dashboard-elasticsearch",
+        {"username": administration.READER, "password": password},
+        "elasticsearch-reader",
+        owner=administration.READER_OWNER,
+        force_conflicts=True,
+    )
+
+    # then
+    arguments = selected.run.call_args.args
+    manifest = json.loads(selected.run.call_args.kwargs["input_text"])
+    assert password not in arguments
+    assert "--force-conflicts" in arguments
+    assert base64.b64decode(manifest["data"]["password"]).decode() == password
+    assert manifest["metadata"]["labels"]["insurance-hub.io/owner"] == administration.READER_OWNER
+
+
+def test_command_failure_does_not_surface_captured_secret_material() -> None:
+    # given
+    error = CommandError("failed", stdout="secret-value", stderr="secret-value")
+
+    # when / then
+    with (
+        patch.object(administration.shared, "run", side_effect=error),
+        pytest.raises(administration.shared.AdministrationError) as captured,
+    ):
+        administration.shared.command(["kubectl", "apply", "-f", "-"], input_text="secret-value")
+    assert "secret-value" not in str(captured.value)
