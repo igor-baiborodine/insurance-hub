@@ -152,7 +152,7 @@ an ambiguous combined phrase such as â€œruntime/container `<service>-service`.â€
 decision that established this general rule was completed before its corresponding source edits.
 
 **Identity validation follow-up: 10 November 2026.** Apply the
-[common Go service identity and validation contract](go-service-identity-and-validation.md) to all
+[common Go service identity and validation contract](../../go-implementation/service-identity.md) to all
 existing and future Go services, including the scaffold. It defines the minimal shared behavior
 for versions, development/test configuration, instance IDs and telemetry while retaining small
 service-owned validators and existing Servicekit infrastructure. Track concrete adoption work in
