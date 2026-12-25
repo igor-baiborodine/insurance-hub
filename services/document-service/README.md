@@ -419,10 +419,11 @@ the shared deadline.
 When `EVENT_WORKERS_ENABLED=false`, composition constructs no Kafka inspector/consumer, JSReport
 client, PostgreSQL writer pool or MinIO writer. When enabled, startup builds the generation runtime,
 verifies the topic and that the group has no active member, acquires the consumer and waits for a
-stable assignment before readiness. Without a committed position, with one below the log start, or
-with one beyond the log end that carries no leader epoch, the worker starts from the earliest
-retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset; the
-warning carries no topic, group, partition, offset or error detail. A detected log truncation logs
+stable assignment before readiness. Without a committed position the worker starts from the
+earliest retained offset. With one below the log start, or with one beyond the log end that carries
+no leader epoch, it resets to the earliest retained offset and logs one fixed
+`kafka offset reset to earliest` warning; the warning carries no topic, group, partition, offset or
+error detail. A detected log truncation logs
 one equally fixed `kafka data loss detected` warning, and the worker keeps running from where the
 client resumed. The worker handles at most one
 record per poll and commits each record only after its document is generated or it is skipped as

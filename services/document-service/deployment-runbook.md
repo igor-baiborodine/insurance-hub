@@ -235,9 +235,10 @@ Recovery must return one ready `local-dev-document-api` Pod with the accepted im
 a retired Java workload must remain absent. Do not reset or seed Kafka progress or improvise
 credentials, routes or dependency destinations as recovery actions.
 
-The worker needs no prepared group progress. Without a committed position, with one below the log
-start, or with one beyond the log end that carries no leader epoch, it starts from the earliest
-retained offset and logs one fixed `kafka offset reset to earliest` warning; a replay renders and
+The worker needs no prepared group progress. Without a committed position it starts from the
+earliest retained offset. With one below the log start, or with one beyond the log end that carries
+no leader epoch, it resets to the earliest retained offset and logs one fixed
+`kafka offset reset to earliest` warning. In both cases a replay renders and
 uploads each document again under the same object key and adds no second metadata row. When the client detects a log truncation,
 for example after an unclean leader election, it resumes where the log diverged and the worker
 logs one fixed `kafka data loss detected` warning and keeps running. Records below that point were
