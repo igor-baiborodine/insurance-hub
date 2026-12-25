@@ -9,7 +9,10 @@ import pytest
 import resource_administration as resources
 
 
-@pytest.mark.parametrize("environment, confirmation", [("production", ""), ("qa", "wrong")])
+@pytest.mark.parametrize(
+    "environment, confirmation",
+    [("production", ""), ("qa", "wrong"), ("qa", "ensure-local-dev-pricing-resources")],
+)
 def test_ensure_refuses_unconfirmed_target_before_access(monkeypatch, environment, confirmation):
     # given
     monkeypatch.setenv("PRICING_RESOURCE_ENV", environment)
@@ -19,18 +22,86 @@ def test_ensure_refuses_unconfirmed_target_before_access(monkeypatch, environmen
     )
 
     # when / then
-    with pytest.raises(resources.reader.RoleError):
+    with pytest.raises(ValueError, match="PRICING_RESOURCE_CONFIRM"):
         resources.main(["ensure"])
 
 
-def test_wrong_coordinates_fail_before_access(monkeypatch):
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_ensure_accepts_its_environment_confirmation_and_selects_the_target(
+    monkeypatch, environment
+):
     # given
-    monkeypatch.setenv("PRICING_RESOURCE_CONTEXT", "wrong")
-    monkeypatch.setattr(resources.reader, "command", lambda *_: pytest.fail("cluster accessed"))
+    monkeypatch.setenv("PRICING_RESOURCE_ENV", environment)
+    monkeypatch.setenv("PRICING_RESOURCE_CONFIRM", f"ensure-{environment}-pricing-resources")
+
+    def selected(*_args):
+        raise resources.reader.RoleError("target selected")
+
+    monkeypatch.setattr(resources, "resource_target", selected)
 
     # when / then
-    with pytest.raises(resources.reader.RoleError, match="PRICING_RESOURCE_CONTEXT"):
-        resources.AdministrationKubernetes("qa")
+    with pytest.raises(resources.reader.RoleError, match="target selected"):
+        resources.main(["ensure"])
+
+
+TARGETS = {
+    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
+    "qa": ("qa-insurance-hub", "qa-svc", "qa-data"),
+}
+
+
+def operator_inputs(environment):
+    context, namespace, data_namespace = TARGETS[environment]
+    return {
+        "PRICING_RESOURCE_ENV": environment,
+        "PRICING_RESOURCE_CONTEXT": context,
+        "PRICING_RESOURCE_SVC_NS": namespace,
+        "PRICING_RESOURCE_DATA_NS": data_namespace,
+    }
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PRICING_RESOURCE_ENV", "production"),
+        ("PRICING_RESOURCE_CONTEXT", "wrong"),
+        ("PRICING_RESOURCE_SVC_NS", "qa-data"),
+        ("PRICING_RESOURCE_DATA_NS", "qa-svc"),
+    ],
+)
+def test_wrong_coordinates_fail_before_access(monkeypatch, capsys, variable, value):
+    # given
+    for key, setting in (operator_inputs("qa") | {variable: value}).items():
+        monkeypatch.setenv(key, setting)
+    monkeypatch.setattr(resources.reader, "command", lambda *_: pytest.fail("cluster accessed"))
+
+    # when
+    result = resources.cli(["inspect"])
+
+    # then
+    assert result == 1
+    assert variable in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_catalog_target_selects_coordinates_and_secret_names(environment):
+    # given
+    selected = resources.resource_target(resources.ROOT, "pricing", operator_inputs(environment))
+    target = object.__new__(resources.AdministrationKubernetes)
+
+    # when
+    target.select(selected)
+
+    # then
+    data_namespace = TARGETS[environment][2]
+    assert (target.context, target.svc_ns, target.data_ns) == TARGETS[environment]
+    assert target.cluster == f"{environment}-postgres-pricing"
+    assert target.ca_name == f"{environment}-postgres-pricing-ca"
+    assert (
+        target.hostname == f"{environment}-postgres-pricing-rw.{data_namespace}.svc.cluster.local"
+    )
+    assert target.secret_name == f"{environment}-pricing-postgres-reader-creds"
+    assert target.target_secret == f"{environment}-pricing-postgres-admin-target"
 
 
 class FakeTarget:
@@ -134,7 +205,8 @@ def test_command_failure_redacts_subprocess_output(monkeypatch, capsys):
         stderr = sentinel
 
     monkeypatch.setattr(resources.reader.subprocess, "run", lambda *args, **options: Failure())
-    monkeypatch.setenv("PRICING_RESOURCE_ENV", "qa")
+    for key, setting in operator_inputs("qa").items():
+        monkeypatch.setenv(key, setting)
     monkeypatch.setattr(
         resources, "AdministrationKubernetes", lambda _: resources.reader.command(["kubectl"])
     )

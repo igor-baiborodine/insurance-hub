@@ -371,8 +371,9 @@ those.
 
 ## PostgreSQL resource administration
 
-Set all target variables explicitly before running a resource command. Use the same context
-as the selected target.
+Set the target variables explicitly before running a resource command, and use the same context as
+the selected target. Each one must equal the service catalog before any cluster contact; the CNPG
+cluster and host come from the catalog only, and the Secret names follow the naming rule.
 
 | Variable | local-dev | QA |
 | --- | --- | --- |
@@ -380,9 +381,6 @@ as the selected target.
 | `PRICING_RESOURCE_CONTEXT` | `kind-local-dev-insurance-hub` | `qa-insurance-hub` |
 | `PRICING_RESOURCE_DATA_NS` | `local-dev-all` | `qa-data` |
 | `PRICING_RESOURCE_SVC_NS` | `local-dev-all` | `qa-svc` |
-| `PRICING_RESOURCE_CLUSTER` | `local-dev-postgres-pricing` | `qa-postgres-pricing` |
-| `PRICING_RESOURCE_READER_SECRET` | `local-dev-pricing-postgres-reader-creds` | `qa-pricing-postgres-reader-creds` |
-| `PRICING_RESOURCE_DB_HOST` | `local-dev-postgres-pricing-rw.local-dev-all.svc.cluster.local` | `qa-postgres-pricing-rw.qa-data.svc.cluster.local` |
 
 From the repository root, run `make -C services/pricing-service resource-inspect`
 to check roles, enrollment and Secret presence. For an authorized change use
