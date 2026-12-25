@@ -40,38 +40,13 @@ def ready(item: dict) -> bool:
     )
 
 
-def validate_flux_source(target: Any, *, require_release: bool) -> str | None:
-    """Validate the Flux owners; for a bundle release, return its pinned source commit."""
+def validate_flux_source(target: Any) -> str:
+    """Validate the bundle owners and return the bundle's pinned source commit."""
     configuration = target.configuration
     flux = configuration["flux"]
     namespace = flux["namespace"]
-    source = target.json("get", "gitrepository", flux["sharedSource"], "-n", namespace)
-    shared = target.json("get", "kustomization", flux["sharedOwner"], "-n", namespace)
-    require(
-        source.get("spec", {}).get("ref", {}).get("branch") == flux["branch"],
-        "shared source must track the configured branch",
-    )
-    spec = shared.get("spec", {})
-    require(
-        spec.get("path") == flux["sharedPath"]
-        and spec.get("sourceRef") == {"kind": "GitRepository", "name": flux["sharedSource"]}
-        and spec.get("prune") is True
-        and spec.get("wait") is True
-        and spec.get("suspend") is not True
-        and ready(source)
-        and ready(shared),
-        "shared Flux ownership or readiness differs",
-    )
-    revision = source.get("status", {}).get("artifact", {}).get("revision", "")
-    require(
-        shared.get("status", {}).get("lastAppliedRevision") == revision,
-        "shared Flux revisions differ",
-    )
     expected = os.environ.get("DEPLOY_SOURCE_REVISION", "")
     require(bool(re.fullmatch(r"[0-9a-f]{40}", expected)), "DEPLOY_SOURCE_REVISION is required")
-    if not require_release or flux.get("bundle") is None:
-        require(revision.endswith(expected), "Flux source revision differs from requested revision")
-        return None
     api = target.json(
         "get", "kustomization", flux["apiName"], "-n", namespace, "--ignore-not-found"
     )
@@ -246,16 +221,13 @@ def execute(checks: Any, argv: list[str] | None = None) -> int:
     checks.check_render()
     rendered, items, image = target.rendered()
     if configuration["mode"] == "flux":
-        release_commit = validate_flux_source(
-            target, require_release=operation in {"deploy-status", "deploy-verify"}
+        release_commit = validate_flux_source(target)
+        flux = configuration["flux"]
+        version = release_substitutions(target)[flux["runtimeVersionVariable"]]
+        print(
+            f"service-deployment: {flux['apiName']} source={release_commit} "
+            f"image={release_image(target)} version={version}"
         )
-        if release_commit is not None:
-            flux = configuration["flux"]
-            version = release_substitutions(target)[flux["runtimeVersionVariable"]]
-            print(
-                f"service-deployment: {flux['apiName']} source={release_commit} "
-                f"image={release_image(target)} version={version}"
-            )
     if operation in {"deploy-preflight", "image-load", "deploy"}:
         checks.secret_and_image(target, image)
         target.live(items, require_deployment=False)

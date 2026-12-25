@@ -178,7 +178,7 @@ def test_cli_requires_a_service(
 
 
 def prepared_bundle(root: Path, *, initialization: bool) -> dict:
-    create_service(root, "claims", initialization=initialization, bundle=True)
+    create_service(root, "claims", initialization=initialization)
     prepare_release(root, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST)
     return identity_check.service_record(root, "claims")
 
@@ -228,18 +228,3 @@ def test_release_target_placeholder_without_substitution_is_rejected(
     # when / then
     with pytest.raises(identity_check.IdentityError, match=reason):
         identity_check.check_release_targets(tmp_path, record)
-
-
-def test_overlay_placeholder_without_a_bundle_is_rejected(tmp_path: Path) -> None:
-    # given
-    create_service(tmp_path, "chat")
-    overlay = tmp_path / "k8s/overlays/qa/svc/chat/kustomization.yaml"
-    overlay.write_text(overlay.read_text() + "# ${CHAT_SERVICE_VERSION}\n")
-
-    # when / then
-    with pytest.raises(
-        identity_check.IdentityError, match="placeholder has no bundle substitution"
-    ):
-        identity_check.check_release_targets(
-            tmp_path, identity_check.service_record(tmp_path, "chat")
-        )

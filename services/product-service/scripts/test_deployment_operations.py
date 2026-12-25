@@ -293,21 +293,7 @@ class DeploymentGuardTests(unittest.TestCase):
         ready = {"conditions": [{"type": "Ready", "status": "True"}]}
         annotation = {"insurance-hub.io/release-identity": identity}
         source_ref = {"kind": "GitRepository", "name": f"qa-product-release-{release_id}"}
-        shared_revision = "sha1:" + "b" * 40
         state = {
-            ("gitrepository", "insurance-hub", "-n", "flux-system"): {
-                "spec": {"ref": {"branch": "main"}},
-                "status": {**ready, "artifact": {"revision": shared_revision}},
-            },
-            ("kustomization", "qa-svc", "-n", "flux-system"): {
-                "spec": {
-                    "path": "./k8s/overlays/qa/svc",
-                    "sourceRef": {"kind": "GitRepository", "name": "insurance-hub"},
-                    "prune": True,
-                    "wait": True,
-                },
-                "status": {**ready, "lastAppliedRevision": shared_revision},
-            },
             ("kustomization", "qa-product-api", "-n", "flux-system", "--ignore-not-found"): {
                 "kind": "Kustomization",
                 "metadata": {"annotations": annotation},
@@ -348,12 +334,12 @@ class DeploymentGuardTests(unittest.TestCase):
         }
         target.json = lambda *args: deepcopy(state[args[1:]])
         with patch.dict(os.environ, {"DEPLOY_SOURCE_REVISION": revision}, clear=False):
-            target.flux_source(require_release=True)
+            target.flux_source()
             state[("kustomization", "qa-product-api", "-n", "flux-system", "--ignore-not-found")][
                 "spec"
             ]["dependsOn"] = [{"name": "qa-product-init-stale-a1"}]
             with self.assertRaisesRegex(deployment.DeploymentError, "prerequisite identity"):
-                target.flux_source(require_release=True)
+                target.flux_source()
 
     def test_route_reference_is_exact(self) -> None:
         names = {"qa-product-api", "qa-product-api-management"}

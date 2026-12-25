@@ -550,7 +550,7 @@ selection, image, overlay, role-tooling, baseline, and deployment-tooling checks
 run when their inputs change. Local `go-svc-deploy-test` owns only its labelled disposable namespace
 in an explicitly prepared local Kind cluster. Neither hosted validation nor that local suite
 establishes shared-environment acceptance. `make go-svc-release-test` proves generic service
-selection, QA-entry requirements, and semantic-tag updates with controlled fixtures.
+selection, QA-entry requirements, and per-service bundle preparation with controlled fixtures.
 
 The shared release workflow reads service and target policy from
 [`scripts/go/service/catalog.json`](../../scripts/go/service/catalog.json). It uses one preparation

@@ -150,7 +150,7 @@ jobs:
             echo "$RELEASE_TAG already identifies $SOURCE_REVISION; resuming release."
           fi
 
-      # Image release: the bundle or overlay of each release target pins the image built above,
+      # Image release: the bundle of each release target pins the image built above,
       # and the runtime version is git-<12> of its source. Preparation checks the pushed image's
       # OCI revision against that source before it writes anything.
       # A manifest-only promotion runs the same make target from a reviewed pull request, with

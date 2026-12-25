@@ -304,23 +304,9 @@ def test_flux_source_matches_prerequisite_image_by_content(
     image.update({k: v for k, v in prerequisite_image.items() if k != "drop"})
     record = service_record(tmp_path, "product")
     configuration = target_record(tmp_path, record, "qa")
-    flux = configuration["flux"]
     ready = {"conditions": [{"type": "Ready", "status": "True"}]}
-    revision = "main@sha1:" + "a" * 40
+    revision = "sha1:" + "a" * 40
     objects = {
-        ("gitrepository", flux["sharedSource"]): {
-            "spec": {"ref": {"branch": flux["branch"]}},
-            "status": {**ready, "artifact": {"revision": revision}},
-        },
-        ("kustomization", flux["sharedOwner"]): {
-            "spec": {
-                "path": flux["sharedPath"],
-                "sourceRef": {"kind": "GitRepository", "name": flux["sharedSource"]},
-                "prune": True,
-                "wait": True,
-            },
-            "status": {**ready, "lastAppliedRevision": revision},
-        },
         ("gitrepository", source["metadata"]["name"]): {
             **source,
             "status": {**ready, "artifact": {"revision": revision}},
@@ -337,10 +323,10 @@ def test_flux_source_matches_prerequisite_image_by_content(
 
     # when / then
     if accepted:
-        deployment.validate_flux_source(target, require_release=True)
+        deployment.validate_flux_source(target)
     else:
         with pytest.raises(deployment.DeploymentError, match="not ready at the selected revision"):
-            deployment.validate_flux_source(target, require_release=True)
+            deployment.validate_flux_source(target)
 
 
 PROMOTED = "c" * 40
@@ -351,7 +337,7 @@ DIGEST = "sha256:" + "b" * 64
 def promoted_target(tmp_path, monkeypatch, initialization: bool) -> SimpleNamespace:
     from scripts.go.service.release import prepare_release
 
-    create_service(tmp_path, "claims", initialization=initialization, bundle=True)
+    create_service(tmp_path, "claims", initialization=initialization)
     prepare_release(
         tmp_path,
         "claims",
@@ -419,7 +405,7 @@ def test_release_render_uses_the_pinned_configuration_revision(tmp_path, monkeyp
     # given a bundle pinned to a commit whose overlay a later, unpromoted change replaced
     from scripts.go.service.release import prepare_release
 
-    create_service(tmp_path, "claims", bundle=True)
+    create_service(tmp_path, "claims")
     overlay = tmp_path / "k8s/overlays/qa/svc/claims/kustomization.yaml"
     overlay.write_text(overlay.read_text() + "      - PINNED=true\n")
     git(tmp_path, "init", "-q")
@@ -474,22 +460,7 @@ def test_release_render_rejects_a_revision_missing_from_the_checkout(tmp_path, m
 def live_objects(target: SimpleNamespace, tmp_path) -> dict:
     flux = target.configuration["flux"]
     ready = {"conditions": [{"type": "Ready", "status": "True"}]}
-    shared = "main@sha1:" + "d" * 40
-    objects = {
-        ("gitrepository", flux["sharedSource"]): {
-            "spec": {"ref": {"branch": flux["branch"]}},
-            "status": {**ready, "artifact": {"revision": shared}},
-        },
-        ("kustomization", flux["sharedOwner"]): {
-            "spec": {
-                "path": flux["sharedPath"],
-                "sourceRef": {"kind": "GitRepository", "name": flux["sharedSource"]},
-                "prune": True,
-                "wait": True,
-            },
-            "status": {**ready, "lastAppliedRevision": shared},
-        },
-    }
+    objects = {}
     for document in yaml.safe_load_all((tmp_path / flux["bundle"]).read_text()):
         status = dict(ready)
         if document["kind"] == "GitRepository":
@@ -536,7 +507,7 @@ def test_flux_source_rejects_a_dependency_without_initialization(tmp_path, monke
 
     # when / then
     with pytest.raises(deployment.DeploymentError, match="prerequisite dependency differs"):
-        deployment.validate_flux_source(target, require_release=True)
+        deployment.validate_flux_source(target)
 
 
 def test_failed_initialization_prevents_api_apply(monkeypatch):

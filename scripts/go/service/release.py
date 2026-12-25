@@ -77,13 +77,10 @@ def source_version(source_commit: str) -> str:
     return f"git-{source_commit[:12]}"
 
 
-def runtime_version_variable(root: Path, target: dict) -> str | None:
-    variable = target.get("flux", {}).get("runtimeVersionVariable")
+def runtime_version_variable(root: Path, target: dict) -> str:
+    variable = target["flux"]["runtimeVersionVariable"]
     overlay = checkout_path(root, target["overlay"]) / "kustomization.yaml"
     placeholders = set(re.findall(r"\$\{([A-Z][A-Z0-9_]{0,63})\}", overlay.read_text()))
-    if variable is None:
-        require(not placeholders, "target overlay has an unresolved release variable")
-        return None
     require(
         placeholders == {variable},
         "target overlay and runtime version substitution must use the same variable",
@@ -201,71 +198,6 @@ def changed_paths(root: Path, before: str, after: str) -> list[str]:
         env={"PATH": os.environ.get("PATH", ""), "GIT_CONFIG_NOSYSTEM": "1"},
     )
     return result.stdout.splitlines()
-
-
-def overlay_tag(
-    root: Path,
-    record: dict,
-    target: dict,
-    version: str,
-    image_source_commit: str,
-    image_digest: str,
-) -> tuple[Path, str]:
-    require(bool(VERSION.fullmatch(version)), "release version must be a 1.x semantic version")
-    path = checkout_path(root, target["overlay"]) / "kustomization.yaml"
-    require(path.is_file(), "target Kustomization is missing")
-    lines = path.read_text().splitlines(keepends=True)
-    tag_index = image_entry(lines, record)
-    newline = "\n" if lines[tag_index].endswith("\n") else ""
-    lines[tag_index] = f"    newTag: {version}{newline}"
-    end = tag_index + 1
-    while end < len(lines) and lines[end].startswith("    "):
-        end += 1
-    entry = [line for line in lines[tag_index + 1 : end] if not line.startswith("    digest: ")]
-    if target.get("flux", {}).get("pinDigest") is True:
-        # Keep the semantic tag for identification and pin the published content by digest.
-        entry.insert(0, f"    digest: {image_digest}\n")
-    lines[tag_index + 1 : end] = entry
-    version_indices = [
-        index
-        for index, line in enumerate(lines)
-        if re.fullmatch(r"\s+- SERVICE_VERSION=\S+\n?", line)
-    ]
-    require(len(version_indices) <= 1, "target overlay has multiple SERVICE_VERSION literals")
-    if version_indices:
-        version_index = version_indices[0]
-        indent = lines[version_index].split("-", 1)[0]
-        newline = "\n" if lines[version_index].endswith("\n") else ""
-        lines[version_index] = (
-            f"{indent}- SERVICE_VERSION={source_version(image_source_commit)}{newline}"
-        )
-    return path, "".join(lines)
-
-
-def activated_kustomization(root: Path, flux: dict) -> tuple[Path, str] | None:
-    path_value = flux.get("activationKustomization")
-    resource = flux.get("activationResource")
-    if path_value is None and resource is None:
-        return None
-    require(
-        isinstance(path_value, str) and isinstance(resource, str),
-        "release activation configuration is incomplete",
-    )
-    path = checkout_path(root, path_value)
-    require(path.is_file(), "release activation Kustomization is missing")
-    value = yaml.safe_load(path.read_text())
-    require(
-        isinstance(value, dict)
-        and value.get("kind") == "Kustomization"
-        and isinstance(value.get("resources"), list)
-        and all(isinstance(item, str) for item in value["resources"]),
-        "release activation Kustomization is invalid",
-    )
-    resources = value["resources"]
-    if resource not in resources:
-        resources.append(resource)
-        resources.sort()
-    return path, yaml.safe_dump(value, sort_keys=False)
 
 
 def normalized_timeout(value: str, policy: dict) -> str:
@@ -695,35 +627,21 @@ def prepare_release(
     for name in targets:
         target = target_record(root, record, name)
         require(target["mode"] == "flux", "release target must be Flux owned")
-        if target["flux"].get("bundle") is None:
-            runtime_version_variable(root, target)
-            path, content = overlay_tag(
-                root, record, target, version, image_source_commit, image_digest
-            )
-            activation = activated_kustomization(root, target.get("flux", {}))
-            if activation is not None:
-                activation_path, activation_content = activation
-                require(
-                    activation_path not in planned,
-                    "release activation paths overlap selected targets",
-                )
-                planned[activation_path] = activation_content
+        release = service_release(
+            root, service, name, source_commit, image_digest, image_source_commit
+        )
+        path = checkout_path(root, target["flux"]["bundle"])
+        existing = list(yaml.safe_load_all(path.read_text())) if path.exists() else []
+        generated = release_documents(release, record, target, repository, version)
+        if target.get("initialization") is None:
+            documents = replaced_release_documents(existing, generated, target)
         else:
-            release = service_release(
-                root, service, name, source_commit, image_digest, image_source_commit
-            )
-            path = checkout_path(root, target["flux"]["bundle"])
-            existing = list(yaml.safe_load_all(path.read_text())) if path.exists() else []
-            generated = release_documents(release, record, target, repository, version)
-            if target.get("initialization") is None:
-                documents = replaced_release_documents(existing, generated, target)
-            else:
-                documents = retained_release_documents(existing, generated, target)
-            content = yaml.safe_dump_all(
-                documents,
-                explicit_start=True,
-                sort_keys=False,
-            )
+            documents = retained_release_documents(existing, generated, target)
+        content = yaml.safe_dump_all(
+            documents,
+            explicit_start=True,
+            sort_keys=False,
+        )
         require(path not in planned, "release targets share an output path")
         planned[path] = content
     if image_revision is not None:
