@@ -545,7 +545,7 @@ func TestLoad_EventWorkersUseDocumentOwnedCoordinatesAndWriterCredentials(t *tes
 	}
 	if !got.Events.Enabled || len(got.Events.Brokers) != 1 ||
 		got.Events.Brokers[0] != "local-dev-kafka-kafka-bootstrap:9093" ||
-		got.Events.Group != "documents-service" ||
+		got.Events.Group != "document-service" ||
 		got.Events.RegisteredTopic != "policy-registered" ||
 		got.Events.JSReportOrigin.String() !=
 			"http://local-dev-jsreport.local-dev-all.svc.cluster.local:5488" {
@@ -607,6 +607,7 @@ func TestLoad_EventWorkersRejectInvalidCoordinatesWithoutEchoingValues(t *testin
 		{"invalid brokers", EnvKafkaBrokers, "private-marker"},
 		{"foreign brokers", EnvKafkaBrokers, "kafka.example:9093"},
 		{"foreign group", EnvKafkaGroup, "private-marker"},
+		{"retired group", EnvKafkaGroup, "documents-service"},
 		{"foreign topic", EnvKafkaRegisteredTopic, "private-marker"},
 		{"renderer HTTPS", EnvJSReportURL, "https://private-marker:5488"},
 		{"renderer host", EnvJSReportURL, "http://private-marker:5488"},

@@ -201,7 +201,7 @@ do not repeat its supplied value.
 | `MINIO_FETCH_TIMEOUT` | `3s` | Positive per-object fetch duration. |
 | `EVENT_WORKERS_ENABLED` | `false` | Enables registration consumption. Disabled mode requires every Kafka, renderer and writer-only setting below to be unset and constructs none of those resources. |
 | `KAFKA_BROKERS` | required when workers are enabled | Comma-separated TLS `host:port` bootstrap addresses. |
-| `KAFKA_GROUP` | `documents-service` when enabled | The ordinary serving group. It needs no prepared progress: without a committed position the worker starts from the earliest retained offset. Qualification overrides belong only to owned fixture inputs, not serving configuration. |
+| `KAFKA_GROUP` | `document-service` when enabled | The ordinary serving group. It needs no prepared progress: without a committed position the worker starts from the earliest retained offset. Qualification overrides belong only to owned fixture inputs, not serving configuration. |
 | `KAFKA_REGISTERED_TOPIC` | `policy-registered` when enabled | Must select the registration topic exactly. |
 | `KAFKA_CA_FILE` | required when enabled | Bounded CA bundle for TLS 1.2+ with hostname verification; plaintext and reset fallback are unavailable. |
 | `JSREPORT_URL` | required when enabled | Private HTTP origin on port `5488`; credentials, another scheme/port, path, query or fragment are rejected. Runtime calls only fixed `/api/report`. |
