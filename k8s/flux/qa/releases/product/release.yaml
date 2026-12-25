@@ -947,14 +947,76 @@ spec:
     name: qa-product-init-2b58834286111284-a1
     namespace: qa-svc
 ---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: qa-product-release-6fa3694880dfd68a
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: 6fa3694880dfd68a0a683b9d44a39c62ff7c37f2ca6c3ae47a729dc5d3e1c49c
+    insurance-hub.io/source-revision: 517ca8613eb5c54249fe0b8de9d21ed22b6f57ba
+    insurance-hub.io/image-digest: sha256:6e75c15a02310ded32fea4ad8c362f8009158217b18d1a5081019045a808ca5f
+    insurance-hub.io/image-source-revision: a058a721e5fc087725c8b97a6ba5630a4b2cf9ee
+    insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
+      "migration": "5328b42ef8bfb59ee48cb146f84506b86cb322ccca7da3307b1b5e56e2ff23f4"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  url: https://github.com/igor-baiborodine/insurance-hub
+  ref:
+    commit: 517ca8613eb5c54249fe0b8de9d21ed22b6f57ba
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qa-product-init-6fa3694880dfd68a-a1
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: 6fa3694880dfd68a0a683b9d44a39c62ff7c37f2ca6c3ae47a729dc5d3e1c49c
+    insurance-hub.io/source-revision: 517ca8613eb5c54249fe0b8de9d21ed22b6f57ba
+    insurance-hub.io/image-digest: sha256:6e75c15a02310ded32fea4ad8c362f8009158217b18d1a5081019045a808ca5f
+    insurance-hub.io/image-source-revision: a058a721e5fc087725c8b97a6ba5630a4b2cf9ee
+    insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
+      "migration": "5328b42ef8bfb59ee48cb146f84506b86cb322ccca7da3307b1b5e56e2ff23f4"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  timeout: 6m
+  prune: true
+  wait: true
+  force: false
+  sourceRef:
+    kind: GitRepository
+    name: qa-product-release-6fa3694880dfd68a
+  path: ./k8s/overlays/qa/svc/product/administration
+  images:
+  - name: insurance-hub-product-api
+    newName: ghcr.io/igor-baiborodine/insurance-hub/product-api
+    newTag: 1.13.2
+    digest: sha256:6e75c15a02310ded32fea4ad8c362f8009158217b18d1a5081019045a808ca5f
+  retryInterval: 1m
+  nameSuffix: -6fa3694880dfd68a-a1
+  postBuild:
+    substitute:
+      MIGRATION_TIMEOUT: 120s
+  healthChecks:
+  - apiVersion: batch/v1
+    kind: Job
+    name: qa-product-init-6fa3694880dfd68a-a1
+    namespace: qa-svc
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
   name: qa-product-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 2b588342861112843669ab1f22ef2672be3adfbe8394b624170e14181a89ff1d
-    insurance-hub.io/source-revision: 3c015fdb895c3f40a41948d55d2f89399b52557e
+    insurance-hub.io/release-identity: 6fa3694880dfd68a0a683b9d44a39c62ff7c37f2ca6c3ae47a729dc5d3e1c49c
+    insurance-hub.io/source-revision: 517ca8613eb5c54249fe0b8de9d21ed22b6f57ba
     insurance-hub.io/image-digest: sha256:6e75c15a02310ded32fea4ad8c362f8009158217b18d1a5081019045a808ca5f
     insurance-hub.io/image-source-revision: a058a721e5fc087725c8b97a6ba5630a4b2cf9ee
     insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
@@ -970,7 +1032,7 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-product-release-2b58834286111284
+    name: qa-product-release-6fa3694880dfd68a
   path: ./k8s/overlays/qa/svc/product
   images:
   - name: insurance-hub-product-api
@@ -981,4 +1043,4 @@ spec:
     substitute:
       PRODUCT_SERVICE_VERSION: git-a058a721e5fc
   dependsOn:
-  - name: qa-product-init-2b58834286111284-a1
+  - name: qa-product-init-6fa3694880dfd68a-a1
