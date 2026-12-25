@@ -149,7 +149,7 @@ def encoded_secret(name: str, namespace: str, values: dict[str, bytes]) -> dict[
 def test_workload_dependencies_require_exact_reader_service_and_ca(environment: str) -> None:
     namespace = "local-dev-all" if environment == "local-dev" else "qa-svc"
     data_namespace = "local-dev-all" if environment == "local-dev" else "qa-data"
-    reader_name = f"{environment}-dashboard-elasticsearch"
+    reader_name = f"{environment}-dashboard-elasticsearch-reader-creds"
     reader = encoded_secret(
         reader_name,
         namespace,
@@ -233,7 +233,7 @@ def test_qualification_pods_bind_reader_case(environment: str) -> None:
     reader = by_name["dashboard-qualification-reader"]["spec"]["containers"][0]
     encoded = json.dumps(reader)
     script = reader["args"][0]
-    assert f"{environment}-dashboard-elasticsearch" in encoded
+    assert f"{environment}-dashboard-elasticsearch-reader-creds" in encoded
     assert "go_dashboard_reader" in script
     assert "_security/user/_privileges" in script
     assert "cat /tmp/privileges" in script

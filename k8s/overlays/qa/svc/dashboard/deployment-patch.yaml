@@ -11,22 +11,22 @@ spec:
             - name: ELASTICSEARCH_USERNAME
               valueFrom:
                 secretKeyRef:
-                  name: qa-dashboard-elasticsearch
+                  name: qa-dashboard-elasticsearch-reader-creds
                   key: username
             - name: ELASTICSEARCH_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: qa-dashboard-elasticsearch
+                  name: qa-dashboard-elasticsearch-reader-creds
                   key: password
             - name: ELASTICSEARCH_WRITER_USERNAME
               valueFrom:
                 secretKeyRef:
-                  name: qa-dashboard-elasticsearch-writer
+                  name: qa-dashboard-elasticsearch-writer-creds
                   key: username
             - name: ELASTICSEARCH_WRITER_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: qa-dashboard-elasticsearch-writer
+                  name: qa-dashboard-elasticsearch-writer-creds
                   key: password
           volumeMounts:
             - name: elasticsearch-ca

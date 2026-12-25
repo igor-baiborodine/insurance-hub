@@ -767,8 +767,8 @@ def render(
         selected_index = REGISTRATION_INDEX
         selected_group = REGISTRATION_GROUP
         selected_topic = REGISTRATION_TOPIC
-        reader_secret = "local-dev-dashboard-elasticsearch"
-        writer_secret = "local-dev-dashboard-elasticsearch-writer"
+        reader_secret = "local-dev-dashboard-elasticsearch-reader-creds"
+        writer_secret = "local-dev-dashboard-elasticsearch-writer-creds"
         reader_username = READER_USERNAME
         reader_password = READER_PASSWORD
         writer_username = REGISTRATION_WRITER_USERNAME
