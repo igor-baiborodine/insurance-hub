@@ -62,12 +62,12 @@ spec:
             - name: ELASTICSEARCH_USERNAME
               valueFrom:
                 secretKeyRef:
-                  name: policy-search-elasticsearch
+                  name: policy-search-elasticsearch-reader-creds
                   key: username
             - name: ELASTICSEARCH_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: policy-search-elasticsearch
+                  name: policy-search-elasticsearch-reader-creds
                   key: password
           resources:
             requests:

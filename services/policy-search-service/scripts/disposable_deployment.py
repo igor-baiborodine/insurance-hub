@@ -476,12 +476,12 @@ def setup_elasticsearch(
     credentials = []
     for name, username, password in (
         (
-            "local-dev-policy-search-elasticsearch",
+            "local-dev-policy-search-elasticsearch-reader-creds",
             service_admin.READER,
             reader_password,
         ),
         (
-            "local-dev-policy-search-elasticsearch-writer",
+            "local-dev-policy-search-elasticsearch-writer-creds",
             service_admin.WRITER,
             writer_password,
         ),
