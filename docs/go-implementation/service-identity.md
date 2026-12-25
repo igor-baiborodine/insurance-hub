@@ -86,8 +86,8 @@ repeats the same service policy so direct settings construction cannot bypass it
 immutable after validation. Servicekit's neutral exporter/nonempty-field checks remain defensive
 infrastructure checks, not a substitute for the local policy. Preserve disabled no-op providers.
 
-The [shared identity](../../../libs/servicekit/identity/identity.go) and
-[telemetry implementation](../../../libs/servicekit/telemetry/telemetry.go) already map:
+The [shared identity](../../libs/servicekit/identity/identity.go) and
+[telemetry implementation](../../libs/servicekit/telemetry/telemetry.go) already map:
 
 | Identity field | OpenTelemetry resource attribute |
 | --- | --- |
@@ -105,7 +105,7 @@ Keep this representation. No additional identity fields or resource abstraction 
 Use the existing release process to verify the full source revision and derive `git-<first-12>`.
 OCI version, workload/Pod labels, `SERVICE_VERSION`, logs and OTel `service.version` should agree.
 Keep the full OCI revision and registry digest separately. A format check does not prove source or
-image provenance. Follow the existing [release identity rules](../../../ai/framework/rules/release-identity-rules.md)
+image provenance. Follow the existing [release identity rules](../../ai/framework/rules/release-identity-rules.md)
 through each service's owning tooling without creating a new provenance system.
 
 Kubernetes supplies the instance through ordinary configuration:
@@ -130,7 +130,7 @@ random test-UUID or release UUID-format requirements as explicitly recorded iden
 Keep safe errors, fixed names, namespace/implementation, Pod UID wiring and consistent versions.
 This alignment does not change business validation, authentication, data or administration privileges.
 
-The [Go service scaffold](../../../templates/go-service) should implement the same defaults,
+The [Go service scaffold](../../templates/go-service) should implement the same defaults,
 validator, telemetry integration and focused test expectations. Its documented copy/rename flow
 must set the new service's logical name and leave no source-service identity behind. A generated
 service should conform without a separate identity migration or copied private service code.
