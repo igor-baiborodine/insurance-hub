@@ -20,6 +20,7 @@ import yaml
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 sys.path.insert(0, str(ROOT))
 
+from scripts.go.service import deployment as lifecycle  # noqa: E402
 from scripts.go.service.configuration import service_record, target_record  # noqa: E402
 from scripts.go.service.deployment import (  # noqa: E402
     DeploymentError as SharedDeploymentError,
@@ -50,9 +51,10 @@ ROLLOUT_TIMEOUT_SECONDS = {"local-dev": 180, "qa": 600}
 PLACEHOLDER_VERSION = "git-000000000000"
 # Before replacement, live objects need only these ownership labels; the rest may be added.
 OWNERSHIP_LABELS = {"app.kubernetes.io/name", "app.kubernetes.io/component", "environment"}
-QA_IMAGE = re.compile(
-    r"ghcr\.io/igor-baiborodine/insurance-hub/document-api:1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}"
-)
+QA_REGISTRY = "ghcr.io/igor-baiborodine/insurance-hub/document-api"
+QA_IMAGE = re.compile(re.escape(QA_REGISTRY) + r":1\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}")
+# The QA overlay commits the variable that its release bundle substitutes.
+RELEASE_VERSION = "${DOCUMENT_SERVICE_VERSION}"
 LOCAL_IMAGE = re.compile(r"insurance-hub-document-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}")
 NETWORK_POLICY_CONVERGENCE_SECONDS = 4
 EXPECTED_SYNTHETIC_LOOKUP = sorted(
@@ -343,7 +345,10 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         require(version == PLACEHOLDER_VERSION, "local-dev must commit the placeholder version")
     else:
         require(
-            bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and version != PLACEHOLDER_VERSION,
+            version == RELEASE_VERSION
+            or (
+                bool(re.fullmatch(r"git-[0-9a-f]{12}", version)) and version != PLACEHOLDER_VERSION
+            ),
             "runtime version is unresolved",
         )
     expected_config = {
@@ -500,8 +505,15 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             image == "insurance-hub-document-api:1.0.0-local.000000000000",
             "image identity differs",
         )
+    elif version == RELEASE_VERSION:
+        require(image == f"{QA_REGISTRY}:{RELEASE_VERSION}", "image identity differs")
     else:
-        require(bool(QA_IMAGE.fullmatch(image)), "image identity differs")
+        # A pinned release renders either its committed tag and digest or its substituted tag;
+        # the bundle's image then selects the published version and digest.
+        require(
+            bool(QA_IMAGE.fullmatch(image)) or image == f"{QA_REGISTRY}:{version}",
+            "image identity differs",
+        )
     expected_mounts = [
         {
             "name": "postgres-ca",
@@ -726,19 +738,33 @@ class Target:
         require(namespace.get("metadata", {}).get("name") == self.namespace, "namespace differs")
 
     def rendered(self) -> tuple[str, list[dict[str, Any]], str]:
+        requested = os.environ.get("DEPLOY_IMAGE_REF", "")
+        if self.configuration["mode"] == "flux":
+            require(bool(QA_IMAGE.fullmatch(requested)), "select the immutable reviewed QA image")
+            # Flux applies the overlay at the bundle's configuration revision.
+            text = lifecycle.release_render(
+                self,
+                lambda overlay: run(
+                    [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(overlay)]
+                ),
+            )
+            items = validate_render(self.environment, text)
+            container = resource(items, "Deployment", self.deployment)["spec"]["template"]["spec"][
+                "containers"
+            ][0]
+            container["image"] = lifecycle.release_image(self)
+            require(container["image"] == requested, "QA image differs from the reviewed release")
+            text = yaml.safe_dump_all(items, explicit_start=True, sort_keys=False)
+            return text, items, requested
         text = render(self.environment)
         items = validate_render(self.environment, text)
         deployment = resource(items, "Deployment", self.deployment)
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
-        requested = os.environ.get("DEPLOY_IMAGE_REF", "")
-        if self.environment == "local-dev":
-            require(
-                bool(LOCAL_IMAGE.fullmatch(requested))
-                and not requested.endswith("." + PLACEHOLDER_VERSION[4:]),
-                "select the exact local Document image for the source revision",
-            )
-        else:
-            require(not requested, "DEPLOY_IMAGE_REF is direct-local only")
+        require(
+            bool(LOCAL_IMAGE.fullmatch(requested))
+            and not requested.endswith("." + PLACEHOLDER_VERSION[4:]),
+            "select the exact local Document image for the source revision",
+        )
         if requested:
             version = "git-" + requested.rsplit(".", 1)[1]
             deployment["spec"]["template"]["spec"]["containers"][0]["image"] = requested
@@ -1249,14 +1275,43 @@ def stop(target: Target, _items: list[dict[str, Any]]) -> None:
     raise DeploymentError("Document stop exceeded 90 seconds")
 
 
-def validate_qa_aggregate(resources: Any) -> None:
-    require(isinstance(resources, list), "QA service aggregate resources are invalid")
+def qa_release_ownership() -> None:
+    """Require Document's QA workload to be owned only by its release bundle."""
+    resources = yaml.safe_load((ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text())[
+        "resources"
+    ]
     require(
-        all(isinstance(resource, str) for resource in resources),
+        isinstance(resources, list) and all(isinstance(item, str) for item in resources),
         "QA service aggregate resources are invalid",
     )
-    require(resources.count("./document") == 1, "Go Document must be active exactly once")
     require(resources.count("./document/legacy") == 0, "Java Document must not be active")
+    require(
+        "./document" not in resources
+        and not [item for item in resources if item.startswith("./document/")],
+        "shared QA ownership must not activate Document",
+    )
+    flux_resources = yaml.safe_load((ROOT / "k8s/flux/qa/kustomization.yaml").read_text())[
+        "resources"
+    ]
+    require(
+        flux_resources.count("./releases/document/release.yaml") == 1,
+        "QA Document release owner must be included exactly once",
+    )
+    bundle = list(
+        yaml.safe_load_all((ROOT / "k8s/flux/qa/releases/document/release.yaml").read_text())
+    )
+    owners = [item for item in bundle if item.get("kind") == "Kustomization"]
+    sources = [item for item in bundle if item.get("kind") == "GitRepository"]
+    require(
+        len(bundle) == 2
+        and len(owners) == 1
+        and len(sources) == 1
+        and owners[0]["metadata"]["name"] == "qa-document-api"
+        and owners[0]["spec"]["sourceRef"]
+        == {"kind": "GitRepository", "name": sources[0]["metadata"]["name"]}
+        and not owners[0]["spec"].get("dependsOn"),
+        "QA Document release bundle must contain one source and its API owner",
+    )
 
 
 def validate_legacy_identity(environment: str) -> None:
@@ -1382,12 +1437,14 @@ def main(argv: list[str] | None = None) -> int:
         if arguments[0] == "render":
             sys.stdout.write(text)
     if arguments[0] == "check":
-        qa_root = yaml.safe_load((ROOT / "k8s/overlays/qa/svc/kustomization.yaml").read_text())
-        validate_qa_aggregate(qa_root.get("resources"))
+        qa_release_ownership()
         for environment in ("local-dev", "qa"):
             validate_legacy_identity(environment)
             validate_ordinary_gateway_route(environment)
-        print("document-deployment-check: local-dev/QA renders and legacy separation passed")
+        print(
+            "document-deployment-check: local-dev/QA renders, QA release ownership "
+            "and legacy separation passed"
+        )
     return 0
 
 

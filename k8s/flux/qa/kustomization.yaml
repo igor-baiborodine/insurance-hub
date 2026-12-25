@@ -9,3 +9,4 @@ resources:
   - ./releases/payment/release.yaml
   - ./releases/policy-search/release.yaml
   - ./releases/dashboard/release.yaml
+  - ./releases/document/release.yaml
