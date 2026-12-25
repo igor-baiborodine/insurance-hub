@@ -273,6 +273,7 @@ Outside `development`, the version must be `git-` plus 12 lowercase hexadecimal 
 least one nonzero character. Enabled telemetry requires explicit environment, version and instance
 values; each deployed instance should receive its unique platform identity.
 Deployments set the recorded environment, source-derived version and Pod UID instance identity.
+See the [service identity guide](../../docs/go-implementation/service-identity.md).
 
 Logs are JSON with UTC timestamps and `service_namespace`, `service_name`, `service_version`,
 `service_instance_id`, `deployment_environment_name`, and `service_implementation`. Valid logging

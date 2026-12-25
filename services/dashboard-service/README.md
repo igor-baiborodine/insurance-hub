@@ -102,7 +102,7 @@ value.
 
 | Group | Settings and accepted behavior |
 | --- | --- |
-| Identity | `SERVICE_NAME=dashboard-service`, `SERVICE_NAMESPACE=insurance-hub`, `IMPLEMENTATION=go`, `SERVICE_VERSION`, `SERVICE_INSTANCE_ID`, `DEPLOYMENT_ENVIRONMENT` |
+| Identity | `SERVICE_NAME=dashboard-service`, `SERVICE_NAMESPACE=insurance-hub`, `IMPLEMENTATION=go`, `SERVICE_VERSION`, `SERVICE_INSTANCE_ID`, `DEPLOYMENT_ENVIRONMENT`; see the [service identity guide](../../docs/go-implementation/service-identity.md) |
 | Listeners | `HTTP_ADDR=127.0.0.1:8080`, `GRPC_ADDR=127.0.0.1:9090`, `HEALTH_ADDR=127.0.0.1:8081`; nonzero values must be distinct |
 | Request and probes | `REQUEST_TIMEOUT=8s`, `PROBE_TIMEOUT=2s`, `STARTUP_TIMEOUT=10s`, `SHUTDOWN_TIMEOUT=10s`; startup and its first group assignment wait are bounded by `STARTUP_TIMEOUT` |
 | HTTP limits | Header/body `16384`/`4096` bytes; read-header/read/write/idle `5s`/`10s`/`10s`/`30s` |

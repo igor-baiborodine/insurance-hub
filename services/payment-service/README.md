@@ -271,7 +271,8 @@ Identity values use 1–128 ASCII letters, digits, dots, underscores or hyphens.
 the only environment exempt from canonical-version validation. Enabled telemetry requires explicit
 non-development environment/version/instance values and rejects the `local-` instance prefix.
 Kubernetes deployments use the Downward API to inject Pod `metadata.uid`; the existing release
-process derives the matching canonical version from verified full source. See [QA release verification](deployment-runbook.md#flux-owned-qa).
+process derives the matching canonical version from verified full source. See the
+[service identity guide](../../docs/go-implementation/service-identity.md) and [QA release verification](deployment-runbook.md#flux-owned-qa).
 
 Logs are JSON with UTC timestamps and `service_namespace`, `service_name`, `service_version`,
 `service_instance_id`, `deployment_environment_name`, and `service_implementation`. Valid logging
