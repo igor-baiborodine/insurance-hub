@@ -195,7 +195,17 @@
           "namespace": "local-dev-all",
           "dataNamespace": "local-dev-all",
           "overlay": "k8s/overlays/local-dev/svc/document",
-          "kindCluster": "local-dev-insurance-hub"
+          "kindCluster": "local-dev-insurance-hub",
+          "resourceAdministration": {
+            "postgresCluster": "local-dev-postgres-document",
+            "postgresHost": "local-dev-postgres-document-rw.local-dev-all.svc.cluster.local",
+            "minioNamespace": "local-dev-minio-document",
+            "minioTenant": "local-dev-minio-document",
+            "minioEndpoint": "http://minio.local-dev-minio-document.svc.cluster.local:80",
+            "jsreportService": "local-dev-jsreport",
+            "kafkaCluster": "local-dev-kafka",
+            "kafkaPublicCASecret": "local-dev-kafka-cluster-ca-cert"
+          }
         },
         "qa": {
           "mode": "flux",
@@ -210,6 +220,16 @@
             "bundle": "k8s/flux/qa/releases/document/release.yaml",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "DOCUMENT_SERVICE_VERSION"
+          },
+          "resourceAdministration": {
+            "postgresCluster": "qa-postgres-document",
+            "postgresHost": "qa-postgres-document-rw.qa-data.svc.cluster.local",
+            "minioNamespace": "qa-minio-document",
+            "minioTenant": "qa-minio-document",
+            "minioEndpoint": "https://minio.qa-minio-document.svc.cluster.local:443",
+            "jsreportService": "qa-jsreport",
+            "kafkaCluster": "qa-kafka",
+            "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert"
           }
         }
       }

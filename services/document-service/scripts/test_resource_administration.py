@@ -14,10 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import resource_administration as resources  # noqa: E402
 
 
-def test_confirmation_rejected_before_target_contact(monkeypatch, capsys):
+@pytest.mark.parametrize("confirmation", [None, "ensure-local-dev-document-resources"])
+def test_confirmation_rejected_before_target_contact(monkeypatch, capsys, confirmation):
     # given
     monkeypatch.setenv("DOCUMENT_RESOURCE_ENV", "qa")
     monkeypatch.delenv("DOCUMENT_RESOURCE_CONFIRM", raising=False)
+    if confirmation is not None:
+        monkeypatch.setenv("DOCUMENT_RESOURCE_CONFIRM", confirmation)
 
     def forbidden(*_args):
         raise AssertionError("target contacted without confirmation")
@@ -591,17 +594,126 @@ def test_kafka_trust_rejects_drift_and_creates_only_owned_secret():
         resources.kafka_trust(manager)
 
 
-def test_wrong_explicit_target_rejected_before_contact(monkeypatch):
+TARGETS = {
+    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
+    "qa": ("qa-insurance-hub", "qa-svc", "qa-data"),
+}
+
+
+def operator_inputs(environment: str) -> dict[str, str]:
+    context, namespace, data_namespace = TARGETS[environment]
+    return {
+        "DOCUMENT_RESOURCE_ENV": environment,
+        "DOCUMENT_RESOURCE_CONTEXT": context,
+        "DOCUMENT_RESOURCE_SVC_NS": namespace,
+        "DOCUMENT_RESOURCE_DATA_NS": data_namespace,
+    }
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_catalog_target_selects_coordinates_and_secret_names(environment):
     # given
-    monkeypatch.setenv("DOCUMENT_RESOURCE_CONTEXT", "kind-local-dev-insurance-hub")
+    selected = resources.resource_target(resources.ROOT, "document", operator_inputs(environment))
+    manager = object.__new__(resources.Kubernetes)
+
+    # when
+    manager.select(selected)
+
+    # then
+    data_namespace = TARGETS[environment][2]
+    assert (manager.context, manager.svc_ns, manager.data_ns) == (
+        TARGETS[environment][0],
+        TARGETS[environment][1],
+        data_namespace,
+    )
+    assert manager.cluster == f"{environment}-postgres-document"
+    assert manager.host == f"{environment}-postgres-document-rw.{data_namespace}.svc.cluster.local"
+    assert manager.minio_ns == manager.minio_tenant == f"{environment}-minio-document"
+    assert manager.endpoint == (
+        "https://minio.qa-minio-document.svc.cluster.local:443"
+        if environment == "qa"
+        else "http://minio.local-dev-minio-document.svc.cluster.local:80"
+    )
+    assert manager.jsreport_service == f"{environment}-jsreport"
+    assert manager.kafka_source_secret == f"{environment}-kafka-cluster-ca-cert"
+    assert manager.kafka_ca_secret == f"{environment}-document-kafka-ca"
+    assert manager.target_secret == f"{environment}-document-postgres-admin-target"
+    assert manager.secret_name("writer") == f"{environment}-document-postgres-writer-creds"
+    assert manager.secret_name("minio-reader") == f"{environment}-document-minio-reader-creds"
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("DOCUMENT_RESOURCE_ENV", "staging"),
+        ("DOCUMENT_RESOURCE_CONTEXT", "kind-local-dev-insurance-hub"),
+        ("DOCUMENT_RESOURCE_SVC_NS", "qa-data"),
+        ("DOCUMENT_RESOURCE_DATA_NS", "qa-svc"),
+    ],
+)
+def test_wrong_explicit_target_rejected_before_contact(monkeypatch, variable, value):
+    # given
+    for name, setting in (operator_inputs("qa") | {variable: value}).items():
+        monkeypatch.setenv(name, setting)
+
+    def forbidden(*_args):
+        raise AssertionError("wrong target contacted")
+
+    monkeypatch.setattr(resources, "Kubernetes", forbidden)
+
+    # when / then
+    with pytest.raises(ValueError, match=variable):
+        resources.resource_target(resources.ROOT, "document", resources.os.environ)
+    assert resources.main(["inspect"]) == 1
+
+
+def test_migration_requires_its_own_confirmation_before_target_selection(monkeypatch, tmp_path):
+    # given the former resource confirmation for a schema mutation
+    binary = tmp_path / "migrate"
+    binary.write_text("")
+    for name, setting in operator_inputs("qa").items():
+        monkeypatch.setenv(name, setting)
+    monkeypatch.setenv("DOCUMENT_MIGRATOR", str(binary))
+    monkeypatch.setenv("DOCUMENT_MIGRATION_OPERATION", "migrate")
+    monkeypatch.setenv("DOCUMENT_RESOURCE_CONFIRM", "migrate-qa-document-schema")
+    monkeypatch.delenv("DOCUMENT_MIGRATION_CONFIRM", raising=False)
+
+    def forbidden(*_args):
+        raise AssertionError("target selected without confirmation")
+
+    monkeypatch.setattr(resources, "resource_target", forbidden)
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="confirmation"):
+        resources.migration(resources.Commands())
+
+
+def test_migration_target_must_match_the_catalog_before_contact(tmp_path):
+    # given an enrollment marker for another cluster
+    marker = tmp_path / "target.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "environment": "qa",
+                "context": "qa-insurance-hub",
+                "dataNamespace": "qa-data",
+                "cluster": "qa-postgres-other",
+            }
+        )
+    )
+    marker.chmod(0o600)
+    selected = resources.resource_target(resources.ROOT, "document", operator_inputs("qa"))
 
     class NoContact:
         def run(self, *_args, **_kwargs):
             raise AssertionError("wrong target contacted")
 
     # when / then
-    with pytest.raises(resources.ResourceError, match="target mismatch"):
-        resources.Kubernetes("qa", NoContact())
+    with (
+        pytest.raises(resources.ResourceError, match="enrolled platform coordinates"),
+        resources.migration_database_forward(NoContact(), marker, selected),
+    ):
+        pass
 
 
 def test_failed_child_cannot_leak_input(monkeypatch, capsys):

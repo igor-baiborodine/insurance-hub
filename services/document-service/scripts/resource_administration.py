@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-"""Guarded Document PostgreSQL/MinIO administration; never imported by the API."""
+"""Guarded Document PostgreSQL/MinIO administration; never imported by the API.
+
+Run through `make -C services/document-service resource-{inspect,ensure,verify}` or `migration`.
+The operator selects the target explicitly, and each coordinate must equal the service catalog:
+
+    DOCUMENT_RESOURCE_ENV        local-dev or qa
+    DOCUMENT_RESOURCE_CONTEXT    Kubernetes context
+    DOCUMENT_RESOURCE_SVC_NS     Document workload namespace
+    DOCUMENT_RESOURCE_DATA_NS    CloudNativePG and Kafka namespace
+    DOCUMENT_RESOURCE_CONFIRM    ensure only: ensure-<environment>-document-resources
+    DOCUMENT_MIGRATION_CONFIRM   migrate only: migrate-<environment>-document-schema
+
+The PostgreSQL, MinIO, JSReport and Kafka coordinates come from the target's
+`resourceAdministration` catalog block, and the managed Secret names follow
+`<environment>-document-<dependency>-<access>-creds`, `<environment>-document-kafka-ca` and
+`<environment>-document-postgres-admin-target`.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +40,11 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from scripts.go.service.configuration import (  # noqa: E402
+    ResourceTarget,
+    require_resource_confirmation,
+    resource_target,
+)
 from scripts.go.service.tooling_process import run_cli  # noqa: E402
 from scripts.python.process_runner import (  # noqa: E402
     CommandError,
@@ -33,10 +54,6 @@ from scripts.python.process_runner import (  # noqa: E402
 )
 
 SERVICE = Path(__file__).resolve().parents[1]
-ENVIRONMENTS = {
-    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
-    "qa": ("qa-insurance-hub", "qa-data", "qa-svc"),
-}
 ROLES = ("go_document_reader", "go_document_migrator", "go_document_writer")
 ROLE_COMPONENTS = ("reader", "migrator", "writer")
 ATTRIBUTES = {
@@ -150,13 +167,13 @@ def local_migration_url(source: Path, ca: Path, port: int):
 
 
 @contextmanager
-def migration_database_forward(commands: Commands, target_path: Path):
+def migration_database_forward(commands: Commands, target_path: Path, selected: ResourceTarget):
     target = json.loads(protected_file(target_path))
     require(
-        target.get("environment") in ENVIRONMENTS
-        and target.get("context") == ENVIRONMENTS[target["environment"]][0]
-        and target.get("dataNamespace") == ENVIRONMENTS[target["environment"]][1]
-        and target.get("cluster") == f"{target['environment']}-postgres-document",
+        target.get("environment") == selected.environment
+        and target.get("context") == selected.context
+        and target.get("dataNamespace") == selected.data_namespace
+        and target.get("cluster") == selected.coordinate("postgresCluster"),
         "migration target differs from the enrolled platform coordinates",
     )
     cluster = json.loads(
@@ -335,36 +352,9 @@ def role_sql(passwords: dict[str, str], existing: set[str], target: dict) -> str
 
 
 class Kubernetes:
-    def __init__(self, environment: str, commands: Commands):
-        require(environment in ENVIRONMENTS, "DOCUMENT_RESOURCE_ENV must be local-dev or qa")
+    def __init__(self, target: ResourceTarget, commands: Commands):
         self.commands = commands
-        self.environment = environment
-        self.context, self.data_ns, self.svc_ns = ENVIRONMENTS[environment]
-        self.cluster = f"{environment}-postgres-document"
-        self.host = f"{self.cluster}-rw.{self.data_ns}.svc.cluster.local"
-        self.minio_ns = f"{environment}-minio-document"
-        self.endpoint = f"{'https' if environment == 'qa' else 'http'}://minio.{self.minio_ns}.svc.cluster.local:{443 if environment == 'qa' else 80}"
-        self.jsreport_endpoint = (
-            f"http://{environment}-jsreport.{self.svc_ns}.svc.cluster.local:5488"
-        )
-        self.kafka_cluster = f"{environment}-kafka"
-        self.kafka_source_secret = f"{self.kafka_cluster}-cluster-ca-cert"
-        self.kafka_ca_secret = f"{environment}-document-kafka-ca"
-        required = {
-            "CONTEXT": self.context,
-            "DATA_NS": self.data_ns,
-            "SVC_NS": self.svc_ns,
-            "CLUSTER": self.cluster,
-            "DB_HOST": self.host,
-            "MINIO_NS": self.minio_ns,
-            "MINIO_ENDPOINT": self.endpoint,
-            "JSREPORT_ENDPOINT": self.jsreport_endpoint,
-        }
-        for key, value in required.items():
-            require(
-                os.environ.get(f"DOCUMENT_RESOURCE_{key}") == value,
-                f"explicit DOCUMENT_RESOURCE_{key} target mismatch",
-            )
+        self.select(target)
         for ns in {self.data_ns, self.svc_ns, self.minio_ns}:
             self.kube("get", "namespace", ns, "-o", "name")
         cluster = json.loads(
@@ -384,17 +374,14 @@ class Kubernetes:
             "database primary identity/readiness mismatch",
         )
         tenant = json.loads(
-            self.kube(
-                "-n", self.minio_ns, "get", "tenant", f"{environment}-minio-document", "-o", "json"
-            )
+            self.kube("-n", self.minio_ns, "get", "tenant", self.minio_tenant, "-o", "json")
         )
         expected_image = "cgr.dev/chainguard/minio@sha256:7ad2a5efd83f0ca1b8e00af9f7ec7fc3ff977c38ed29b942b0c47460ad2f8f3e"
-        self.minio_admin_secret = f"{self.minio_ns}-storage-config"
         tenant_metadata = tenant.get("metadata", {})
         configuration = tenant.get("spec", {}).get("configuration", {})
         require(
             tenant.get("kind") == "Tenant"
-            and tenant_metadata.get("name") == f"{environment}-minio-document"
+            and tenant_metadata.get("name") == self.minio_tenant
             and tenant_metadata.get("namespace") == self.minio_ns
             and isinstance(configuration, dict)
             and configuration.get("name") == self.minio_admin_secret
@@ -406,15 +393,15 @@ class Kubernetes:
         )
         service_metadata = service.get("metadata", {})
         service_spec = service.get("spec", {})
-        expected_port = 443 if environment == "qa" else 80
-        expected_port_name = "https-minio" if environment == "qa" else "http-minio"
+        endpoint = urlsplit(self.endpoint)
+        expected_port = endpoint.port
+        expected_port_name = f"{endpoint.scheme}-minio"
         require(
             service.get("kind") == "Service"
             and service_metadata.get("name") == "minio"
             and service_metadata.get("namespace") == self.minio_ns
             and service_spec.get("type") == "ClusterIP"
-            and service_spec.get("selector")
-            == {"v1.min.io/tenant": f"{environment}-minio-document"}
+            and service_spec.get("selector") == {"v1.min.io/tenant": self.minio_tenant}
             and any(
                 item.get("name") == expected_port_name
                 and item.get("protocol", "TCP") == "TCP"
@@ -431,7 +418,7 @@ class Kubernetes:
                 "get",
                 "pods",
                 "-l",
-                f"v1.min.io/tenant={environment}-minio-document",
+                f"v1.min.io/tenant={self.minio_tenant}",
                 "-o",
                 "json",
             )
@@ -449,7 +436,24 @@ class Kubernetes:
             ),
             "MinIO running image/readiness differs from accepted target",
         )
-        self.target_secret = f"{environment}-document-postgres-admin-target"
+
+    def select(self, target: ResourceTarget) -> None:
+        """Take the catalog-checked coordinates and derive the managed Secret names."""
+        self.environment = target.environment
+        self.context = target.context
+        self.data_ns = target.data_namespace
+        self.svc_ns = target.namespace
+        self.cluster = target.coordinate("postgresCluster")
+        self.host = target.coordinate("postgresHost")
+        self.minio_ns = target.coordinate("minioNamespace")
+        self.minio_tenant = target.coordinate("minioTenant")
+        self.endpoint = target.coordinate("minioEndpoint")
+        self.jsreport_service = target.coordinate("jsreportService")
+        self.kafka_cluster = target.coordinate("kafkaCluster")
+        self.kafka_source_secret = target.coordinate("kafkaPublicCASecret")
+        self.kafka_ca_secret = target.trust_secret("kafka")
+        self.target_secret = target.enrollment_secret()
+        self.minio_admin_secret = f"{self.minio_ns}-storage-config"
 
     def kube(self, *args: str, text: str | None = None) -> str:
         return self.commands.run(
@@ -711,7 +715,7 @@ class Kubernetes:
                 "-n",
                 self.svc_ns,
                 "port-forward",
-                f"service/{self.environment}-jsreport",
+                f"service/{self.jsreport_service}",
                 f"{port}:5488",
                 "--address=127.0.0.1",
             ],
@@ -1538,9 +1542,11 @@ def migration(commands: Commands) -> None:
     env = os.environ.get("DOCUMENT_RESOURCE_ENV", "")
     if operation == "migrate":
         require(
-            os.environ.get("DOCUMENT_RESOURCE_CONFIRM") == f"migrate-{env}-document-schema",
+            bool(env)
+            and os.environ.get("DOCUMENT_MIGRATION_CONFIRM") == f"migrate-{env}-document-schema",
             "schema mutation confirmation missing",
         )
+    selected = resource_target(ROOT, "document", os.environ)
     paths = {
         flag: Path(os.environ.get(setting, ""))
         for flag, setting in (
@@ -1552,7 +1558,7 @@ def migration(commands: Commands) -> None:
     for path in paths.values():
         protected_file(path)
     with (
-        migration_database_forward(commands, paths["target-file"]) as port,
+        migration_database_forward(commands, paths["target-file"], selected) as port,
         local_migration_url(paths["database-url-file"], paths["ca-file"], port) as url,
     ):
         args = [
@@ -1560,9 +1566,9 @@ def migration(commands: Commands) -> None:
             "--operation",
             operation,
             "--environment",
-            env,
+            selected.environment,
             "--context",
-            os.environ.get("DOCUMENT_RESOURCE_CONTEXT", ""),
+            selected.context,
         ]
         effective_paths = {**paths, "database-url-file": url}
         for flag, path in effective_paths.items():
@@ -1579,15 +1585,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "migration":
             migration(commands)
         else:
-            env = os.environ.get("DOCUMENT_RESOURCE_ENV", "")
             if args.action == "ensure":
-                require(
-                    env in ENVIRONMENTS
-                    and os.environ.get("DOCUMENT_RESOURCE_CONFIRM")
-                    == f"ensure-{env}-document-resources",
-                    "resource mutation confirmation missing",
-                )
-            manager = Kubernetes(env, commands)
+                require_resource_confirmation("document", "ensure", os.environ)
+            manager = Kubernetes(resource_target(ROOT, "document", os.environ), commands)
             with manager.minio() as minio, manager.jsreport() as jsreport:
                 execute_action(args.action, manager, minio, jsreport)
         return 0

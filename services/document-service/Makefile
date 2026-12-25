@@ -345,10 +345,13 @@ build-event-integration-test: ## Build the owned Kafka worker smoke outside the 
 	GOWORK=off $(GO) test -mod=readonly -tags=integration -c \
 		-o "$(EVENT_TEST_OUTPUT)" ./internal/testing
 
-migration: python-runtime-check ## Run migrate/status/version with explicit protected inputs
+migration: python-runtime-check ## Run DOCUMENT_MIGRATION_OPERATION=migrate|status|version against the enrolled Document target
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
 		"$(PYTHON)" scripts/resource_administration.py migration
 
+resource-inspect: ## Inspect Document PostgreSQL, MinIO, JSReport and Kafka trust resources without mutation
+resource-ensure: ## Ensure Document roles, buckets, template, enrollment and workload Secrets (confirmed)
+resource-verify: ## Verify Document grants, MinIO access, template and Kafka trust
 resource-inspect resource-ensure resource-verify: python-runtime-check
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
 		KUBECTL="$(KUBECTL)" "$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
