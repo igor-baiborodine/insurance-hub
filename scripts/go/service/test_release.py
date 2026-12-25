@@ -297,6 +297,19 @@ def test_bundle_target_requires_its_runtime_version_substitution(
     assert not (tmp_path / "k8s/flux").exists()
 
 
+@pytest.mark.parametrize("service", ["pricing", "product"])
+def test_direct_target_identifies_its_local_initialization_release(service: str) -> None:
+    # given the committed catalog and local-dev overlays
+    root = Path(__file__).resolve().parents[3]
+
+    # when
+    identified = release.service_release(root, service, "local-dev", SOURCE_COMMIT, IMAGE_DIGEST)
+
+    # then the local initialization Job has a release identity without a Flux substitution
+    assert identified.source_commit == SOURCE_COMMIT
+    assert identified.release_id
+
+
 def test_release_rejects_an_overlay_placeholder_without_a_bundle_substitution(
     tmp_path: Path,
 ) -> None:

@@ -77,10 +77,14 @@ def source_version(source_commit: str) -> str:
     return f"git-{source_commit[:12]}"
 
 
-def runtime_version_variable(root: Path, target: dict) -> str:
-    variable = target["flux"]["runtimeVersionVariable"]
+def runtime_version_variable(root: Path, target: dict) -> str | None:
     overlay = checkout_path(root, target["overlay"]) / "kustomization.yaml"
     placeholders = set(re.findall(r"\$\{([A-Z][A-Z0-9_]{0,63})\}", overlay.read_text()))
+    if "flux" not in target:
+        # A direct target's guarded deployment injects the runtime version itself.
+        require(not placeholders, "direct target overlay has an unresolved release variable")
+        return None
+    variable = target["flux"]["runtimeVersionVariable"]
     require(
         placeholders == {variable},
         "target overlay and runtime version substitution must use the same variable",
