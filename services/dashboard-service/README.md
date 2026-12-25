@@ -210,8 +210,11 @@ Kafka trust Secret and, in QA, the Elasticsearch trust Secret. Ensure creates th
 mapping, roles and trust only when absent, preserves compatible populated state and stored
 credentials, and rejects foreign ownership or incompatible state. `resource-rotate` is the explicit
 reader rotation and the recovery path when the reader identity exists without its workload Secret.
-Each mutation requires the environment-specific `DASHBOARD_RESOURCE_CONFIRM` value documented in
-the [deployment runbook](deployment-runbook.md). The targets never seed documents, print
+The operator selects the target with `DASHBOARD_RESOURCE_ENV`, `_CONTEXT`, `_SVC_NS` and
+`_DATA_NS`, each equal to the catalog target, and each mutation requires
+`DASHBOARD_RESOURCE_CONFIRM=<operation>-<environment>-dashboard-resources`, as documented in the
+[deployment runbook](deployment-runbook.md). `resource-test-fast` runs the guard tests with fake
+adapters. The targets never seed documents, print
 credentials or place credentials on a host command line. Every operation requires the infra-owned
 `policy-registered` `KafkaTopic`, Ready and equal to the environment's Kafka overlay manifest, and
 never creates it: provision the topic with `make kafka-topics-deploy`.

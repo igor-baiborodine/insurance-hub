@@ -16,79 +16,17 @@ from scripts.python.process_runner import CommandError
 def environment(name: str = "local-dev") -> dict[str, str]:
     local = name == "local-dev"
     return {
-        "DEPLOY_ENV": name,
-        "DEPLOY_CONTEXT": "kind-local-dev-insurance-hub" if local else "qa-insurance-hub",
-        "DEPLOY_SVC_NS": "local-dev-all" if local else "qa-svc",
-        "DEPLOY_DATA_NS": "local-dev-all" if local else "qa-data",
-    }
-
-
-def record() -> dict[str, object]:
-    return {
-        "environments": ["local-dev", "qa"],
-        "registrationAdministration": {
-            "owner": "dashboard",
-            "asset": "services/dashboard-service/internal/administration/registration.json",
-            "index": "policy_stats",
-            "readerRole": "go_dashboard_reader",
-            "readerUser": "go_dashboard_reader",
-            "writerRole": "go_dashboard_writer",
-            "writerUser": "go_dashboard_writer",
-            "registeredTopic": "policy-registered",
-            "consumerGroup": "dashboard-service",
-        },
-    }
-
-
-def target(name: str = "local-dev") -> dict[str, object]:
-    local = name == "local-dev"
-    prefix = name
-    common = {
-        "service": f"{prefix}-elasticsearch-es-http",
-        "adminSecret": f"{prefix}-elasticsearch-es-elastic-user",
-        "publicCASecret": "" if local else "qa-elasticsearch-es-http-certs-public",
-        "serverName": "" if local else "qa-elasticsearch-es-http.qa-data.svc",
-        "kafkaCluster": f"{prefix}-kafka",
-        "kafkaBootstrap": (
-            "local-dev-kafka-kafka-bootstrap:9093"
-            if local
-            else "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
-        ),
-        "kafkaPublicCASecret": f"{prefix}-kafka-cluster-ca-cert",
-        "kafkaReplicas": 1 if local else 3,
-    }
-    return {
-        "context": "kind-local-dev-insurance-hub" if local else "qa-insurance-hub",
-        "namespace": "local-dev-all" if local else "qa-svc",
-        "dataNamespace": "local-dev-all" if local else "qa-data",
-        "registrationAdministration": common
-        | {
-            "readerSecret": f"{prefix}-dashboard-elasticsearch-reader-creds",
-            "writerSecret": f"{prefix}-dashboard-elasticsearch-writer-creds",
-            "kafkaWorkloadCASecret": f"{prefix}-dashboard-kafka-ca",
-            "elasticsearchCASecret": "" if local else "qa-dashboard-elasticsearch-ca",
-        },
+        "DASHBOARD_RESOURCE_ENV": name,
+        "DASHBOARD_RESOURCE_CONTEXT": "kind-local-dev-insurance-hub"
+        if local
+        else "qa-insurance-hub",
+        "DASHBOARD_RESOURCE_SVC_NS": "local-dev-all" if local else "qa-svc",
+        "DASHBOARD_RESOURCE_DATA_NS": "local-dev-all" if local else "qa-data",
     }
 
 
 @pytest.mark.parametrize("name", ["local-dev", "qa"])
-def test_target_selects_only_ordinary_registration_secrets(name: str) -> None:
-    with (
-        patch.dict(os.environ, environment(name), clear=True),
-        patch.object(administration, "service_record", return_value=record()),
-        patch.object(administration, "target_record", return_value=target(name)),
-    ):
-        selected = administration.Target()
-    assert selected.reader_secret == f"{name}-dashboard-elasticsearch-reader-creds"
-    assert selected.writer_secret == f"{name}-dashboard-elasticsearch-writer-creds"
-    assert selected.kafka_ca_secret == f"{name}-dashboard-kafka-ca"
-    assert selected.elasticsearch_ca_secret == (
-        "" if name == "local-dev" else "qa-dashboard-elasticsearch-ca"
-    )
-
-
-@pytest.mark.parametrize("name", ["local-dev", "qa"])
-def test_catalog_target_uses_the_service_first_secret_names(name: str) -> None:
+def test_catalog_target_derives_the_service_first_secret_names(name: str) -> None:
     # given the committed catalog
     with patch.dict(os.environ, environment(name), clear=True):
         # when
@@ -100,13 +38,58 @@ def test_catalog_target_uses_the_service_first_secret_names(name: str) -> None:
         f"{name}-dashboard-elasticsearch-writer-creds",
         f"{name}-dashboard-kafka-ca",
     )
+    assert selected.elasticsearch_ca_secret == (
+        "" if name == "local-dev" else "qa-dashboard-elasticsearch-ca"
+    )
+    assert (selected.kafka_cluster, selected.kafka_replicas) == (
+        f"{name}-kafka",
+        1 if name == "local-dev" else 3,
+    )
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("DASHBOARD_RESOURCE_ENV", "staging"),
+        ("DASHBOARD_RESOURCE_CONTEXT", "kind-local-dev-insurance-hub"),
+        ("DASHBOARD_RESOURCE_SVC_NS", "local-dev-all"),
+        ("DASHBOARD_RESOURCE_DATA_NS", "qa-svc"),
+    ],
+)
+def test_target_rejects_coordinates_that_differ_from_the_catalog(variable: str, value: str) -> None:
+    # given
+    inputs = environment("qa") | {variable: value}
+
+    # when / then
+    with (
+        patch.dict(os.environ, inputs, clear=True),
+        pytest.raises(ValueError, match=variable),
+    ):
+        administration.Target()
+
+
+def test_target_ignores_the_deployment_inputs() -> None:
+    # given
+    inputs = {
+        "DEPLOY_ENV": "qa",
+        "DEPLOY_CONTEXT": "qa-insurance-hub",
+        "DEPLOY_SVC_NS": "qa-svc",
+        "DEPLOY_DATA_NS": "qa-data",
+    }
+
+    # when / then
+    with (
+        patch.dict(os.environ, inputs, clear=True),
+        pytest.raises(ValueError, match="DASHBOARD_RESOURCE_ENV is invalid"),
+    ):
+        administration.Target()
 
 
 def test_ensure_requires_confirmation_before_target_selection() -> None:
     with (
         patch.dict(os.environ, environment(), clear=True),
         patch.object(administration, "Target") as selected,
-        pytest.raises(administration.AdministrationError, match="DASHBOARD_RESOURCE_CONFIRM"),
+        pytest.raises(ValueError, match="DASHBOARD_RESOURCE_CONFIRM"),
     ):
         administration.execute("ensure")
     selected.assert_not_called()
@@ -128,24 +111,6 @@ def test_ensure_accepts_the_environment_resource_confirmation() -> None:
 
 
 def test_identities_follow_the_service_access_convention() -> None:
-    # given
-    setup = administration.service_record(administration.ROOT, "dashboard")[
-        "registrationAdministration"
-    ]
-
-    # when
-    identities = {
-        key: setup[key] for key in ("owner", "readerRole", "readerUser", "writerRole", "writerUser")
-    }
-
-    # then
-    assert identities == {
-        "owner": "dashboard",
-        "readerRole": "go_dashboard_reader",
-        "readerUser": "go_dashboard_reader",
-        "writerRole": "go_dashboard_writer",
-        "writerUser": "go_dashboard_writer",
-    }
     assert (administration.OWNER, administration.READER, administration.WRITER) == (
         "dashboard",
         "go_dashboard_reader",
@@ -472,7 +437,7 @@ def test_mutation_requires_its_own_confirmation_before_target_selection(operatio
     with (
         patch.dict(os.environ, confirmed, clear=True),
         patch.object(administration, "Target") as selected,
-        pytest.raises(administration.AdministrationError, match="DASHBOARD_RESOURCE_CONFIRM"),
+        pytest.raises(ValueError, match="DASHBOARD_RESOURCE_CONFIRM"),
     ):
         administration.execute(operation)
     selected.assert_not_called()

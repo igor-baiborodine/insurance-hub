@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""Inspect, ensure, verify and rotate the ordinary Dashboard resources."""
+"""Inspect, ensure, verify and rotate the Dashboard Elasticsearch and Kafka resources.
+
+Run through `make -C services/dashboard-service resource-{inspect,ensure,verify,rotate}`. The
+operator selects the target explicitly, and each coordinate must equal the service catalog:
+
+    DASHBOARD_RESOURCE_ENV      local-dev or qa
+    DASHBOARD_RESOURCE_CONTEXT  Kubernetes context
+    DASHBOARD_RESOURCE_SVC_NS   Dashboard workload namespace
+    DASHBOARD_RESOURCE_DATA_NS  Elasticsearch and Kafka namespace
+    DASHBOARD_RESOURCE_CONFIRM  ensure or rotate only: <operation>-<environment>-dashboard-resources
+
+The dependency coordinates come from the target's `resourceAdministration` catalog block, and the
+workload Secret names follow `<environment>-dashboard-<dependency>-<access>-creds` and
+`<environment>-dashboard-<dependency>-ca`.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +32,10 @@ ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import administration as shared  # noqa: E402
-from scripts.go.service.configuration import service_record, target_record  # noqa: E402
+from scripts.go.service.configuration import (  # noqa: E402
+    require_resource_confirmation,
+    resource_target,
+)
 from scripts.python.process_runner import CommandError  # noqa: E402
 
 OWNER = "dashboard"
@@ -108,60 +125,25 @@ class Target:
     """Resolve exact catalog coordinates before read or mutation effects."""
 
     def __init__(self) -> None:
-        record = service_record(ROOT, "dashboard")
-        require(
-            record.get("registrationAdministration")
-            == {
-                "owner": OWNER,
-                "asset": "services/dashboard-service/internal/administration/registration.json",
-                "index": INDEX,
-                "readerRole": READER,
-                "readerUser": READER,
-                "writerRole": WRITER,
-                "writerUser": WRITER,
-                "registeredTopic": TOPIC,
-                "consumerGroup": GROUP,
-            },
-            "registration administration catalog contract differs",
+        selected = resource_target(ROOT, OWNER, os.environ)
+        self.environment = selected.environment
+        self.context = selected.context
+        self.namespace = selected.namespace
+        self.data_namespace = selected.data_namespace
+        self.elasticsearch_service = selected.coordinate("service")
+        self.admin_secret = selected.coordinate("adminSecret")
+        self.reader_secret = selected.credential_secret("elasticsearch", "reader")
+        self.writer_secret = selected.credential_secret("elasticsearch", "writer")
+        self.public_ca_secret = selected.coordinates.get("publicCASecret", "")
+        self.elasticsearch_ca_secret = (
+            selected.trust_secret("elasticsearch") if self.public_ca_secret else ""
         )
-        self.environment = os.environ.get("DEPLOY_ENV", "")
-        require(self.environment in record.get("environments", []), "DEPLOY_ENV is invalid")
-        selected = target_record(ROOT, record, self.environment)
-        for name, value in {
-            "DEPLOY_CONTEXT": selected["context"],
-            "DEPLOY_SVC_NS": selected["namespace"],
-            "DEPLOY_DATA_NS": selected["dataNamespace"],
-        }.items():
-            require(os.environ.get(name, "") == value, f"{name} differs from the catalog")
-        event = selected.get("registrationAdministration", {})
-        require(
-            event.get("readerSecret") == f"{self.environment}-dashboard-elasticsearch-reader-creds"
-            and event.get("writerSecret")
-            == f"{self.environment}-dashboard-elasticsearch-writer-creds"
-            and event.get("kafkaWorkloadCASecret") == f"{self.environment}-dashboard-kafka-ca"
-            and event.get("elasticsearchCASecret")
-            == (
-                ""
-                if self.environment == "local-dev"
-                else f"{self.environment}-dashboard-elasticsearch-ca"
-            ),
-            "registration Secret boundaries differ",
-        )
-        self.context = selected["context"]
-        self.namespace = selected["namespace"]
-        self.data_namespace = selected["dataNamespace"]
-        self.elasticsearch_service = event["service"]
-        self.admin_secret = event["adminSecret"]
-        self.reader_secret = event["readerSecret"]
-        self.writer_secret = event["writerSecret"]
-        self.public_ca_secret = event["publicCASecret"]
-        self.elasticsearch_ca_secret = event["elasticsearchCASecret"]
-        self.server_name = event["serverName"]
-        self.kafka_cluster = event["kafkaCluster"]
-        self.kafka_bootstrap = event["kafkaBootstrap"]
-        self.kafka_public_ca_secret = event["kafkaPublicCASecret"]
-        self.kafka_ca_secret = event["kafkaWorkloadCASecret"]
-        self.kafka_replicas = event["kafkaReplicas"]
+        self.server_name = selected.coordinates.get("serverName", "")
+        self.kafka_cluster = selected.coordinate("kafkaCluster")
+        self.kafka_bootstrap = selected.coordinate("kafkaBootstrap")
+        self.kafka_public_ca_secret = selected.coordinate("kafkaPublicCASecret")
+        self.kafka_ca_secret = selected.trust_secret("kafka")
+        self.kafka_replicas = selected.coordinate("kafkaReplicas")
         self.kubectl = os.environ.get("KUBECTL", "kubectl")
 
     run = shared.Target.run
@@ -856,12 +838,7 @@ def execute(operation: str) -> None:
         "unsupported registration operation",
     )
     if operation in {"ensure", "rotate"}:
-        environment = os.environ.get("DEPLOY_ENV", "")
-        require(
-            os.environ.get("DASHBOARD_RESOURCE_CONFIRM")
-            == f"{operation}-{environment}-dashboard-resources",
-            "DASHBOARD_RESOURCE_CONFIRM differs",
-        )
+        require_resource_confirmation(OWNER, operation, os.environ)
     definition = load_definition()["mapping"]
     target = Target()
     target.verify_boundary()
