@@ -572,7 +572,7 @@ verify both HTTP behavior and generated OpenAPI against the accepted fixtures.
 
 In the pilot implementation, both transports call the same `ListProducts` and `GetProduct`
 application use cases in process.
-The [HTTP mapper](../../../services/product-service/internal/http/mapper.go) owns legacy DTOs,
+The HTTP mapper owns legacy DTOs,
 presence and decimal rendering; the [gRPC mapper](../../../services/product-service/internal/grpc/mapper.go)
 owns protobuf values. Catalog business logic and PostgreSQL access are shared. Keeping these
 representations at their boundaries avoids coupling the legacy HTTP shape to protobuf evolution.
@@ -580,7 +580,7 @@ representations at their boundaries avoids coupling the legacy HTTP shape to pro
 The historical comparison was between direct HTTP handlers and a generated translation layer.
 The current repository composition uses the actual gRPC listener rather than in-process server
 registration, so the request traverses the required interceptors. Product's historical
-[compatibility listener](../../../services/product-service/internal/http/listener.go) handles
+compatibility listener handled
 malformed percent escapes because the standard HTTP parser otherwise rejects them with a
 plain-text error before invoking the handler. Choosing `net/http` does not remove that complexity.
 

@@ -41,10 +41,10 @@ For Go service deployment, inspect the [service catalog](../../scripts/go/servic
 and [dispatch interface](../../scripts/go/service/Makefile). Follow the selected module's README,
 Makefile, and linked deployment runbook for supported capabilities, tool bootstrap, target
 coordinates, and cleanup. For monitoring, inspect the selected service and environment records
-under [observability assets](../../k8s/observability). For database roles and related Secrets,
-follow the selected service's Makefile and owning runbook; use the
-[resource-administration guide](../../docs/go-implementation/dependency-resource-administration.md)
-when the service adopts that interface.
+under [observability assets](../../k8s/observability). For dependency roles, users, workload
+Secrets and trust, follow the shared `resource-*` interface in the
+[dependency resource administration guide](../../docs/go-implementation/dependency-resource-administration.md)
+and the selected service's runbook for its exact commands.
 
 A generic target name does not establish coverage for every service. Confirm that the selected
 capability, assets, probe, and test fixtures exist and exercise the affected service. Missing
