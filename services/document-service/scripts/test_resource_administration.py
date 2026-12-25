@@ -33,6 +33,27 @@ def test_confirmation_rejected_before_target_contact(monkeypatch, capsys, confir
     assert "failed" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_environment_confirmation_reaches_target_selection(monkeypatch, environment):
+    # given
+    monkeypatch.setenv("DOCUMENT_RESOURCE_ENV", environment)
+    monkeypatch.setenv("DOCUMENT_RESOURCE_CONFIRM", f"ensure-{environment}-document-resources")
+    selected = []
+
+    def selection(*_args):
+        selected.append(environment)
+        raise resources.ResourceError("stop after target selection")
+
+    monkeypatch.setattr(resources, "resource_target", selection)
+
+    # when
+    code = resources.main(["ensure"])
+
+    # then
+    assert code == 1
+    assert selected == [environment]
+
+
 def test_role_sql_preserves_owner_and_existing_credentials():
     # given
     target = {
