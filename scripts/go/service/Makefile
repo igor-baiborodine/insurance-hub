@@ -23,7 +23,6 @@ export SVC_NAME
 .PHONY: go-svc-image-build go-svc-image-check go-svc-deploy-render go-svc-deploy-check \
 	go-svc-deploy-preflight go-svc-deploy-status go-svc-image-load go-svc-deploy \
 	go-svc-deploy-verify go-svc-stop go-svc-deploy-test-tooling go-svc-deploy-smoke \
-	go-svc-reader-ensure go-svc-reader-verify go-svc-reader-rotate \
 	go-svc-dispatch-test go-svc-release-select go-svc-release-prepare go-svc-release-test go-svc-release-test-collect
 
 go-svc-image-build: python-runtime-check ## Build one cataloged Go service image. Usage: make go-svc-image-build SVC_NAME=<svc-name>
@@ -55,14 +54,10 @@ go-svc-image-load: ## Load the selected image into its configured Kind target
 go-svc-deploy: ## Apply the selected direct target with bounded rollout
 go-svc-deploy-verify: ## Verify selected Go resources, reader permissions and HTTP/gRPC reads
 go-svc-stop: ## Stop only the selected direct-target Deployment
-go-svc-reader-ensure: ## Idempotently provision the selected service's guarded reader prerequisites
-go-svc-reader-verify: ## Verify the selected service's reader identity and workload Secrets
-go-svc-reader-rotate: ## Explicitly rotate and recover the selected service's reader credentials
 go-svc-deploy-test-tooling: ## Test selected-service deployment guards and cleanup
 go-svc-deploy-smoke: ## Smoke one service in an owned disposable Kind namespace
 go-svc-deploy-preflight go-svc-deploy-status go-svc-image-load go-svc-deploy \
-	go-svc-deploy-verify go-svc-stop go-svc-deploy-test-tooling go-svc-deploy-smoke \
-	go-svc-reader-ensure go-svc-reader-verify go-svc-reader-rotate: python-runtime-check
+	go-svc-deploy-verify go-svc-stop go-svc-deploy-test-tooling go-svc-deploy-smoke: python-runtime-check
 	+@set -eu; \
 		capability='$(@:go-svc-%=%)'; \
 		module_path="$$(PYTHON="$(PYTHON)" $(GO_SERVICE_RESOLVER) "$$capability")"; \

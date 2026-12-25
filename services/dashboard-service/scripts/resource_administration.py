@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect, ensure, and verify the ordinary Dashboard resources."""
+"""Inspect, ensure, verify and rotate the ordinary Dashboard resources."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from scripts.go.service.configuration import service_record, target_record  # no
 from scripts.python.process_runner import CommandError  # noqa: E402
 
 OWNER = "issue-293"
+READER_OWNER = "issue-287"
 INDEX = "policy_stats"
 READER = "go_dashboard_total_sales_reader"
 WRITER = "go_dashboard_policy_stats_writer"
@@ -137,7 +138,13 @@ class Target:
         require(
             event.get("readerSecret") == f"{self.environment}-dashboard-elasticsearch"
             and event.get("writerSecret") == f"{self.environment}-dashboard-elasticsearch-writer"
-            and event.get("kafkaWorkloadCASecret") == f"{self.environment}-dashboard-kafka-ca",
+            and event.get("kafkaWorkloadCASecret") == f"{self.environment}-dashboard-kafka-ca"
+            and event.get("elasticsearchCASecret")
+            == (
+                ""
+                if self.environment == "local-dev"
+                else f"{self.environment}-dashboard-elasticsearch-ca"
+            ),
             "registration Secret boundaries differ",
         )
         self.context = selected["context"]
@@ -148,6 +155,7 @@ class Target:
         self.reader_secret = event["readerSecret"]
         self.writer_secret = event["writerSecret"]
         self.public_ca_secret = event["publicCASecret"]
+        self.elasticsearch_ca_secret = event["elasticsearchCASecret"]
         self.server_name = event["serverName"]
         self.kafka_cluster = event["kafkaCluster"]
         self.kafka_bootstrap = event["kafkaBootstrap"]
@@ -293,6 +301,41 @@ class Target:
             raise AdministrationError("registration Kafka trust data is malformed") from error
         require(stored == certificate, "registration Kafka trust differs")
         return state
+
+    def ensure_elasticsearch_trust(self, certificate: bytes) -> None:
+        """Copy only the ECK public CA into the workload trust Secret; local-dev has none."""
+        if not self.elasticsearch_ca_secret:
+            require(not certificate, "local-dev must not receive an Elasticsearch CA Secret")
+            return
+        require(b"BEGIN CERTIFICATE" in certificate, "Elasticsearch public CA differs")
+        existing = self.json("get", "secret", self.elasticsearch_ca_secret, "--ignore-not-found")
+        if existing:
+            self.validate_elasticsearch_trust(existing, certificate)
+        self.apply_secret(
+            self.elasticsearch_ca_secret,
+            {"ca.crt": certificate.decode()},
+            "elasticsearch-trust",
+            owner=READER_OWNER,
+        )
+        self.verify_elasticsearch_trust(certificate)
+
+    def verify_elasticsearch_trust(self, certificate: bytes) -> None:
+        if not self.elasticsearch_ca_secret:
+            require(not certificate, "local-dev must not receive an Elasticsearch CA Secret")
+            return
+        self.validate_elasticsearch_trust(
+            self.json("get", "secret", self.elasticsearch_ca_secret), certificate
+        )
+
+    def validate_elasticsearch_trust(self, value: dict[str, Any], certificate: bytes) -> None:
+        self.validate_secret(
+            value, self.elasticsearch_ca_secret, {"ca.crt"}, "elasticsearch-trust", READER_OWNER
+        )
+        try:
+            stored = base64.b64decode(value["data"]["ca.crt"], validate=True)
+        except (TypeError, ValueError) as error:
+            raise AdministrationError("Elasticsearch trust data is malformed") from error
+        require(stored == certificate, "Elasticsearch trust differs from the ECK public CA")
 
     def verify_topic(self) -> None:
         """Require the infra-owned topic resource, Ready and equal to its manifest."""
@@ -537,7 +580,7 @@ def verify_reader(client: shared.ElasticsearchClient) -> None:
     require(
         user.get("roles") == [READER]
         and user.get("enabled") is True
-        and user.get("metadata") == {"owner": "issue-287"},
+        and user.get("metadata") == {"owner": READER_OWNER},
         "registration reader user differs",
     )
 
@@ -554,10 +597,121 @@ def reader_role() -> dict[str, Any]:
         ],
         "applications": [],
         "run_as": [],
-        "metadata": {"owner": "issue-287"},
+        "metadata": {"owner": READER_OWNER},
         "remote_indices": [],
         "remote_cluster": [],
     }
+
+
+def verify_reader_authority(client: shared.ElasticsearchClient) -> None:
+    """Require the reader's effective privileges to equal its role, with no global authority."""
+    status, value = client.request("GET", "/_security/user/_privileges")
+    require(status == 200 and isinstance(value, dict), "reader effective privileges differ")
+    normalized = dict(value)
+    for key in ("global", "applications", "run_as", "remote_indices", "remote_cluster"):
+        normalized.setdefault(key, [])
+    expected = reader_role()
+    expected.pop("metadata")
+    expected["global"] = []
+    require(normalized == expected, "reader effective privileges differ")
+
+
+def verify_total_sales_query(client: shared.ElasticsearchClient) -> None:
+    """Run the total-sales aggregation shape against the mapping the reader serves."""
+    status, value = client.request("GET", f"/{INDEX}/_mapping")
+    require(
+        status == 200 and isinstance(value, dict) and set(value) == {INDEX},
+        "total-sales index differs",
+    )
+    properties = value[INDEX].get("mappings", {}).get("properties", {})
+    product = properties.get("productCode", {})
+    require(
+        product.get("type") == "text"
+        and product.get("fields", {}).get("keyword", {}).get("type") == "keyword"
+        and properties.get("from", {}).get("type") == "date"
+        and properties.get("totalPremium", {}).get("type") in {"float", "double"},
+        "total-sales mapping differs",
+    )
+    status, _ = client.request(
+        "POST",
+        f"/{INDEX}/_search",
+        {
+            "size": 0,
+            "query": {
+                "bool": {"filter": [{"range": {"from": {"gte": "2000-01-01", "lt": "2000-01-02"}}}]}
+            },
+            "aggs": {
+                "per_product": {"terms": {"field": "productCode.keyword", "size": 100}},
+                "total_premium": {"sum": {"field": "totalPremium"}},
+            },
+        },
+    )
+    require(status == 200, "total-sales query failed")
+
+
+def identity_exists(client: shared.ElasticsearchClient, identity: str) -> bool:
+    return any(
+        client.request("GET", path)[0] == 200
+        for path in (f"/_security/role/{identity}", f"/_security/user/{identity}")
+    )
+
+
+def ensure_reader_password(target: Target, admin: shared.ElasticsearchClient) -> str:
+    """Reuse the stored reader credential; create one only when the identity is absent too."""
+    require_identity_owned_or_absent(admin, READER, READER_OWNER)
+    password = target.optional_password(
+        target.reader_secret, READER, "elasticsearch-reader", READER_OWNER
+    )
+    if password:
+        return password
+    # A new credential for an existing identity would silently rotate it.
+    require(
+        not identity_exists(admin, READER),
+        "reader identity exists without its owned Secret; use resource-rotate",
+    )
+    return shared.new_password()
+
+
+def rotate_reader(
+    target: Target,
+    admin: shared.ElasticsearchClient,
+    port: int,
+    certificate: bytes,
+) -> None:
+    """Replace the reader credential; restore the previous one when apply or verify fails."""
+    require_identity_owned_or_absent(admin, READER, READER_OWNER)
+    previous = target.optional_password(
+        target.reader_secret, READER, "elasticsearch-reader", READER_OWNER
+    )
+    password = shared.new_password()
+    apply_reader(admin, password)
+    try:
+        target.apply_secret(
+            target.reader_secret,
+            {"username": READER, "password": password},
+            "elasticsearch-reader",
+            owner=READER_OWNER,
+            force_conflicts=True,
+        )
+        reader = shared.client_for(target, READER, password, port, certificate)
+        verify_reader_authority(reader)
+        verify_total_sales_query(reader)
+    except BaseException:
+        if previous:
+            try:
+                apply_reader(admin, previous)
+                target.apply_secret(
+                    target.reader_secret,
+                    {"username": READER, "password": previous},
+                    "elasticsearch-reader",
+                    owner=READER_OWNER,
+                    force_conflicts=True,
+                )
+            except BaseException as rollback_error:
+                raise AdministrationError(
+                    "reader rotation failed and previous credential rollback failed"
+                ) from rollback_error
+        raise
 
 
 def verify_writer(client: shared.ElasticsearchClient) -> None:
@@ -625,7 +779,7 @@ def apply_reader(client: shared.ElasticsearchClient, password: str) -> None:
             "password": password,
             "roles": [READER],
             "full_name": "Dashboard total-sales reader",
-            "metadata": {"owner": "issue-287"},
+            "metadata": {"owner": READER_OWNER},
             "enabled": True,
         },
     )
@@ -682,7 +836,7 @@ def verify_effective_privileges(client: shared.ElasticsearchClient, identity: st
 def verify_secrets(target: Target) -> tuple[str, str]:
     reader = target.json("get", "secret", target.reader_secret)
     target.validate_secret(
-        reader, target.reader_secret, {"username", "password"}, "elasticsearch-reader", "issue-287"
+        reader, target.reader_secret, {"username", "password"}, "elasticsearch-reader", READER_OWNER
     )
     username = base64.b64decode(reader["data"]["username"], validate=True).decode()
     require(username == READER, "registration reader Secret username differs")
@@ -701,12 +855,15 @@ def verify_secrets(target: Target) -> tuple[str, str]:
 
 
 def execute(operation: str) -> None:
-    require(operation in {"inspect", "ensure", "verify"}, "unsupported registration operation")
-    if operation == "ensure":
+    require(
+        operation in {"inspect", "ensure", "verify", "rotate"},
+        "unsupported registration operation",
+    )
+    if operation in {"ensure", "rotate"}:
         environment = os.environ.get("DEPLOY_ENV", "")
         require(
             os.environ.get("DASHBOARD_RESOURCE_CONFIRM")
-            == f"ensure-{environment}-dashboard-resources",
+            == f"{operation}-{environment}-dashboard-resources",
             "DASHBOARD_RESOURCE_CONFIRM differs",
         )
     definition = load_definition()["mapping"]
@@ -734,22 +891,14 @@ def execute(operation: str) -> None:
         admin = shared.client_for(target, "elastic", password, port, certificate)
         if operation == "ensure":
             count = ensure_index(admin, definition)
-            require_identity_owned_or_absent(admin, READER, "issue-287")
-            reader_password = (
-                target.optional_password(
-                    target.reader_secret,
-                    READER,
-                    "elasticsearch-reader",
-                    "issue-287",
-                )
-                or shared.new_password()
-            )
+            target.ensure_elasticsearch_trust(certificate)
+            reader_password = ensure_reader_password(target, admin)
             apply_reader(admin, reader_password)
             target.apply_secret(
                 target.reader_secret,
                 {"username": READER, "password": reader_password},
                 "elasticsearch-reader",
-                owner="issue-287",
+                owner=READER_OWNER,
             )
             require_identity_owned_or_absent(admin, WRITER, OWNER)
             writer_password = target.optional_writer_password() or shared.new_password()
@@ -763,16 +912,23 @@ def execute(operation: str) -> None:
                 inspect_index(admin, definition) == count,
                 "registration provisioning changed documents",
             )
+        elif operation == "rotate":
+            count = inspect_index(admin, definition)
+            require(count is not None, "registration index is absent")
+            target.ensure_elasticsearch_trust(certificate)
+            rotate_reader(target, admin, port, certificate)
         else:
             count = inspect_index(admin, definition)
             require(count is not None, "registration index is absent")
             verify_reader(admin)
-        if operation in {"ensure", "verify"}:
+        if operation in {"ensure", "verify", "rotate"}:
             verify_writer(admin)
             reader_password, writer_password = verify_secrets(target)
-            verify_effective_privileges(
-                shared.client_for(target, READER, reader_password, port, certificate), READER
-            )
+            reader = shared.client_for(target, READER, reader_password, port, certificate)
+            verify_effective_privileges(reader, READER)
+            verify_reader_authority(reader)
+            verify_total_sales_query(reader)
+            target.verify_elasticsearch_trust(certificate)
             verify_effective_privileges(
                 shared.client_for(target, WRITER, writer_password, port, certificate), WRITER
             )

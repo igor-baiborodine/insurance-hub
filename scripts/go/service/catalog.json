@@ -260,21 +260,12 @@
         "deploy",
         "deploy-verify",
         "stop",
-        "reader-ensure",
-        "reader-verify",
-        "reader-rotate",
         "deploy-test-tooling",
         "deploy-smoke"
       ],
       "releaseTargets": [
         "qa"
       ],
-      "readerAdministration": {
-        "owner": "issue-287",
-        "index": "policy_stats",
-        "role": "go_dashboard_total_sales_reader",
-        "user": "go_dashboard_total_sales_reader"
-      },
       "deploymentTargets": {
         "local-dev": {
           "mode": "direct",
@@ -282,14 +273,6 @@
           "namespace": "local-dev-all",
           "dataNamespace": "local-dev-all",
           "overlay": "k8s/overlays/local-dev/svc/dashboard",
-          "readerAdministration": {
-            "service": "local-dev-elasticsearch-es-http",
-            "adminSecret": "local-dev-elasticsearch-es-elastic-user",
-            "workloadSecret": "local-dev-dashboard-elasticsearch",
-            "publicCASecret": "",
-            "workloadCASecret": "",
-            "serverName": ""
-          },
           "kindCluster": "local-dev-insurance-hub",
           "registrationAdministration": {
             "service": "local-dev-elasticsearch-es-http",
@@ -297,6 +280,7 @@
             "readerSecret": "local-dev-dashboard-elasticsearch",
             "writerSecret": "local-dev-dashboard-elasticsearch-writer",
             "publicCASecret": "",
+            "elasticsearchCASecret": "",
             "serverName": "",
             "kafkaCluster": "local-dev-kafka",
             "kafkaBootstrap": "local-dev-kafka-kafka-bootstrap:9093",
@@ -311,14 +295,6 @@
           "namespace": "qa-svc",
           "dataNamespace": "qa-data",
           "overlay": "k8s/overlays/qa/svc/dashboard",
-          "readerAdministration": {
-            "service": "qa-elasticsearch-es-http",
-            "adminSecret": "qa-elasticsearch-es-elastic-user",
-            "workloadSecret": "qa-dashboard-elasticsearch",
-            "publicCASecret": "qa-elasticsearch-es-http-certs-public",
-            "workloadCASecret": "qa-dashboard-elasticsearch-ca",
-            "serverName": "qa-elasticsearch-es-http.qa-data.svc"
-          },
           "flux": {
             "namespace": "flux-system",
             "sourcePrefix": "qa-dashboard-release",
@@ -333,6 +309,7 @@
             "readerSecret": "qa-dashboard-elasticsearch",
             "writerSecret": "qa-dashboard-elasticsearch-writer",
             "publicCASecret": "qa-elasticsearch-es-http-certs-public",
+            "elasticsearchCASecret": "qa-dashboard-elasticsearch-ca",
             "serverName": "qa-elasticsearch-es-http.qa-data.svc",
             "kafkaCluster": "qa-kafka",
             "kafkaBootstrap": "qa-kafka-kafka-bootstrap.qa-data.svc:9093",
