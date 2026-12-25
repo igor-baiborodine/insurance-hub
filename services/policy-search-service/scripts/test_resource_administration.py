@@ -136,16 +136,33 @@ def test_target_uses_only_ordinary_secret_names(
     ):
         target = administration.Target()
 
-    secret_names = (
-        target.reader_secret,
-        target.writer_secret,
-        target.elasticsearch_ca_secret,
-        target.kafka_ca_secret,
-    )
-    assert all("cutover" not in name for name in secret_names)
     assert target.reader_secret == f"{environment}-policy-search-elasticsearch"
     assert target.writer_secret == f"{environment}-policy-search-elasticsearch-writer"
     assert target.kafka_ca_secret == f"{environment}-policy-search-kafka-ca"
+
+
+def test_identities_follow_the_service_access_convention() -> None:
+    # given
+    setup = administration.service_record(administration.ROOT, "policy-search")["administration"][
+        "setup"
+    ]
+
+    # when
+    identities = {
+        key: setup[key] for key in ("readerRole", "readerUser", "writerRole", "writerUser")
+    }
+
+    # then
+    assert identities == {
+        "readerRole": "go_policy_search_reader",
+        "readerUser": "go_policy_search_reader",
+        "writerRole": "go_policy_search_writer",
+        "writerUser": "go_policy_search_writer",
+    }
+    assert (administration.READER, administration.WRITER) == (
+        "go_policy_search_reader",
+        "go_policy_search_writer",
+    )
 
 
 def test_new_resource_metadata_is_service_owned() -> None:

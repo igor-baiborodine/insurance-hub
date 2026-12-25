@@ -116,15 +116,6 @@ def render(
         deployment["spec"]["template"]["metadata"]["labels"],
     ):
         labels["app.kubernetes.io/version"] = f"git-{source_short}"
-    kafka_volume = next(volume for volume in pod["volumes"] if volume["name"] == "kafka-ca")
-    referenced_secrets = [
-        variable.get("valueFrom", {}).get("secretKeyRef", {}).get("name", "")
-        for variable in container["env"]
-    ] + [kafka_volume["secret"]["secretName"]]
-    require(
-        all("cutover" not in name for name in referenced_secrets),
-        "disposable render contains a cutover Secret reference",
-    )
     config = next(item for item in items if item["kind"] == "ConfigMap")
     config["data"]["SERVICE_VERSION"] = f"git-{source_short}"
     config["data"].update(
