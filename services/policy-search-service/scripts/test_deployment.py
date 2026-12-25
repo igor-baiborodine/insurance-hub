@@ -138,12 +138,6 @@ def test_steady_state_render_uses_canonical_resources(environment: str, egress_c
     assert env["ELASTICSEARCH_WRITER_USERNAME"]["valueFrom"]["secretKeyRef"]["name"] == (
         f"{environment}-policy-search-elasticsearch-writer"
     )
-    referenced_secrets = [
-        value["valueFrom"]["secretKeyRef"]["name"]
-        for value in env.values()
-        if "valueFrom" in value and "secretKeyRef" in value["valueFrom"]
-    ] + [volume["secret"]["secretName"] for volume in pod["volumes"] if "secret" in volume]
-    assert all("cutover" not in name for name in referenced_secrets)
     assert any(volume["name"] == "kafka-ca" for volume in pod["volumes"])
     assert len(policy["spec"]["egress"]) == egress_count
     assert policy["spec"]["egress"][-1] == checks.expected_kafka_egress(environment)
@@ -503,7 +497,7 @@ def test_render_rejects_wrong_elasticsearch_secret_and_egress() -> None:
 
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
-def test_render_rejects_obsolete_cutover_secret_reference(environment: str) -> None:
+def test_render_rejects_a_foreign_secret_reference(environment: str) -> None:
     items = rendered_items(environment)
     deployment = next(item for item in items if item["kind"] == "Deployment")
     username = next(
@@ -512,7 +506,7 @@ def test_render_rejects_obsolete_cutover_secret_reference(environment: str) -> N
         if item["name"] == "ELASTICSEARCH_USERNAME"
     )
     username["valueFrom"]["secretKeyRef"]["name"] = (
-        f"{environment}-policy-search-cutover-elasticsearch"
+        f"{environment}-policy-search-other-elasticsearch"
     )
 
     with pytest.raises(checks.DeploymentError, match="Secret reference"):

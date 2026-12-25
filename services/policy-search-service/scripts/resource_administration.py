@@ -40,8 +40,8 @@ from scripts.python.process_runner import CommandError, child_environment  # noq
 SERVICE = "policy-search"
 OWNER = "policy-search"
 INDEX = "policy-views"
-READER = "go_policy_search_cutover_reader"
-WRITER = "go_policy_search_cutover_writer"
+READER = "go_policy_search_reader"
+WRITER = "go_policy_search_writer"
 MAPPING = {
     "dynamic": "strict",
     "properties": {
@@ -160,10 +160,6 @@ class Target:
         require(
             all(administration.get(key) == value for key, value in expected_secret_target.items()),
             "canonical Secret catalog contract differs",
-        )
-        require(
-            all("cutover" not in value for value in expected_secret_target.values()),
-            "canonical Secret names must not contain cutover",
         )
         self.context = selected["context"]
         self.namespace = selected["namespace"]

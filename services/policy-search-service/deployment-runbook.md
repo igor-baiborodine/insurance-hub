@@ -33,9 +33,9 @@ The Go owner creates only
 `<environment>-policy-search-api`, its business and management Services, ConfigMap and
 NetworkPolicy. The service administration owner manages the `policy-views` index with the accepted
 mapping,
-`go_policy_search_cutover_reader`,
-`go_policy_search_cutover_writer` and their workload trust Secrets. These established native-user
-identifiers remain unchanged so ordinary setup never rotates active credentials implicitly. The
+`go_policy_search_reader`,
+`go_policy_search_writer` and their workload trust Secrets. Ordinary setup reuses the stored
+credentials and never rotates active credentials implicitly. The
 owner never copies test documents, resets offsets, changes topics/group, deletes service
 state or retires Java. It accepts compatible populated state and stops on incompatible mapping,
 aliases or access before mutation.

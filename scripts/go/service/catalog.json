@@ -123,10 +123,10 @@
         "setup": {
           "owner": "policy-search",
           "index": "policy-views",
-          "readerRole": "go_policy_search_cutover_reader",
-          "readerUser": "go_policy_search_cutover_reader",
-          "writerRole": "go_policy_search_cutover_writer",
-          "writerUser": "go_policy_search_cutover_writer",
+          "readerRole": "go_policy_search_reader",
+          "readerUser": "go_policy_search_reader",
+          "writerRole": "go_policy_search_writer",
+          "writerUser": "go_policy_search_writer",
           "registeredTopic": "policy-registered",
           "terminatedTopic": "policy-terminated",
           "consumerGroup": "policy-search-service"
