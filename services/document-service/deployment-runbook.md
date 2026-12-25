@@ -523,18 +523,15 @@ not supply a separate mc configuration or use `MC_INSECURE`. The tools validate 
 configuration Secret and selected/running accepted MinIO digest before resource setup. A changed
 image or administrator source needs a new security disposition first.
 
-All coordinates are required explicitly. For local-dev:
+The target is selected explicitly. The environment, context and namespaces must equal the
+service catalog before any cluster contact; the CNPG cluster and host, the MinIO tenant and
+endpoint, the JSReport Service and the Kafka CA source come from the catalog only. For local-dev:
 
 ```sh
 export DOCUMENT_RESOURCE_ENV=local-dev
 export DOCUMENT_RESOURCE_CONTEXT=kind-local-dev-insurance-hub
 export DOCUMENT_RESOURCE_DATA_NS=local-dev-all
 export DOCUMENT_RESOURCE_SVC_NS=local-dev-all
-export DOCUMENT_RESOURCE_CLUSTER=local-dev-postgres-document
-export DOCUMENT_RESOURCE_DB_HOST=local-dev-postgres-document-rw.local-dev-all.svc.cluster.local
-export DOCUMENT_RESOURCE_MINIO_NS=local-dev-minio-document
-export DOCUMENT_RESOURCE_MINIO_ENDPOINT=http://minio.local-dev-minio-document.svc.cluster.local:80
-export DOCUMENT_RESOURCE_JSREPORT_ENDPOINT=http://local-dev-jsreport.local-dev-all.svc.cluster.local:5488
 make -C services/document-service resource-inspect
 ```
 
@@ -545,11 +542,6 @@ export DOCUMENT_RESOURCE_ENV=qa
 export DOCUMENT_RESOURCE_CONTEXT=qa-insurance-hub
 export DOCUMENT_RESOURCE_DATA_NS=qa-data
 export DOCUMENT_RESOURCE_SVC_NS=qa-svc
-export DOCUMENT_RESOURCE_CLUSTER=qa-postgres-document
-export DOCUMENT_RESOURCE_DB_HOST=qa-postgres-document-rw.qa-data.svc.cluster.local
-export DOCUMENT_RESOURCE_MINIO_NS=qa-minio-document
-export DOCUMENT_RESOURCE_MINIO_ENDPOINT=https://minio.qa-minio-document.svc.cluster.local:443
-export DOCUMENT_RESOURCE_JSREPORT_ENDPOINT=http://qa-jsreport.qa-svc.svc.cluster.local:5488
 make -C services/document-service resource-inspect
 ```
 
@@ -601,8 +593,10 @@ export DOCUMENT_MIGRATOR="$PWD/services/document-service/.tools/document-migrate
 
 Using the protected operator Secret-export channel, place `target.json`, the migrator
 `database-url`, and `ca.crt` in separate private regular files under a mode-0700 directory. Do not
-print or retain these values as ordinary operational evidence. Each file must be mode 0600. Export
-their paths:
+print or retain these values as ordinary operational evidence. Each file must be mode 0600. Keep
+the `DOCUMENT_RESOURCE_*` target inputs from the previous section exported: the migration checks
+them and the enrollment marker against the catalog before it opens the database tunnel. Export
+the file paths:
 
 ```sh
 export DOCUMENT_MIGRATION_TARGET_FILE=/protected/document-migration/target.json
@@ -627,9 +621,9 @@ policy-number table and increment-1 Hibernate sequence as `document`, records Go
 
 ```sh
 export DOCUMENT_MIGRATION_OPERATION=migrate
-export DOCUMENT_RESOURCE_CONFIRM="migrate-${DOCUMENT_RESOURCE_ENV}-document-schema"
+export DOCUMENT_MIGRATION_CONFIRM="migrate-${DOCUMENT_RESOURCE_ENV}-document-schema"
 make -C services/document-service migration
-unset DOCUMENT_RESOURCE_CONFIRM
+unset DOCUMENT_MIGRATION_CONFIRM
 export DOCUMENT_MIGRATION_OPERATION=status
 make -C services/document-service migration
 ```
