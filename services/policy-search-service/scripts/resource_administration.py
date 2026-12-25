@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""Manage the ordinary Policy Search resource boundary."""
+"""Inspect, ensure and verify the Policy Search Elasticsearch and Kafka trust boundaries.
+
+Run through `make -C services/policy-search-service resource-{inspect,ensure,verify}`. The
+operator selects the target explicitly, and each coordinate must equal the service catalog:
+
+    POLICY_SEARCH_RESOURCE_ENV      local-dev or qa
+    POLICY_SEARCH_RESOURCE_CONTEXT  Kubernetes context
+    POLICY_SEARCH_RESOURCE_SVC_NS   Policy Search workload namespace
+    POLICY_SEARCH_RESOURCE_DATA_NS  Elasticsearch and Kafka namespace
+    POLICY_SEARCH_RESOURCE_CONFIRM  ensure only: ensure-<environment>-policy-search-resources
+
+The dependency coordinates come from the target's `resourceAdministration` catalog block, and the
+workload Secret names follow `<environment>-policy-search-<dependency>-<access>-creds` and
+`<environment>-policy-search-<dependency>-ca`.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +30,11 @@ from typing import Any
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 sys.path.insert(0, str(ROOT))
 
-from scripts.go.service.configuration import service_record, target_record  # noqa: E402
+from scripts.go.service.configuration import (  # noqa: E402
+    require_resource_confirmation,
+    resource_target,
+    service_record,
+)
 from scripts.go.service.tooling_config import (  # noqa: E402
     load_tooling_config,
     validate_catalog_identity,
@@ -106,73 +124,22 @@ class Target:
             "administration transport contract differs",
         )
         self.port_forward_seconds = tooling.contracts.deployment.port_forward_seconds
-        setup = record.get("administration", {}).get("setup", {})
-        require(
-            setup
-            == {
-                "owner": OWNER,
-                "index": INDEX,
-                "readerRole": READER,
-                "readerUser": READER,
-                "writerRole": WRITER,
-                "writerUser": WRITER,
-                "registeredTopic": "policy-registered",
-                "terminatedTopic": "policy-terminated",
-                "consumerGroup": "policy-search-service",
-            },
-            "administration catalog contract differs",
+        selected = resource_target(ROOT, SERVICE, os.environ)
+        self.environment = selected.environment
+        self.context = selected.context
+        self.namespace = selected.namespace
+        self.data_namespace = selected.data_namespace
+        self.elasticsearch_service = selected.coordinate("service")
+        self.admin_secret = selected.coordinate("adminSecret")
+        self.public_ca_secret = selected.coordinates.get("publicCASecret", "")
+        self.server_name = selected.coordinates.get("serverName", "")
+        self.kafka_public_ca_secret = selected.coordinate("kafkaPublicCASecret")
+        self.reader_secret = selected.credential_secret("elasticsearch", "reader")
+        self.writer_secret = selected.credential_secret("elasticsearch", "writer")
+        self.elasticsearch_ca_secret = (
+            selected.trust_secret("elasticsearch") if self.public_ca_secret else ""
         )
-        self.environment = os.environ.get("DEPLOY_ENV", "")
-        require(self.environment in record.get("environments", []), "DEPLOY_ENV is invalid")
-        selected = target_record(ROOT, record, self.environment)
-        expected = {
-            "DEPLOY_CONTEXT": selected["context"],
-            "DEPLOY_SVC_NS": selected["namespace"],
-            "DEPLOY_DATA_NS": selected["dataNamespace"],
-        }
-        for name, value in expected.items():
-            require(os.environ.get(name, "") == value, f"{name} differs from the catalog")
-        administration = selected.get("serviceAdministration", {})
-        for name in (
-            "service",
-            "adminSecret",
-            "canonicalReaderSecret",
-            "canonicalWriterSecret",
-            "canonicalElasticsearchCASecret",
-            "canonicalKafkaCASecret",
-            "kafkaPublicCASecret",
-        ):
-            require(name in administration, f"canonical target is missing {name}")
-        expected_secret_target = {
-            "local-dev": {
-                "canonicalReaderSecret": "local-dev-policy-search-elasticsearch-reader-creds",
-                "canonicalWriterSecret": "local-dev-policy-search-elasticsearch-writer-creds",
-                "canonicalElasticsearchCASecret": "",
-                "canonicalKafkaCASecret": "local-dev-policy-search-kafka-ca",
-            },
-            "qa": {
-                "canonicalReaderSecret": "qa-policy-search-elasticsearch-reader-creds",
-                "canonicalWriterSecret": "qa-policy-search-elasticsearch-writer-creds",
-                "canonicalElasticsearchCASecret": "qa-policy-search-elasticsearch-ca",
-                "canonicalKafkaCASecret": "qa-policy-search-kafka-ca",
-            },
-        }[self.environment]
-        require(
-            all(administration.get(key) == value for key, value in expected_secret_target.items()),
-            "canonical Secret catalog contract differs",
-        )
-        self.context = selected["context"]
-        self.namespace = selected["namespace"]
-        self.data_namespace = selected["dataNamespace"]
-        self.elasticsearch_service = administration["service"]
-        self.admin_secret = administration["adminSecret"]
-        self.public_ca_secret = administration.get("publicCASecret", "")
-        self.server_name = administration.get("serverName", "")
-        self.reader_secret = administration["canonicalReaderSecret"]
-        self.writer_secret = administration["canonicalWriterSecret"]
-        self.elasticsearch_ca_secret = administration["canonicalElasticsearchCASecret"]
-        self.kafka_public_ca_secret = administration["kafkaPublicCASecret"]
-        self.kafka_ca_secret = administration["canonicalKafkaCASecret"]
+        self.kafka_ca_secret = selected.trust_secret("kafka")
         self.kubectl = os.environ.get("KUBECTL", "kubectl")
 
     def run(
@@ -234,15 +201,15 @@ class Target:
         encoded = data.get("password")
         require(
             isinstance(encoded_username, str) and isinstance(encoded, str),
-            "canonical Secret credentials are malformed",
+            "workload Secret credentials are malformed",
         )
         try:
             username = base64.b64decode(encoded_username, validate=True).decode("utf-8")
             password = base64.b64decode(encoded, validate=True).decode("utf-8")
         except (TypeError, ValueError, UnicodeDecodeError) as error:
-            raise AdministrationError("canonical Secret credentials are malformed") from error
-        require(username == expected_identity, "canonical Secret username differs")
-        require(len(password) >= 32, "canonical Secret password is too short")
+            raise AdministrationError("workload Secret credentials are malformed") from error
+        require(username == expected_identity, "workload Secret username differs")
+        require(len(password) >= 32, "workload Secret password is too short")
         return password
 
     def optional_secret_value(self, name: str, key: str) -> bytes | None:
@@ -282,7 +249,7 @@ class Target:
         arguments = [
             "apply",
             "--server-side",
-            "--field-manager=policy-search-canonical",
+            "--field-manager=policy-search-resource-administration",
         ]
         self.run(
             *arguments,
@@ -342,16 +309,16 @@ def inspect_index(client: ElasticsearchClient) -> IndexState:
     status, _ = client.request("HEAD", f"/{INDEX}")
     if status == 404:
         return IndexState(False, 0, mapping_digest())
-    require_status(status, {200}, "inspect canonical index")
+    require_status(status, {200}, "inspect index")
     status, value = client.request("GET", f"/{INDEX}")
-    require_status(status, {200}, "inspect canonical index definition")
+    require_status(status, {200}, "inspect index definition")
     definition = value.get(INDEX, {}) if isinstance(value, dict) else {}
-    require(definition.get("mappings") == MAPPING, "canonical index mapping differs")
-    require(definition.get("aliases", {}) == {}, "canonical index alias state differs")
+    require(definition.get("mappings") == MAPPING, "index mapping differs")
+    require(definition.get("aliases", {}) == {}, "index alias state differs")
     status, value = client.request("GET", f"/{INDEX}/_count")
-    require_status(status, {200}, "count canonical documents")
+    require_status(status, {200}, "count documents")
     count = value.get("count") if isinstance(value, dict) else None
-    require(isinstance(count, int) and count >= 0, "canonical document count is malformed")
+    require(isinstance(count, int) and count >= 0, "document count is malformed")
     return IndexState(True, count, mapping_digest())
 
 
@@ -378,7 +345,7 @@ def ensure_index_and_access(
     state, identities = inspect_index_and_access(client, reader_password, writer_password)
     if not state.exists:
         status, _ = client.request("PUT", f"/{INDEX}", {"mappings": MAPPING})
-        require_status(status, {200}, "create canonical index")
+        require_status(status, {200}, "create index")
         state = inspect_index(client)
     for identity, password in zip(identities, (reader_password, writer_password), strict=True):
         if not identity.role_exists:
@@ -484,7 +451,7 @@ def inspect_identity(
             and actual.get("enabled") is True,
             f"existing {description} user differs",
         )
-        require(password is not None, f"canonical {description} Secret is missing")
+        require(password is not None, f"workload {description} Secret is missing")
     return IdentityState(identity, description, privileges, role_exists, user_exists, password)
 
 
@@ -544,10 +511,7 @@ def workload_client(target: Target, name: str, identity: str, port: int) -> Elas
 
 def execute(operation: str) -> None:
     if operation == "ensure":
-        require(
-            os.environ.get("POLICY_SEARCH_RESOURCE_CONFIRM") == "ensure-policy-search-resources",
-            "POLICY_SEARCH_RESOURCE_CONFIRM must equal ensure-policy-search-resources",
-        )
+        require_resource_confirmation(SERVICE, operation, os.environ)
     target = Target()
     target.verify_boundary()
     if operation == "verify":
@@ -584,7 +548,7 @@ def execute(operation: str) -> None:
             if target.public_ca_secret:
                 ca = target.secret_value(target.data_namespace, target.public_ca_secret, "ca.crt")
                 existing = target.optional_secret_value(target.elasticsearch_ca_secret, "ca.crt")
-                require(existing in {None, ca}, "canonical Elasticsearch CA Secret differs")
+                require(existing in {None, ca}, "Elasticsearch CA Secret differs")
                 trust.append((target.elasticsearch_ca_secret, ca, "elasticsearch-trust"))
             kafka_ca = target.secret_value(
                 target.data_namespace,
@@ -592,7 +556,7 @@ def execute(operation: str) -> None:
                 "ca.crt",
             )
             existing = target.optional_secret_value(target.kafka_ca_secret, "ca.crt")
-            require(existing in {None, kafka_ca}, "canonical Kafka CA Secret differs")
+            require(existing in {None, kafka_ca}, "Kafka CA Secret differs")
             trust.append((target.kafka_ca_secret, kafka_ca, "kafka-trust"))
             reader_password, writer_password = persist_missing_credentials(
                 target,
@@ -603,7 +567,7 @@ def execute(operation: str) -> None:
             state = ensure_index_and_access(admin, reader_password, writer_password)
             for name, ca, component in trust:
                 existing = target.optional_secret_value(name, "ca.crt")
-                require(existing in {None, ca}, f"canonical Secret/{name} changed during ensure")
+                require(existing in {None, ca}, f"Secret/{name} changed during ensure")
                 if existing is None:
                     target.apply_secret(
                         name,

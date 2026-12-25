@@ -62,7 +62,7 @@ class FakeEnsureTarget:
             self.reader_secret: reader_password,
             self.writer_secret: writer_password,
         }
-        self.canonical_cas = {
+        self.stored_cas = {
             self.elasticsearch_ca_secret: elasticsearch_ca,
             self.kafka_ca_secret: kafka_ca,
         }
@@ -82,7 +82,7 @@ class FakeEnsureTarget:
 
     def optional_secret_value(self, name: str, key: str) -> bytes | None:
         del key
-        return self.canonical_cas[name]
+        return self.stored_cas[name]
 
     def optional_password(self, name: str, identity: str) -> str | None:
         del identity
@@ -93,10 +93,10 @@ class FakeEnsureTarget:
         if "password" in data:
             self.passwords[name] = data["password"]
         if "ca.crt" in data:
-            self.canonical_cas[name] = data["ca.crt"].encode()
+            self.stored_cas[name] = data["ca.crt"].encode()
 
 
-def canonical_definition() -> dict:
+def index_definition() -> dict:
     return {
         administration.INDEX: {
             "aliases": {},
@@ -114,51 +114,87 @@ def identity_responses(
     ]
 
 
-@pytest.mark.parametrize(
-    ("environment", "context", "namespace", "data_namespace"),
-    [
-        ("local-dev", "kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
-        ("qa", "qa-insurance-hub", "qa-svc", "qa-data"),
-    ],
-)
-def test_target_uses_only_ordinary_secret_names(
+TARGETS = [
+    ("local-dev", "kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
+    ("qa", "qa-insurance-hub", "qa-svc", "qa-data"),
+]
+
+
+def operator_inputs(environment: str, context: str, namespace: str, data_namespace: str) -> dict:
+    return {
+        "POLICY_SEARCH_RESOURCE_ENV": environment,
+        "POLICY_SEARCH_RESOURCE_CONTEXT": context,
+        "POLICY_SEARCH_RESOURCE_SVC_NS": namespace,
+        "POLICY_SEARCH_RESOURCE_DATA_NS": data_namespace,
+    }
+
+
+@pytest.mark.parametrize(("environment", "context", "namespace", "data_namespace"), TARGETS)
+def test_target_derives_secret_names_from_the_catalog_target(
     environment: str, context: str, namespace: str, data_namespace: str
 ) -> None:
-    with patch.dict(
-        os.environ,
-        {
-            "DEPLOY_ENV": environment,
-            "DEPLOY_CONTEXT": context,
-            "DEPLOY_SVC_NS": namespace,
-            "DEPLOY_DATA_NS": data_namespace,
-        },
-        clear=True,
-    ):
+    # given
+    inputs = operator_inputs(environment, context, namespace, data_namespace)
+
+    # when
+    with patch.dict(os.environ, inputs, clear=True):
         target = administration.Target()
 
+    # then
+    assert (target.context, target.namespace, target.data_namespace) == (
+        context,
+        namespace,
+        data_namespace,
+    )
+    assert target.elasticsearch_service == f"{environment}-elasticsearch-es-http"
     assert target.reader_secret == f"{environment}-policy-search-elasticsearch-reader-creds"
     assert target.writer_secret == f"{environment}-policy-search-elasticsearch-writer-creds"
     assert target.kafka_ca_secret == f"{environment}-policy-search-kafka-ca"
+    assert target.elasticsearch_ca_secret == (
+        "qa-policy-search-elasticsearch-ca" if environment == "qa" else ""
+    )
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("POLICY_SEARCH_RESOURCE_ENV", "staging"),
+        ("POLICY_SEARCH_RESOURCE_CONTEXT", "kind-local-dev-insurance-hub"),
+        ("POLICY_SEARCH_RESOURCE_SVC_NS", "local-dev-all"),
+        ("POLICY_SEARCH_RESOURCE_DATA_NS", "qa-svc"),
+    ],
+)
+def test_target_rejects_coordinates_that_differ_from_the_catalog(variable: str, value: str) -> None:
+    # given
+    inputs = operator_inputs(*TARGETS[1]) | {variable: value}
+
+    # when / then
+    with (
+        patch.dict(os.environ, inputs, clear=True),
+        pytest.raises(ValueError, match=variable),
+    ):
+        administration.Target()
+
+
+def test_target_ignores_the_deployment_inputs() -> None:
+    # given
+    environment, context, namespace, data_namespace = TARGETS[1]
+    inputs = {
+        "DEPLOY_ENV": environment,
+        "DEPLOY_CONTEXT": context,
+        "DEPLOY_SVC_NS": namespace,
+        "DEPLOY_DATA_NS": data_namespace,
+    }
+
+    # when / then
+    with (
+        patch.dict(os.environ, inputs, clear=True),
+        pytest.raises(ValueError, match="POLICY_SEARCH_RESOURCE_ENV is invalid"),
+    ):
+        administration.Target()
 
 
 def test_identities_follow_the_service_access_convention() -> None:
-    # given
-    setup = administration.service_record(administration.ROOT, "policy-search")["administration"][
-        "setup"
-    ]
-
-    # when
-    identities = {
-        key: setup[key] for key in ("readerRole", "readerUser", "writerRole", "writerUser")
-    }
-
-    # then
-    assert identities == {
-        "readerRole": "go_policy_search_reader",
-        "readerUser": "go_policy_search_reader",
-        "writerRole": "go_policy_search_writer",
-        "writerUser": "go_policy_search_writer",
-    }
     assert (administration.READER, administration.WRITER) == (
         "go_policy_search_reader",
         "go_policy_search_writer",
@@ -185,7 +221,7 @@ def test_new_resource_metadata_is_service_owned() -> None:
 def test_inspect_accepts_absent_or_exact_populated_index() -> None:
     absent = administration.inspect_index(FakeClient([(404, None)]))
     present = administration.inspect_index(
-        FakeClient([(200, None), (200, canonical_definition()), (200, {"count": 3})])
+        FakeClient([(200, None), (200, index_definition()), (200, {"count": 3})])
     )
 
     assert not absent.exists and absent.documents == 0
@@ -197,7 +233,7 @@ def test_ensure_preserves_populated_index_and_existing_access() -> None:
     client = FakeClient(
         [
             (200, None),
-            (200, canonical_definition()),
+            (200, index_definition()),
             (200, {"count": 3}),
             *identity_responses(administration.READER, ("read", "view_index_metadata"), "reader"),
             *identity_responses(administration.WRITER, ("index",), "writer"),
@@ -228,7 +264,7 @@ def test_inspect_accepts_legacy_descriptive_identity_metadata() -> None:
     client = FakeClient(
         [
             (200, None),
-            (200, canonical_definition()),
+            (200, index_definition()),
             (200, {"count": 3}),
             (200, {administration.READER: reader_role}),
             (200, {administration.READER: reader_user}),
@@ -258,7 +294,7 @@ def test_ensure_creates_only_missing_index_and_access() -> None:
             (404, None),
             (200, {}),
             (200, None),
-            (200, canonical_definition()),
+            (200, index_definition()),
             (200, {"count": 0}),
             (200, {}),
             (200, {}),
@@ -303,7 +339,7 @@ def test_ensure_creates_only_missing_index_and_access() -> None:
         (
             [
                 (200, None),
-                (200, canonical_definition()),
+                (200, index_definition()),
                 (200, {"count": 1}),
                 (200, {administration.READER: {"cluster": ["all"]}}),
             ],
@@ -320,11 +356,11 @@ def test_ensure_rejects_incompatible_state_before_mutation(responses, message: s
     assert all(method != "PUT" for method, _, _ in client.requests)
 
 
-def test_ensure_rejects_existing_user_without_canonical_secret() -> None:
+def test_ensure_rejects_existing_user_without_workload_secret() -> None:
     client = FakeClient(
         [
             (200, None),
-            (200, canonical_definition()),
+            (200, index_definition()),
             (200, {"count": 1}),
             *identity_responses(administration.READER, ("read", "view_index_metadata"), "reader"),
         ]
@@ -377,7 +413,7 @@ def test_credential_persistence_recovers_before_access_creation() -> None:
             *absent_boundary,
             (200, {}),
             (200, None),
-            (200, canonical_definition()),
+            (200, index_definition()),
             (200, {"count": 0}),
             (200, {}),
             (200, {}),
@@ -434,7 +470,10 @@ def test_execute_ensure_preserves_existing_credentials_and_cas() -> None:
     with (
         patch.dict(
             os.environ,
-            {"POLICY_SEARCH_RESOURCE_CONFIRM": "ensure-policy-search-resources"},
+            {
+                "POLICY_SEARCH_RESOURCE_ENV": "local-dev",
+                "POLICY_SEARCH_RESOURCE_CONFIRM": "ensure-local-dev-policy-search-resources",
+            },
             clear=True,
         ),
         patch.object(administration, "Target", return_value=target),
@@ -458,7 +497,10 @@ def test_execute_ensure_creates_missing_credentials_and_cas() -> None:
     with (
         patch.dict(
             os.environ,
-            {"POLICY_SEARCH_RESOURCE_CONFIRM": "ensure-policy-search-resources"},
+            {
+                "POLICY_SEARCH_RESOURCE_ENV": "local-dev",
+                "POLICY_SEARCH_RESOURCE_CONFIRM": "ensure-local-dev-policy-search-resources",
+            },
             clear=True,
         ),
         patch.object(administration, "Target", return_value=target),
@@ -498,7 +540,10 @@ def test_execute_ensure_rejects_ca_drift_before_mutation() -> None:
     with (
         patch.dict(
             os.environ,
-            {"POLICY_SEARCH_RESOURCE_CONFIRM": "ensure-policy-search-resources"},
+            {
+                "POLICY_SEARCH_RESOURCE_ENV": "local-dev",
+                "POLICY_SEARCH_RESOURCE_CONFIRM": "ensure-local-dev-policy-search-resources",
+            },
             clear=True,
         ),
         patch.object(administration, "Target", return_value=target),
@@ -515,11 +560,21 @@ def test_execute_ensure_rejects_ca_drift_before_mutation() -> None:
     ensure.assert_not_called()
 
 
-def test_ensure_requires_confirmation_before_target_contact() -> None:
+@pytest.mark.parametrize(
+    "confirmation",
+    [None, "ensure-policy-search-resources", "ensure-qa-policy-search-resources"],
+)
+def test_ensure_requires_confirmation_before_target_contact(confirmation: str | None) -> None:
+    # given
+    inputs = {"POLICY_SEARCH_RESOURCE_ENV": "local-dev"}
+    if confirmation is not None:
+        inputs["POLICY_SEARCH_RESOURCE_CONFIRM"] = confirmation
+
+    # when / then
     with (
-        patch.dict(os.environ, {}, clear=True),
+        patch.dict(os.environ, inputs, clear=True),
         patch.object(administration, "Target", return_value=Mock()) as target,
-        pytest.raises(administration.AdministrationError, match="POLICY_SEARCH_RESOURCE_CONFIRM"),
+        pytest.raises(ValueError, match="POLICY_SEARCH_RESOURCE_CONFIRM"),
     ):
         administration.execute("ensure")
     target.assert_not_called()

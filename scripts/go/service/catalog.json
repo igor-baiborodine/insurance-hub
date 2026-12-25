@@ -119,19 +119,6 @@
       "releaseTargets": [
         "qa"
       ],
-      "administration": {
-        "setup": {
-          "owner": "policy-search",
-          "index": "policy-views",
-          "readerRole": "go_policy_search_reader",
-          "readerUser": "go_policy_search_reader",
-          "writerRole": "go_policy_search_writer",
-          "writerUser": "go_policy_search_writer",
-          "registeredTopic": "policy-registered",
-          "terminatedTopic": "policy-terminated",
-          "consumerGroup": "policy-search-service"
-        }
-      },
       "deploymentTargets": {
         "local-dev": {
           "mode": "direct",
@@ -139,16 +126,12 @@
           "namespace": "local-dev-all",
           "dataNamespace": "local-dev-all",
           "overlay": "k8s/overlays/local-dev/svc/policy-search",
-          "serviceAdministration": {
+          "kindCluster": "local-dev-insurance-hub",
+          "resourceAdministration": {
             "service": "local-dev-elasticsearch-es-http",
             "adminSecret": "local-dev-elasticsearch-es-elastic-user",
-            "canonicalReaderSecret": "local-dev-policy-search-elasticsearch-reader-creds",
-            "canonicalWriterSecret": "local-dev-policy-search-elasticsearch-writer-creds",
-            "canonicalElasticsearchCASecret": "",
-            "canonicalKafkaCASecret": "local-dev-policy-search-kafka-ca",
             "kafkaPublicCASecret": "local-dev-kafka-cluster-ca-cert"
-          },
-          "kindCluster": "local-dev-insurance-hub"
+          }
         },
         "qa": {
           "mode": "flux",
@@ -156,17 +139,6 @@
           "namespace": "qa-svc",
           "dataNamespace": "qa-data",
           "overlay": "k8s/overlays/qa/svc/policy-search",
-          "serviceAdministration": {
-            "service": "qa-elasticsearch-es-http",
-            "adminSecret": "qa-elasticsearch-es-elastic-user",
-            "publicCASecret": "qa-elasticsearch-es-http-certs-public",
-            "serverName": "qa-elasticsearch-es-http.qa-data.svc",
-            "canonicalReaderSecret": "qa-policy-search-elasticsearch-reader-creds",
-            "canonicalWriterSecret": "qa-policy-search-elasticsearch-writer-creds",
-            "canonicalElasticsearchCASecret": "qa-policy-search-elasticsearch-ca",
-            "canonicalKafkaCASecret": "qa-policy-search-kafka-ca",
-            "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert"
-          },
           "flux": {
             "namespace": "flux-system",
             "sourcePrefix": "qa-policy-search-release",
@@ -174,6 +146,13 @@
             "bundle": "k8s/flux/qa/releases/policy-search/release.yaml",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "POLICY_SEARCH_SERVICE_VERSION"
+          },
+          "resourceAdministration": {
+            "service": "qa-elasticsearch-es-http",
+            "adminSecret": "qa-elasticsearch-es-elastic-user",
+            "publicCASecret": "qa-elasticsearch-es-http-certs-public",
+            "serverName": "qa-elasticsearch-es-http.qa-data.svc",
+            "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert"
           }
         }
       }
