@@ -58,22 +58,22 @@ spec:
             - name: DOCUMENT_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: postgres-document-reader-creds
+                  name: document-postgres-reader-creds
                   key: database-url
             - name: MINIO_ENDPOINT
               valueFrom:
                 secretKeyRef:
-                  name: minio-document-reader-creds
+                  name: document-minio-reader-creds
                   key: endpoint
             - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: minio-document-reader-creds
+                  name: document-minio-reader-creds
                   key: access-key
             - name: MINIO_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: minio-document-reader-creds
+                  name: document-minio-reader-creds
                   key: secret-key
             - name: SERVICE_INSTANCE_ID
               valueFrom:
@@ -124,14 +124,14 @@ spec:
       volumes:
         - name: postgres-ca
           secret:
-            secretName: postgres-document-reader-creds
+            secretName: document-postgres-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt
             defaultMode: 420
         - name: minio-ca
           secret:
-            secretName: minio-document-reader-creds
+            secretName: document-minio-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt

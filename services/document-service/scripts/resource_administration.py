@@ -18,7 +18,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -282,6 +282,16 @@ def database_url(role: str, password: str, host: str) -> str:
     return f"postgresql://{role}:{quote(password, safe='')}@{host}:5432/document?sslmode=verify-full&sslrootcert={mount}"
 
 
+def password_from_url(role: str, value: str, host: str) -> str:
+    """Recover a stored credential from its canonical connection URL."""
+    try:
+        password = unquote(urlsplit(value).password or "")
+    except ValueError as error:
+        raise ResourceError("credential URL is malformed") from error
+    require(database_url(role, password, host) == value, "credential URL drift")
+    return password
+
+
 def role_sql(passwords: dict[str, str], existing: set[str], target: dict) -> str:
     # Identifiers are constants; values are quoted independently of shell escaping.
     def literal(value):
@@ -439,7 +449,7 @@ class Kubernetes:
             ),
             "MinIO running image/readiness differs from accepted target",
         )
-        self.target_secret = f"{environment}-postgres-document-admin-target"
+        self.target_secret = f"{environment}-document-postgres-admin-target"
 
     def kube(self, *args: str, text: str | None = None) -> str:
         return self.commands.run(
@@ -475,7 +485,8 @@ class Kubernetes:
         )
 
     def secret_name(self, component: str) -> str:
-        return f"{self.environment}-{'minio' if component.startswith('minio-') else 'postgres'}-document-{component.removeprefix('minio-')}-creds"
+        dependency = "minio" if component.startswith("minio-") else "postgres"
+        return f"{self.environment}-document-{dependency}-{component.removeprefix('minio-')}-creds"
 
     def secret(self, name: str) -> dict | None:
         raw = self.kube(
@@ -486,21 +497,24 @@ class Kubernetes:
         record = json.loads(raw)
         require(
             record["metadata"]["name"] == name
-            and record["metadata"].get("labels", {}).get("insurance-hub.io/owner") == "document",
+            and record["metadata"].get("labels", {}).get("insurance-hub.io/owner") == "document"
+            and record["metadata"].get("labels", {}).get("app.kubernetes.io/name")
+            == "document-api",
             "foreign Document Secret",
         )
         return {k: base64.b64decode(v, validate=True) for k, v in record.get("data", {}).items()}
 
+    def secret_components(self) -> dict[str, str]:
+        return {
+            self.target_secret: "postgres-administration",
+            self.kafka_ca_secret: "kafka-trust",
+            **{self.secret_name(c): f"postgres-{c}" for c in ROLE_COMPONENTS},
+            **{self.secret_name(c): c for c in ("minio-reader", "minio-writer")},
+        }
+
     def put_secret(self, name: str, values: dict[str, bytes]) -> None:
-        require(
-            name
-            in {
-                self.target_secret,
-                self.kafka_ca_secret,
-                *(self.secret_name(c) for c in (*ROLE_COMPONENTS, "minio-reader", "minio-writer")),
-            },
-            "unsupported Secret target",
-        )
+        components = self.secret_components()
+        require(name in components, "unsupported Secret target")
         data = {
             "apiVersion": "v1",
             "kind": "Secret",
@@ -508,7 +522,11 @@ class Kubernetes:
             "metadata": {
                 "name": name,
                 "namespace": self.svc_ns,
-                "labels": {"insurance-hub.io/owner": "document"},
+                "labels": {
+                    "app.kubernetes.io/name": "document-api",
+                    "app.kubernetes.io/component": components[name],
+                    "insurance-hub.io/owner": "document",
+                },
             },
             "data": {k: base64.b64encode(v).decode() for k, v in values.items()},
         }
@@ -1336,14 +1354,10 @@ def inputs(manager: Kubernetes, state: dict, *, create: bool) -> tuple[dict, dic
         )
         if secret:
             require(
-                set(secret) == {"database-url", "ca.crt", "password"} and secret["ca.crt"] == ca,
+                set(secret) == {"database-url", "ca.crt"} and secret["ca.crt"] == ca,
                 "credential Secret shape/trust drift",
             )
-            password = secret["password"].decode()
-            require(
-                secret["database-url"].decode() == database_url(role, password, manager.host),
-                "credential URL drift",
-            )
+            password = password_from_url(role, secret["database-url"].decode(), manager.host)
         else:
             require(create, "credential Secret missing")
             password = secrets.token_hex(32)
@@ -1466,7 +1480,6 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
             manager.put_secret(
                 manager.secret_name(component),
                 {
-                    "password": credentials[role].encode(),
                     "database-url": database_url(role, credentials[role], manager.host).encode(),
                     "ca.crt": ca,
                 },

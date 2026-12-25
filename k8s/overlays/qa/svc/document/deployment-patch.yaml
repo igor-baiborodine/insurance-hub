@@ -15,37 +15,37 @@ spec:
             - name: DOCUMENT_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: qa-postgres-document-reader-creds
+                  name: qa-document-postgres-reader-creds
                   key: database-url
             - name: MINIO_ENDPOINT
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-document-reader-creds
+                  name: qa-document-minio-reader-creds
                   key: endpoint
             - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-document-reader-creds
+                  name: qa-document-minio-reader-creds
                   key: access-key
             - name: MINIO_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-document-reader-creds
+                  name: qa-document-minio-reader-creds
                   key: secret-key
             - name: DOCUMENT_WRITER_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: qa-postgres-document-writer-creds
+                  name: qa-document-postgres-writer-creds
                   key: database-url
             - name: MINIO_WRITER_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-document-writer-creds
+                  name: qa-document-minio-writer-creds
                   key: access-key
             - name: MINIO_WRITER_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: qa-minio-document-writer-creds
+                  name: qa-document-minio-writer-creds
                   key: secret-key
           volumeMounts:
             - name: postgres-writer-ca
@@ -57,21 +57,21 @@ spec:
       volumes:
         - name: postgres-ca
           secret:
-            secretName: qa-postgres-document-reader-creds
+            secretName: qa-document-postgres-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt
             defaultMode: 420
         - name: minio-ca
           secret:
-            secretName: qa-minio-document-reader-creds
+            secretName: qa-document-minio-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt
             defaultMode: 420
         - name: postgres-writer-ca
           secret:
-            secretName: qa-postgres-document-writer-creds
+            secretName: qa-document-postgres-writer-creds
             items:
               - key: ca.crt
                 path: ca.crt

@@ -479,7 +479,7 @@ def test_secret_replay_never_overwrites_credentials():
     manager = object.__new__(resources.Kubernetes)
     manager.environment = "qa"
     manager.svc_ns = "qa-svc"
-    manager.target_secret = "qa-postgres-document-admin-target"
+    manager.target_secret = "qa-document-postgres-admin-target"
     manager.kafka_ca_secret = "qa-document-kafka-ca"
     manager.secret = lambda _name: {"password": b"original"}
 
@@ -521,13 +521,48 @@ def test_kafka_ca_uses_exact_strimzi_source_identity():
         manager.kafka_ca()
 
 
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_managed_secrets_use_the_service_first_names_and_components(environment):
+    # given
+    manager = object.__new__(resources.Kubernetes)
+    manager.environment = environment
+    manager.target_secret = f"{environment}-document-postgres-admin-target"
+    manager.kafka_ca_secret = f"{environment}-document-kafka-ca"
+
+    # when
+    components = manager.secret_components()
+
+    # then
+    assert components == {
+        f"{environment}-document-postgres-admin-target": "postgres-administration",
+        f"{environment}-document-kafka-ca": "kafka-trust",
+        f"{environment}-document-postgres-reader-creds": "postgres-reader",
+        f"{environment}-document-postgres-migrator-creds": "postgres-migrator",
+        f"{environment}-document-postgres-writer-creds": "postgres-writer",
+        f"{environment}-document-minio-reader-creds": "minio-reader",
+        f"{environment}-document-minio-writer-creds": "minio-writer",
+    }
+
+
+def test_credential_password_is_recovered_only_from_its_canonical_url():
+    # given
+    host = "qa-postgres-document-rw.qa-data.svc.cluster.local"
+    role = resources.ROLES[0]
+    url = resources.database_url(role, "a" * 64, host)
+
+    # when / then
+    assert resources.password_from_url(role, url, host) == "a" * 64
+    with pytest.raises(resources.ResourceError, match="credential URL drift"):
+        resources.password_from_url(role, url.replace(":5432/", ":5433/"), host)
+
+
 def test_kafka_trust_rejects_drift_and_creates_only_owned_secret():
     # given
     ca = b"-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----\n"
     manager = object.__new__(resources.Kubernetes)
     manager.environment = "qa"
     manager.svc_ns = "qa-svc"
-    manager.target_secret = "qa-postgres-document-admin-target"
+    manager.target_secret = "qa-document-postgres-admin-target"
     manager.kafka_ca_secret = "qa-document-kafka-ca"
     manager.kafka_ca = lambda: ca
     manager.secret = lambda _name: None
@@ -544,7 +579,11 @@ def test_kafka_trust_rejects_drift_and_creates_only_owned_secret():
     assert payload["metadata"] == {
         "name": "qa-document-kafka-ca",
         "namespace": "qa-svc",
-        "labels": {"insurance-hub.io/owner": "document"},
+        "labels": {
+            "app.kubernetes.io/name": "document-api",
+            "app.kubernetes.io/component": "kafka-trust",
+            "insurance-hub.io/owner": "document",
+        },
     }
     assert resources.base64.b64decode(payload["data"]["ca.crt"]) == ca
     manager.secret = lambda _name: {"ca.crt": b"different-ca"}

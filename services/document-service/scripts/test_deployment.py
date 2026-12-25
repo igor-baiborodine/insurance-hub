@@ -190,8 +190,8 @@ def test_render_rejects_weakened_target_security() -> None:
             "KAFKA_GROUP: document-service", "KAFKA_GROUP: documents-service"
         ),
         lambda rendered: rendered.replace(
-            "name: qa-postgres-document-writer-creds",
-            "name: qa-postgres-document-reader-creds",
+            "name: qa-document-postgres-writer-creds",
+            "name: qa-document-postgres-reader-creds",
         ),
         lambda rendered: rendered.replace(
             "http://qa-jsreport.qa-svc.svc.cluster.local:5488",
@@ -221,8 +221,8 @@ def test_qa_render_rejects_wrong_transfer_authority(mutation) -> None:
             "KAFKA_GROUP: document-service", "KAFKA_GROUP: documents-service"
         ),
         lambda rendered: rendered.replace(
-            "name: local-dev-postgres-document-writer-creds",
-            "name: local-dev-postgres-document-reader-creds",
+            "name: local-dev-document-postgres-writer-creds",
+            "name: local-dev-document-postgres-reader-creds",
         ),
         lambda rendered: rendered.replace(
             "http://local-dev-jsreport.local-dev-all.svc.cluster.local:5488",
@@ -857,6 +857,23 @@ def test_live_state_accepts_spec_changes_only_before_replacement() -> None:
         # when / then ownership is still required before replacement.
         with pytest.raises(checks.DeploymentError, match="identity differs"):
             target.live(items, require_deployment=False)
+
+
+def test_live_state_accepts_other_secret_volumes_only_before_replacement() -> None:
+    # given a live Deployment whose Secret volumes still use other names
+    items = rendered_resources()
+    target, actual = target_with_live_resources(items)
+    deployment = actual[("deployment", "local-dev-document-api")]
+    deployment["status"] = {"availableReplicas": 1}
+    for volume in deployment["spec"]["template"]["spec"]["volumes"]:
+        if volume.get("secret"):
+            volume["secret"]["secretName"] = "local-dev-previous-creds"
+
+    with patch.dict(os.environ, {}, clear=True):
+        # when / then the replacement may switch them, but status requires the rendered ones
+        target.live(items, require_deployment=False)
+        with pytest.raises(checks.DeploymentError, match="live Deployment/.+ differs"):
+            target.live(items, require_deployment=True)
 
 
 def test_verify_reaches_loopback_grpc_through_the_deployment() -> None:

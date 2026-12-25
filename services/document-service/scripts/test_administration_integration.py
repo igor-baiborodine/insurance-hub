@@ -1580,7 +1580,7 @@ def test_resource_orchestration_replays_pending_credentials(postgres, tmp_path, 
         manager.uid = target["clusterUID"]
         manager.host = "localhost"
         manager.endpoint = endpoint
-        manager.target_secret = "disposable-postgres-document-admin-target"
+        manager.target_secret = "disposable-document-postgres-admin-target"
         manager.kafka_ca_secret = "disposable-document-kafka-ca"
         manager.admin = admin
         ca = (root / "ca.crt").read_bytes()
@@ -1591,7 +1591,6 @@ def test_resource_orchestration_replays_pending_credentials(postgres, tmp_path, 
         }
         for role, component in zip(resources.ROLES, resources.ROLE_COMPONENTS, strict=True):
             stored[manager.secret_name(component)] = {
-                "password": b"a" * 64,
                 "database-url": resources.database_url(role, "a" * 64, "localhost").encode(),
                 "ca.crt": ca,
             }

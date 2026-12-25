@@ -445,7 +445,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         {
             "name": "postgres-ca",
             "secret": {
-                "secretName": prefix + "postgres-document-reader-creds",
+                "secretName": prefix + "document-postgres-reader-creds",
                 "items": [{"key": "ca.crt", "path": "ca.crt"}],
                 "defaultMode": 420,
             },
@@ -453,7 +453,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         {
             "name": "minio-ca",
             "secret": {
-                "secretName": prefix + "minio-document-reader-creds",
+                "secretName": prefix + "document-minio-reader-creds",
                 "items": [{"key": "ca.crt", "path": "ca.crt"}],
                 "defaultMode": 420,
             },
@@ -464,7 +464,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             {
                 "name": "postgres-writer-ca",
                 "secret": {
-                    "secretName": prefix + "postgres-document-writer-creds",
+                    "secretName": prefix + "document-postgres-writer-creds",
                     "items": [{"key": "ca.crt", "path": "ca.crt"}],
                     "defaultMode": 292,
                 },
@@ -562,7 +562,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "name": "DOCUMENT_DATABASE_URL",
             "valueFrom": {
                 "secretKeyRef": {
-                    "name": prefix + "postgres-document-reader-creds",
+                    "name": prefix + "document-postgres-reader-creds",
                     "key": "database-url",
                 }
             },
@@ -571,7 +571,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "name": "MINIO_ENDPOINT",
             "valueFrom": {
                 "secretKeyRef": {
-                    "name": prefix + "minio-document-reader-creds",
+                    "name": prefix + "document-minio-reader-creds",
                     "key": "endpoint",
                 }
             },
@@ -580,7 +580,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "name": "MINIO_ACCESS_KEY",
             "valueFrom": {
                 "secretKeyRef": {
-                    "name": prefix + "minio-document-reader-creds",
+                    "name": prefix + "document-minio-reader-creds",
                     "key": "access-key",
                 }
             },
@@ -589,7 +589,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "name": "MINIO_SECRET_KEY",
             "valueFrom": {
                 "secretKeyRef": {
-                    "name": prefix + "minio-document-reader-creds",
+                    "name": prefix + "document-minio-reader-creds",
                     "key": "secret-key",
                 }
             },
@@ -601,7 +601,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
                 "name": "DOCUMENT_WRITER_DATABASE_URL",
                 "valueFrom": {
                     "secretKeyRef": {
-                        "name": prefix + "postgres-document-writer-creds",
+                        "name": prefix + "document-postgres-writer-creds",
                         "key": "database-url",
                     }
                 },
@@ -610,7 +610,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
                 "name": "MINIO_WRITER_ACCESS_KEY",
                 "valueFrom": {
                     "secretKeyRef": {
-                        "name": prefix + "minio-document-writer-creds",
+                        "name": prefix + "document-minio-writer-creds",
                         "key": "access-key",
                     }
                 },
@@ -619,7 +619,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
                 "name": "MINIO_WRITER_SECRET_KEY",
                 "valueFrom": {
                     "secretKeyRef": {
-                        "name": prefix + "minio-document-writer-creds",
+                        "name": prefix + "document-minio-writer-creds",
                         "key": "secret-key",
                     }
                 },
@@ -914,7 +914,11 @@ class Target:
                     and actual_pod.get("securityContext") == desired_pod.get("securityContext")
                     and actual_pod.get("serviceAccountName") in (None, "default")
                     and not actual_pod.get("initContainers")
-                    and actual_pod.get("volumes", []) == desired_pod.get("volumes", []),
+                    and (
+                        # A direct replacement may move the workload to other Secret references.
+                        not (require_deployment or self.configuration["mode"] == "flux")
+                        or actual_pod.get("volumes", []) == desired_pod.get("volumes", [])
+                    ),
                     f"live Deployment/{name} differs",
                 )
                 desired_containers = desired_pod.get("containers", [])
