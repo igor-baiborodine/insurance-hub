@@ -116,7 +116,7 @@ include $(COMMON_GO_TOOLING_DIR)/common.mk
 	test-coverage-tooling test-integration test-elasticsearch-integration test-event-integration build vulncheck check-go-pr check test-tooling check-servicekit check-candidate-servicekit run \
 	dockerfile-generate dockerfile-check image-build image-check _image-check-existing deploy-render deploy-check \
 	deploy-preflight deploy-status image-load deploy deploy-verify stop \
-	resource-inspect resource-ensure resource-verify resource-rotate \
+	resource-inspect resource-ensure resource-verify resource-rotate resource-test-fast \
 	deploy-test-tooling deploy-smoke _deploy-smoke-rpc \
 	shared-fast-build shared-fast-unit shared-candidate-format shared-candidate-lint \
 	shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability \
@@ -169,6 +169,11 @@ resource-rotate: ## Rotate the Dashboard reader credential with recovery (confir
 resource-inspect resource-ensure resource-verify resource-rotate: python-runtime-check
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
 		"$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
+
+resource-test-fast: python-toolchain-check ## Exercise Dashboard resource guards with fake adapters
+	@cd "$(CURDIR)" && PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
+		-p no:cacheprovider -c "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" --rootdir "$(CURDIR)" \
+		-m 'not integration and not acceptance' scripts/test_resource_administration.py
 
 deploy-test-tooling: python-toolchain-check ## Exercise fail-closed Dashboard deployment guards
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \

@@ -98,29 +98,31 @@ requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready a
 `k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is
 absent; run `make kafka-topics-deploy` first.
 
-Set the exact target coordinates and make that context current. For local development:
+Set the exact target coordinates and make that context current. Each one must equal the service
+catalog before any cluster contact; the Elasticsearch and Kafka coordinates come from the catalog
+only. For local development:
 
 ```sh
-export DEPLOY_ENV=local-dev
-export DEPLOY_CONTEXT=kind-local-dev-insurance-hub
-export DEPLOY_SVC_NS=local-dev-all
-export DEPLOY_DATA_NS=local-dev-all
+export DASHBOARD_RESOURCE_ENV=local-dev
+export DASHBOARD_RESOURCE_CONTEXT=kind-local-dev-insurance-hub
+export DASHBOARD_RESOURCE_SVC_NS=local-dev-all
+export DASHBOARD_RESOURCE_DATA_NS=local-dev-all
 ```
 
 For QA:
 
 ```sh
-export DEPLOY_ENV=qa
-export DEPLOY_CONTEXT=qa-insurance-hub
-export DEPLOY_SVC_NS=qa-svc
-export DEPLOY_DATA_NS=qa-data
+export DASHBOARD_RESOURCE_ENV=qa
+export DASHBOARD_RESOURCE_CONTEXT=qa-insurance-hub
+export DASHBOARD_RESOURCE_SVC_NS=qa-svc
+export DASHBOARD_RESOURCE_DATA_NS=qa-data
 ```
 
 Then:
 
 ```sh
 make -C services/dashboard-service resource-inspect
-export DASHBOARD_RESOURCE_CONFIRM="ensure-${DEPLOY_ENV}-dashboard-resources"
+export DASHBOARD_RESOURCE_CONFIRM="ensure-${DASHBOARD_RESOURCE_ENV}-dashboard-resources"
 make -C services/dashboard-service resource-ensure
 unset DASHBOARD_RESOURCE_CONFIRM
 make -C services/dashboard-service resource-verify
@@ -134,7 +136,7 @@ If an interrupted first attempt leaves the reader role or user without its workl
 stops instead of issuing a new credential. Rotate the reader explicitly instead:
 
 ```sh
-export DASHBOARD_RESOURCE_CONFIRM="rotate-${DEPLOY_ENV}-dashboard-resources"
+export DASHBOARD_RESOURCE_CONFIRM="rotate-${DASHBOARD_RESOURCE_ENV}-dashboard-resources"
 make -C services/dashboard-service resource-rotate
 unset DASHBOARD_RESOURCE_CONFIRM
 make -C services/dashboard-service resource-verify
