@@ -135,7 +135,7 @@ startup check. Either condition stalls `qa-payment-api`.
 
 | Input | Where | Contents |
 | --- | --- | --- |
-| Login `go_payment_writer` | `qa-postgres-payment` in `qa-data` | `LOGIN`, `CONNECT` on `payment`; no ownership, membership or `CREATE` (see [PostgreSQL login](#postgresql-login)) |
+| Login `go_payment_writer` | `qa-postgres-payment` in `qa-data` | `LOGIN`, `CONNECT` on `payment`; no ownership, membership or `CREATE` (see [PostgreSQL resources and schema](#postgresql-resources-and-schema)) |
 | Secret `qa-payment-postgres-writer-creds` | `qa-svc` | `database-url`, `ca.crt` from `qa-postgres-payment-ca` |
 | MinIO user and policy `payment-reader` | `qa-minio-payment` tenant | Get, put and delete objects plus list and location on `payments-import` only (see [MinIO reader](#minio-reader)) |
 | Secret `qa-payment-minio-reader-creds` | `qa-svc` | `endpoint`, `access-key`, `secret-key`, `ca.crt` from the tenant namespace `kube-root-ca.crt` |
@@ -188,6 +188,9 @@ verification inspect the pulled image, require the bundle image to equal `DEPLOY
 carry the same digest, and require it to match the ready Pod image ID.
 
 ### Promote a manifest-only QA change
+
+The [manifest-only promotion](../../docs/go-implementation/kubernetes-deployment.md#manifest-only-promotion) section of the Kubernetes deployment guide explains when this path applies, its
+inputs, its stop conditions and its identity outcome. The commands below are this service's own.
 
 Use this when a reviewed change merged to `main` touches only Payment manifests, and the published
 image is still the intended executable. The promotion advances the configuration revision to the

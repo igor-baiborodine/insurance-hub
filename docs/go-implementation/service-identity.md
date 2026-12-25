@@ -107,7 +107,8 @@ the image source's `git-<12>`. Release preparation verifies the image source com
 image's OCI revision and rejects a placeholder or zero version. The registry digest is kept beside
 both revisions. A well-formed version string does not prove provenance; the
 [release identity rules](../../ai/framework/rules/release-identity-rules.md) and each service's
-release tooling do.
+release tooling do. The [Kubernetes deployment guide](kubernetes-deployment.md#release-identity)
+describes where the bundle and workload record each value.
 
 Kubernetes supplies the instance through ordinary configuration:
 
