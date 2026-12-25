@@ -2,18 +2,18 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-document-release-ebf674299f1f1cff
+  name: qa-document-release-083cac3d5d5ce5f0
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: ebf674299f1f1cff3ea4ec03b780e8a94fecedfd221ba97df99f1d8fa1abafaf
-    insurance-hub.io/source-revision: 229cfeb156596f74dbfaad6daef9e5b86d84a226
-    insurance-hub.io/image-digest: sha256:1e77817aedf2cf80d1267b56baa19e3d6a166e74ef9a4312c7576daf18078a51
-    insurance-hub.io/image-source-revision: a6ce9eea4fc13c01827aea133a69159885c1175e
+    insurance-hub.io/release-identity: 083cac3d5d5ce5f067ddf1c69255b9dea8c504be68ac285248b5617efacdf6b5
+    insurance-hub.io/source-revision: 944d40ddcde993df4ec6f0fa2981c7af84e85846
+    insurance-hub.io/image-digest: sha256:f8d65c52f4f18f3a7b627eef17db03de6358e0c5afef03227d252e230a6b86de
+    insurance-hub.io/image-source-revision: 944d40ddcde993df4ec6f0fa2981c7af84e85846
 spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: 229cfeb156596f74dbfaad6daef9e5b86d84a226
+    commit: 944d40ddcde993df4ec6f0fa2981c7af84e85846
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -21,10 +21,10 @@ metadata:
   name: qa-document-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: ebf674299f1f1cff3ea4ec03b780e8a94fecedfd221ba97df99f1d8fa1abafaf
-    insurance-hub.io/source-revision: 229cfeb156596f74dbfaad6daef9e5b86d84a226
-    insurance-hub.io/image-digest: sha256:1e77817aedf2cf80d1267b56baa19e3d6a166e74ef9a4312c7576daf18078a51
-    insurance-hub.io/image-source-revision: a6ce9eea4fc13c01827aea133a69159885c1175e
+    insurance-hub.io/release-identity: 083cac3d5d5ce5f067ddf1c69255b9dea8c504be68ac285248b5617efacdf6b5
+    insurance-hub.io/source-revision: 944d40ddcde993df4ec6f0fa2981c7af84e85846
+    insurance-hub.io/image-digest: sha256:f8d65c52f4f18f3a7b627eef17db03de6358e0c5afef03227d252e230a6b86de
+    insurance-hub.io/image-source-revision: 944d40ddcde993df4ec6f0fa2981c7af84e85846
 spec:
   interval: 5m
   timeout: 5m
@@ -33,13 +33,13 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-document-release-ebf674299f1f1cff
+    name: qa-document-release-083cac3d5d5ce5f0
   path: ./k8s/overlays/qa/svc/document
   images:
   - name: insurance-hub-document-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/document-api
-    newTag: 1.5.7
-    digest: sha256:1e77817aedf2cf80d1267b56baa19e3d6a166e74ef9a4312c7576daf18078a51
+    newTag: 1.6.0
+    digest: sha256:f8d65c52f4f18f3a7b627eef17db03de6358e0c5afef03227d252e230a6b86de
   postBuild:
     substitute:
-      DOCUMENT_SERVICE_VERSION: git-a6ce9eea4fc1
+      DOCUMENT_SERVICE_VERSION: git-944d40ddcde9
