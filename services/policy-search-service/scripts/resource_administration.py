@@ -432,13 +432,14 @@ def inspect_identity(
         transient = normalized.pop("transient_metadata", {})
         normalized.pop("remote_indices", None)
         normalized.pop("remote_cluster", None)
-        normalized.pop("metadata", None)
+        metadata = normalized.pop("metadata", None)
         expected = role_definition(privileges)
         expected.pop("metadata")
         require(
             normalized == expected and transient in ({}, {"enabled": True}),
             f"existing {description} role differs",
         )
+        require(metadata == {"owner": OWNER}, f"existing {description} role is not owned")
 
     status, value = client.request("GET", f"/_security/user/{identity}")
     require_status(status, {200, 404}, f"inspect {description} user")
@@ -450,6 +451,10 @@ def inspect_identity(
             and actual.get("roles") == [identity]
             and actual.get("enabled") is True,
             f"existing {description} user differs",
+        )
+        require(
+            actual.get("metadata") == {"owner": OWNER},
+            f"existing {description} user is not owned",
         )
         require(password is not None, f"workload {description} Secret is missing")
     return IdentityState(identity, description, privileges, role_exists, user_exists, password)

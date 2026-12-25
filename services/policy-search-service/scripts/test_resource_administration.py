@@ -215,7 +215,6 @@ def test_new_resource_metadata_is_service_owned() -> None:
     assert user["metadata"] == {"owner": administration.OWNER}
     assert user["full_name"] == "Policy Search reader"
     assert secret["metadata"]["labels"]["insurance-hub.io/owner"] == administration.OWNER
-    assert "issue-235" not in json.dumps((role, user, secret))
 
 
 def test_inspect_accepts_absent_or_exact_populated_index() -> None:
@@ -250,37 +249,36 @@ def test_ensure_preserves_populated_index_and_existing_access() -> None:
     assert all(method == "GET" for method, _, _ in client.requests[1:])
 
 
-def test_inspect_accepts_legacy_descriptive_identity_metadata() -> None:
-    reader_role = administration.role_definition(("read", "view_index_metadata"))
-    reader_role["metadata"] = {"owner": "issue-235"}
-    reader_user = administration.user_definition(administration.READER, "reader")
-    reader_user["full_name"] = "Policy Search issue-235 reader"
-    reader_user["metadata"] = {"owner": "issue-235"}
-    writer_role = administration.role_definition(("index",))
-    writer_role["metadata"] = {"owner": "issue-235"}
-    writer_user = administration.user_definition(administration.WRITER, "writer")
-    writer_user["full_name"] = "Policy Search issue-235 writer"
-    writer_user["metadata"] = {"owner": "issue-235"}
+@pytest.mark.parametrize("metadata", [{"owner": "foreign"}, {}])
+@pytest.mark.parametrize(
+    ("position", "message"),
+    [
+        (0, "reader role is not owned"),
+        (1, "reader user is not owned"),
+        (2, "writer role is not owned"),
+        (3, "writer user is not owned"),
+    ],
+)
+def test_ensure_rejects_a_foreign_identity_before_mutation(
+    position: int, message: str, metadata: dict
+) -> None:
+    # given
+    identities = [
+        *identity_responses(administration.READER, ("read", "view_index_metadata"), "reader"),
+        *identity_responses(administration.WRITER, ("index",), "writer"),
+    ]
+    _, value = identities[position]
+    definition = next(iter(value.values()))
+    definition["metadata"] = metadata
     client = FakeClient(
-        [
-            (200, None),
-            (200, index_definition()),
-            (200, {"count": 3}),
-            (200, {administration.READER: reader_role}),
-            (200, {administration.READER: reader_user}),
-            (200, {administration.WRITER: writer_role}),
-            (200, {administration.WRITER: writer_user}),
-        ]
+        [(200, None), (200, index_definition()), (200, {"count": 3}), *identities[: position + 1]]
     )
 
-    state, identities = administration.inspect_index_and_access(
-        client,
-        "existing-reader-password-with-32-bytes",
-        "existing-writer-password-with-32-bytes",
-    )
+    # when / then
+    with pytest.raises(administration.AdministrationError, match=message):
+        administration.ensure_index_and_access(client, "reader-password", "writer-password")
 
-    assert state.documents == 3
-    assert all(identity.role_exists and identity.user_exists for identity in identities)
+    # then
     assert all(method != "PUT" for method, _, _ in client.requests)
 
 
