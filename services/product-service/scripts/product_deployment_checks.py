@@ -867,6 +867,52 @@ def record_snapshot(stage: str, value: dict[str, Any]) -> None:
     print(f"product-deployment: {stage} catalog identity " + json.dumps(value, sort_keys=True))
 
 
+def startup_identity_matches(logs: str, expected: dict[str, str]) -> bool:
+    """Return whether the log holds a startup record that carries the expected identity."""
+    for line in logs.splitlines():
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("msg") == "service started"
+            and expected.items() <= record.items()
+        ):
+            return True
+    return False
+
+
+def verify_runtime_identity(target: Target, items: list[dict[str, Any]]) -> dict[str, str]:
+    """Require every running Pod to have started with its deployed runtime identity."""
+    deployment = resource(items, "Deployment", target.deployment)
+    config = next(item for item in items if item.get("kind") == "ConfigMap")
+    selector = deployment["spec"]["selector"]["matchLabels"]
+    listing = target.json(
+        "get", "pods", "-l", ",".join(f"{key}={value}" for key, value in sorted(selector.items()))
+    )
+    pods = [
+        pod
+        for pod in listing.get("items", [])
+        if not pod.get("metadata", {}).get("deletionTimestamp")
+    ]
+    require(bool(pods), "no running Product Pod to verify")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]["name"]
+    expected: dict[str, str] = {}
+    for pod in pods:
+        expected = {
+            "service_name": "product-service",
+            "service_namespace": "insurance-hub",
+            "service_version": config["data"]["SERVICE_VERSION"],
+            "service_instance_id": pod["metadata"]["uid"],
+            "deployment_environment_name": target.environment,
+            "service_implementation": "go",
+        }
+        logs = target.kubectl("logs", f"pod/{pod['metadata']['name']}", "-c", container)
+        require(startup_identity_matches(logs, expected), "Product runtime identity differs")
+    return expected
+
+
 def verify(target: Target, items: list[dict[str, Any]]) -> None:
     target.live(items, require_deployment=True)
     before = resource_snapshot(target)
@@ -906,7 +952,9 @@ def verify(target: Target, items: list[dict[str, Any]]) -> None:
     after = resource_snapshot(target)
     record_snapshot("after verification", after)
     require(after == before, "catalog/schema identity changed during verification")
+    identity = verify_runtime_identity(target, items)
     print("product-deployment: reader identity, safe SQL probes and Go HTTP/gRPC reads passed")
+    print(f"Product runtime identity passed: {identity}")
 
 
 def check_render() -> None:
