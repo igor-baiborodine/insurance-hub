@@ -374,15 +374,13 @@ trust copy, and the MinIO reader: its policy, user, binding, bucket versioning a
 
 ### PostgreSQL resources and schema
 
-Every coordinate is explicit and must equal the selected environment's contract:
+The target is selected explicitly. The environment, context and namespaces must equal the service
+catalog before any cluster contact; the CNPG cluster and host, the Kafka CA source and the MinIO
+tenant and endpoint come from the catalog only. For local-dev:
 
 ```bash
 export PAYMENT_RESOURCE_ENV=local-dev PAYMENT_RESOURCE_CONTEXT=kind-local-dev-insurance-hub \
-  PAYMENT_RESOURCE_DATA_NS=local-dev-all PAYMENT_RESOURCE_SVC_NS=local-dev-all \
-  PAYMENT_RESOURCE_CLUSTER=local-dev-postgres-payment \
-  PAYMENT_RESOURCE_DB_HOST=local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local \
-  PAYMENT_RESOURCE_MINIO_NS=local-dev-minio-payment \
-  PAYMENT_RESOURCE_MINIO_ENDPOINT=http://minio.local-dev-minio-payment.svc.cluster.local:80
+  PAYMENT_RESOURCE_DATA_NS=local-dev-all PAYMENT_RESOURCE_SVC_NS=local-dev-all
 make -C services/payment-service resource-inspect
 PAYMENT_RESOURCE_CONFIRM=ensure-local-dev-payment-resources \
   make -C services/payment-service resource-ensure
@@ -391,6 +389,10 @@ PAYMENT_MIGRATION_OPERATION=migrate PAYMENT_MIGRATION_CONFIRM=migrate-local-dev-
   make -C services/payment-service migration
 make -C services/payment-service resource-verify
 ```
+
+For QA, set `PAYMENT_RESOURCE_ENV=qa`, `PAYMENT_RESOURCE_CONTEXT=qa-insurance-hub`,
+`PAYMENT_RESOURCE_DATA_NS=qa-data` and `PAYMENT_RESOURCE_SVC_NS=qa-svc`, and use `qa` in the
+confirmation values.
 
 `resource-inspect` prints one JSON document and never mutates. `resource-ensure` publishes the
 target enrollment `<environment>-payment-postgres-admin-target`, the Payment Kafka CA
@@ -441,9 +443,8 @@ namespace `kube-root-ca.crt` with hostname verification.
   and requires access to `payments-import` and authorization denials for an unrelated bucket and
   for administration. It writes no objects.
 
-For QA, also set `PAYMENT_RESOURCE_MINIO_NS=qa-minio-payment` and
-`PAYMENT_RESOURCE_MINIO_ENDPOINT=https://minio.qa-minio-payment.svc.cluster.local:443`. The
-local-dev `ca.crt` is empty because local-dev MinIO serves HTTP; the workload reads it only in QA
+The catalog names the tenant `<environment>-minio-payment` and its endpoint, HTTPS on port 443 in
+QA and HTTP on port 80 in local-dev. The local-dev `ca.crt` is empty because local-dev MinIO serves HTTP; the workload reads it only in QA
 through `MINIO_CA_FILE`.
 
 ### Access checks
