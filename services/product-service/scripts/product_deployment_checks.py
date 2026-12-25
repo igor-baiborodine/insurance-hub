@@ -478,10 +478,15 @@ class Target:
                 == go_labels["app.kubernetes.io/instance"],
                 "Go Pod workload identity differs from rendered identity",
             )
+            # A Pod of the declared predecessor still uses its own Secret references.
+            exact_references = require_deployment or self.mode == "flux"
             require(
                 spec.get("automountServiceAccountToken") is False
                 and spec.get("securityContext") == desired_spec["securityContext"]
-                and matching_volumes(spec.get("volumes"), desired_spec["volumes"]),
+                and (
+                    not exact_references
+                    or matching_volumes(spec.get("volumes"), desired_spec["volumes"])
+                ),
                 "Go Pod security settings differ from rendered settings",
             )
             containers = spec.get("containers", [])
@@ -494,6 +499,8 @@ class Target:
                 "resources",
                 "imagePullPolicy",
             ):
+                if field == "env" and not exact_references:
+                    continue
                 require(
                     containers[0].get(field) == desired_spec["containers"][0].get(field),
                     f"Go Pod {field} differs from rendered settings",

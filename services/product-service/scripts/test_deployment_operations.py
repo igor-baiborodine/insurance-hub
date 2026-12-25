@@ -629,6 +629,56 @@ class DeploymentGuardTests(unittest.TestCase):
             ):
                 target.live([expected], require_deployment=False)
 
+    def test_live_accepts_predecessor_pods_with_other_secret_references(self) -> None:
+        # given the local-dev render and a running predecessor Pod with other Secret names
+        overlay = Path(__file__).resolve().parents[3] / "k8s/overlays/local-dev/svc/product"
+        rendered = subprocess.run(
+            [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(overlay)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        documents = deployment.documents(rendered)
+        template = deployment.resource(documents, "Deployment", "local-dev-product-api")["spec"][
+            "template"
+        ]
+        previous = "insurance-hub-product-api:1.0.0-local.08140dbf4017"
+        pod = {"metadata": deepcopy(template["metadata"]), "spec": deepcopy(template["spec"])}
+        pod["spec"]["containers"][0]["image"] = previous
+        for volume in pod["spec"]["volumes"]:
+            if volume.get("secret"):
+                volume["secret"]["secretName"] = "local-dev-previous-creds"
+        for variable in pod["spec"]["containers"][0]["env"]:
+            if variable.get("valueFrom", {}).get("secretKeyRef"):
+                variable["valueFrom"]["secretKeyRef"]["name"] = "local-dev-previous-creds"
+        target = deployment.Target.__new__(deployment.Target)
+        target.environment = "local-dev"
+        target.prefix = "local-dev-"
+        target.mode = "direct"
+        target.deployment = "local-dev-product-api"
+        target.business = target.deployment
+        target.management = target.deployment + "-management"
+
+        def json(_operation, kind, *_arguments):
+            if kind == "services":
+                return {"items": []}
+            if kind == "pods":
+                return {"items": [pod]}
+            if kind in {"deployment", "configmap", "service"}:
+                return {}
+            raise AssertionError("checked past the Pods")
+
+        target.json = json
+
+        with patch.dict(os.environ, {"DEPLOY_PREVIOUS_IMAGE_REF": previous}, clear=True):
+            # when / then the predecessor Pod may still use its Secret references
+            with self.assertRaisesRegex(AssertionError, "checked past the Pods"):
+                target.live(documents, require_deployment=False)
+            # and its security settings stay exact
+            pod["spec"]["securityContext"] = {"runAsNonRoot": False}
+            with self.assertRaisesRegex(deployment.DeploymentError, "security settings differ"):
+                target.live(documents, require_deployment=False)
+
     def test_live_rejects_external_exposure(self) -> None:
         target = deployment.Target.__new__(deployment.Target)
         target.environment = "local-dev"
