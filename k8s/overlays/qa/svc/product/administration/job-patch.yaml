@@ -27,10 +27,10 @@ spec:
       volumes:
         - name: target
           secret:
-            secretName: qa-postgres-product-admin-target
+            secretName: qa-product-postgres-admin-target
         - name: migrator
           secret:
-            secretName: qa-postgres-product-migrator-creds
+            secretName: qa-product-postgres-migrator-creds
         - name: seeder
           secret:
-            secretName: qa-postgres-product-seeder-creds
+            secretName: qa-product-postgres-seeder-creds

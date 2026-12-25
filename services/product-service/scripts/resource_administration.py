@@ -106,10 +106,10 @@ class AdministrationKubernetes(reader.Kubernetes):
             bool(re.fullmatch(r"[0-9a-f-]{36}", self.cluster_uid)),
             "database cluster UID is unavailable",
         )
-        self.target_secret = f"{environment}-postgres-product-admin-target"
+        self.target_secret = f"{environment}-product-postgres-admin-target"
 
     def role_secret(self, role: str) -> str:
-        return f"{self.environment}-postgres-product-{SECRET_SUFFIX[role]}"
+        return f"{self.environment}-product-postgres-{SECRET_SUFFIX[role]}"
 
     def put_named_secret(self, name: str, values: dict[str, bytes]) -> None:
         components = {

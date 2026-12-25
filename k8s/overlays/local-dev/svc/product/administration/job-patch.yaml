@@ -27,10 +27,10 @@ spec:
       volumes:
         - name: target
           secret:
-            secretName: local-dev-postgres-product-admin-target
+            secretName: local-dev-product-postgres-admin-target
         - name: migrator
           secret:
-            secretName: local-dev-postgres-product-migrator-creds
+            secretName: local-dev-product-postgres-migrator-creds
         - name: seeder
           secret:
-            secretName: local-dev-postgres-product-seeder-creds
+            secretName: local-dev-product-postgres-seeder-creds

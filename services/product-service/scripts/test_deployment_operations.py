@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import sys
 import unittest
 from contextlib import nullcontext
@@ -219,7 +220,7 @@ class DeploymentGuardTests(unittest.TestCase):
 
     def test_reader_secret_guard_rejects_extra_key_before_docker(self) -> None:
         target = deployment.Target.__new__(deployment.Target)
-        target.secret = "local-dev-postgres-product-reader-creds"
+        target.secret = "local-dev-product-postgres-reader-creds"
         target.environment = "local-dev"
         target.json = lambda *args: {
             "kind": "Secret",
@@ -236,7 +237,7 @@ class DeploymentGuardTests(unittest.TestCase):
 
     def test_versioned_local_image_must_match_its_source_label(self) -> None:
         target = deployment.Target.__new__(deployment.Target)
-        target.secret = "local-dev-postgres-product-reader-creds"
+        target.secret = "local-dev-product-postgres-reader-creds"
         target.environment = "local-dev"
         target.json = lambda *args: {
             "kind": "Secret",
@@ -542,6 +543,48 @@ class DeploymentGuardTests(unittest.TestCase):
         target.kubectl = lambda *_args, **_kwargs: "wrong mounted bytes"
         with self.assertRaisesRegex(deployment.DeploymentError, "mounted Product override differs"):
             target.gateway_route()
+
+    def test_live_accepts_other_secret_references_only_before_replacement(self) -> None:
+        # given the local-dev render and a live Deployment that still uses other Secret names
+        overlay = Path(__file__).resolve().parents[3] / "k8s/overlays/local-dev/svc/product"
+        rendered = subprocess.run(
+            [os.environ.get("KUBECTL", "kubectl"), "kustomize", str(overlay)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        documents = deployment.documents(rendered)
+        desired = deployment.resource(documents, "Deployment", "local-dev-product-api")
+        live = deepcopy(desired)
+        template = live["spec"]["template"]["spec"]
+        for volume in template["volumes"]:
+            if volume.get("secret"):
+                volume["secret"]["secretName"] = "local-dev-previous-creds"
+        for variable in template["containers"][0]["env"]:
+            if variable.get("valueFrom", {}).get("secretKeyRef"):
+                variable["valueFrom"]["secretKeyRef"]["name"] = "local-dev-previous-creds"
+        target = deployment.Target.__new__(deployment.Target)
+        target.environment = "local-dev"
+        target.prefix = "local-dev-"
+        target.mode = "direct"
+        target.deployment = "local-dev-product-api"
+
+        def json(_operation, kind, name, *_arguments):
+            if kind == "deployment":
+                return live
+            raise AssertionError("checked past the Deployment")
+
+        target.json = json
+
+        # when / then the replacement may switch the references
+        with self.assertRaisesRegex(AssertionError, "checked past the Deployment"):
+            target.live(documents, require_deployment=False)
+        # and verification after it requires the rendered references
+        with (
+            patch.object(deployment, "published_image_digest", return_value=""),
+            self.assertRaisesRegex(deployment.DeploymentError, "CA volume differs"),
+        ):
+            target.live(documents, require_deployment=True)
 
     def test_live_rejects_external_exposure(self) -> None:
         target = deployment.Target.__new__(deployment.Target)

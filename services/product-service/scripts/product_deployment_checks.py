@@ -178,7 +178,7 @@ class Target:
         self.deployment = self.prefix + IDENTITY
         self.business = self.deployment
         self.management = self.deployment + "-management"
-        self.secret = self.prefix + "postgres-product-reader-creds"
+        self.secret = self.prefix + "product-postgres-reader-creds"
         self.overlay = ROOT / self.configuration["overlay"]
         self.administration_overlay = ROOT / self.configuration["initialization"]["overlay"]
 
@@ -305,6 +305,8 @@ class Target:
             )
             live_template = go.get("spec", {}).get("template", {}).get("spec", {})
             desired_template = desired["spec"]["template"]["spec"]
+            # A direct replacement may move the workload to other Secret references.
+            exact_references = require_deployment or self.mode == "flux"
             require(
                 live_template.get("automountServiceAccountToken") is False
                 and live_template.get("securityContext") == desired_template.get("securityContext")
@@ -317,7 +319,8 @@ class Target:
                     f"live Go Deployment {field} differs from rendered settings",
                 )
             require(
-                matching_volumes(live_template.get("volumes"), desired_template.get("volumes")),
+                not exact_references
+                or matching_volumes(live_template.get("volumes"), desired_template.get("volumes")),
                 "live Go Deployment CA volume differs from rendered settings",
             )
             live_containers = live_template.get("containers", [])
@@ -334,6 +337,8 @@ class Target:
                 "resources",
                 "imagePullPolicy",
             ):
+                if field == "env" and not exact_references:
+                    continue
                 require(
                     live_containers[0].get(field) == desired_template["containers"][0].get(field),
                     f"live Go Deployment container {field} differs from rendered settings",

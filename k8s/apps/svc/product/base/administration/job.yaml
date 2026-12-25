@@ -97,13 +97,13 @@ spec:
       volumes:
         - name: target
           secret:
-            secretName: postgres-product-admin-target
+            secretName: product-postgres-admin-target
             items:
               - key: target.json
                 path: target.json
         - name: migrator
           secret:
-            secretName: postgres-product-migrator-creds
+            secretName: product-postgres-migrator-creds
             items:
               - key: database-url
                 path: database-url
@@ -111,7 +111,7 @@ spec:
                 path: ca.crt
         - name: seeder
           secret:
-            secretName: postgres-product-seeder-creds
+            secretName: product-postgres-seeder-creds
             items:
               - key: database-url
                 path: database-url
