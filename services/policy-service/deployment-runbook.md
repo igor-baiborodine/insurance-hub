@@ -328,12 +328,14 @@ Fresh qualification deliberately replaces the deployed Policy database, storage,
 Secrets and private Go workload in that namespace. This manual reset is limited to Policy-owned
 resources and is never run in QA or against unrelated resources.
 
+The resource targets take the environment, context and namespaces explicitly, and each must
+equal the service catalog before any cluster contact. The CNPG cluster and host and the Kafka CA
+source come from the catalog only.
+
 ```bash
 export NS=local-dev-all
 export POLICY_RESOURCE_ENV=local-dev POLICY_RESOURCE_CONTEXT=kind-local-dev-insurance-hub \
-  POLICY_RESOURCE_DATA_NS="$NS" POLICY_RESOURCE_SVC_NS="$NS" \
-  POLICY_RESOURCE_CLUSTER=local-dev-postgres-policy \
-  POLICY_RESOURCE_DB_HOST="local-dev-postgres-policy-rw.$NS.svc.cluster.local"
+  POLICY_RESOURCE_DATA_NS="$NS" POLICY_RESOURCE_SVC_NS="$NS"
 export DEPLOY_ENV=local-dev DEPLOY_CONTEXT=kind-local-dev-insurance-hub DEPLOY_SVC_NS="$NS"
 kubectl config use-context kind-local-dev-insurance-hub
 ```

@@ -76,7 +76,10 @@ class FakeTarget:
         return ""
 
 
-@pytest.mark.parametrize("environment, confirmation", [("production", ""), ("qa", "wrong")])
+@pytest.mark.parametrize(
+    "environment, confirmation",
+    [("production", ""), ("qa", "wrong"), ("qa", "ensure-local-dev-policy-resources")],
+)
 def test_ensure_refuses_unconfirmed_target_before_access(monkeypatch, environment, confirmation):
     # given
     monkeypatch.setenv("POLICY_RESOURCE_ENV", environment)
@@ -84,25 +87,85 @@ def test_ensure_refuses_unconfirmed_target_before_access(monkeypatch, environmen
     monkeypatch.setattr(resources, "Kubernetes", lambda *_: pytest.fail("target accessed"))
 
     # when / then
-    with pytest.raises(resources.ResourceError):
+    with pytest.raises((resources.ResourceError, ValueError), match="POLICY_RESOURCE_CONFIRM"):
         resources.main(["ensure"])
 
 
-def test_wrong_coordinates_fail_before_cluster_access(monkeypatch):
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_ensure_accepts_its_environment_confirmation_and_selects_the_target(
+    monkeypatch, environment
+):
     # given
-    for key, value in {
-        "POLICY_RESOURCE_CONTEXT": "kind-local-dev-insurance-hub",
-        "POLICY_RESOURCE_DATA_NS": "local-dev-all",
-        "POLICY_RESOURCE_SVC_NS": "local-dev-all",
-        "POLICY_RESOURCE_CLUSTER": "local-dev-postgres-pricing",
-        "POLICY_RESOURCE_DB_HOST": FakeTarget.hostname,
-    }.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(resources, "command", lambda *_, **__: pytest.fail("cluster accessed"))
+    monkeypatch.setenv("POLICY_RESOURCE_ENV", environment)
+    monkeypatch.setenv("POLICY_RESOURCE_CONFIRM", f"ensure-{environment}-policy-resources")
+
+    def selected(*_args):
+        raise resources.ResourceError("target selected")
+
+    monkeypatch.setattr(resources, "resource_target", selected)
 
     # when / then
-    with pytest.raises(resources.ResourceError, match="POLICY_RESOURCE_CLUSTER"):
-        resources.Kubernetes("local-dev")
+    with pytest.raises(resources.ResourceError, match="target selected"):
+        resources.main(["ensure"])
+
+
+TARGETS = {
+    "local-dev": ("kind-local-dev-insurance-hub", "local-dev-all", "local-dev-all"),
+    "qa": ("qa-insurance-hub", "qa-svc", "qa-data"),
+}
+
+
+def operator_inputs(environment):
+    context, namespace, data_namespace = TARGETS[environment]
+    return {
+        "POLICY_RESOURCE_ENV": environment,
+        "POLICY_RESOURCE_CONTEXT": context,
+        "POLICY_RESOURCE_SVC_NS": namespace,
+        "POLICY_RESOURCE_DATA_NS": data_namespace,
+    }
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("POLICY_RESOURCE_ENV", "production"),
+        ("POLICY_RESOURCE_CONTEXT", "kind-local-dev-insurance-hub"),
+        ("POLICY_RESOURCE_SVC_NS", "policy-specific-namespace"),
+        ("POLICY_RESOURCE_DATA_NS", "qa-svc"),
+    ],
+)
+def test_wrong_coordinates_fail_before_cluster_access(monkeypatch, capsys, variable, value):
+    # given
+    for key, setting in (operator_inputs("qa") | {variable: value}).items():
+        monkeypatch.setenv(key, setting)
+    monkeypatch.setattr(resources, "command", lambda *_, **__: pytest.fail("cluster accessed"))
+
+    # when
+    result = resources.cli(["inspect"])
+
+    # then
+    assert result == 1
+    assert variable in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_catalog_target_selects_coordinates_and_secret_names(environment):
+    # given
+    selected = resources.resource_target(resources.ROOT, "policy", operator_inputs(environment))
+    target = object.__new__(resources.Kubernetes)
+
+    # when
+    target.select(selected)
+
+    # then
+    data_namespace = TARGETS[environment][2]
+    assert (target.context, target.svc_ns, target.data_ns) == TARGETS[environment]
+    assert target.cluster == f"{environment}-postgres-policy"
+    assert target.ca_name == f"{environment}-postgres-policy-ca"
+    assert target.hostname == f"{environment}-postgres-policy-rw.{data_namespace}.svc.cluster.local"
+    assert target.kafka_public_ca_secret == f"{environment}-kafka-cluster-ca-cert"
+    assert target.kafka_ca_secret == f"{environment}-policy-kafka-ca"
+    assert target.target_secret == f"{environment}-policy-postgres-admin-target"
 
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
@@ -321,7 +384,8 @@ def test_command_failure_redacts_subprocess_output(monkeypatch, capsys):
         raise CommandError("kubectl failed", stdout=sentinel, stderr=sentinel)
 
     monkeypatch.setattr(resources, "run_command", failure)
-    monkeypatch.setenv("POLICY_RESOURCE_ENV", "local-dev")
+    for key, setting in operator_inputs("local-dev").items():
+        monkeypatch.setenv(key, setting)
     monkeypatch.setattr(resources, "Kubernetes", lambda _: resources.command(["kubectl"]))
 
     # when
@@ -367,34 +431,6 @@ def test_verify_requires_permission_denied_sqlstate(monkeypatch):
     # when / then
     with pytest.raises(resources.ResourceError, match="SQLSTATE 42501"):
         resources.verify(target)
-
-
-@pytest.mark.parametrize("environment", ["local-dev", "qa"])
-def test_service_specific_namespace_is_rejected(monkeypatch, environment):
-    # given
-    context = resources.ENVIRONMENTS[environment][0]
-    cluster = f"{environment}-postgres-policy"
-    namespace = "policy-specific-namespace"
-    for key, value in {
-        "POLICY_RESOURCE_CONTEXT": context,
-        "POLICY_RESOURCE_DATA_NS": namespace,
-        "POLICY_RESOURCE_SVC_NS": namespace,
-        "POLICY_RESOURCE_CLUSTER": cluster,
-        "POLICY_RESOURCE_DB_HOST": f"{cluster}-rw.{namespace}.svc.cluster.local",
-    }.items():
-        monkeypatch.setenv(key, value)
-    contacted = []
-
-    def stop_at_cluster(argv, **_options):
-        contacted.append(argv)
-        raise resources.ResourceError("stop before cluster contact")
-
-    monkeypatch.setattr(resources, "command", stop_at_cluster)
-
-    # when / then
-    with pytest.raises(resources.ResourceError) as raised:
-        resources.Kubernetes(environment)
-    assert "must explicitly equal" in str(raised.value) and not contacted
 
 
 @pytest.mark.parametrize(
