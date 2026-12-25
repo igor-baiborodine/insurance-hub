@@ -59,7 +59,7 @@ flowchart LR
 
 | Topic | Event | Record key | Consumer groups |
 | --- | --- | --- | --- |
-| `policy-registered` | A policy was issued | Policy number | `policy-search-service`, `dashboard-service`, `payment-service`, `documents-service` |
+| `policy-registered` | A policy was issued | Policy number | `policy-search-service`, `dashboard-service`, `payment-service`, `document-service` |
 | `policy-terminated` | A policy's coverage was shortened by termination | Policy number | `policy-search-service` |
 
 The record value is a JSON envelope with one `policy` object: `number`, `from` and `to` as
@@ -185,7 +185,7 @@ published row stays published, and repairing a consumer's state never edits the 
 | Policy Search | `policy-search-service` | `policy-registered`, `policy-terminated` (one worker each) | Replaces the policy-number-keyed `policy-views` document | `Recreate` |
 | Dashboard | `dashboard-service` | `policy-registered` | Indexes the `policy_stats` document keyed by policy number | `Recreate` |
 | Payment | `payment-service` | `policy-registered` | Creates the policy account and its expected debit in one transaction | `Recreate` |
-| Document | `documents-service` | `policy-registered` | Renders the PDF, uploads it as `yyyy/MM/<number>.pdf`, then records one metadata row | `Recreate` |
+| Document | `document-service` | `policy-registered` | Renders the PDF, uploads it as `yyyy/MM/<number>.pdf`, then records one metadata row | `Recreate` |
 
 Each consumer runs only when `EVENT_WORKERS_ENABLED=true`. Disabled, Policy Search, Dashboard and
 Document create no Kafka client and need no Kafka settings. Payment still requires its broker and CA

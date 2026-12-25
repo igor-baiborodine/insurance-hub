@@ -24,7 +24,7 @@ configMapGenerator:
       - MINIO_CA_FILE=/etc/document-service/minio/ca.crt
       - EVENT_WORKERS_ENABLED=true
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
-      - KAFKA_GROUP=documents-service
+      - KAFKA_GROUP=document-service
       - KAFKA_REGISTERED_TOPIC=policy-registered
       - KAFKA_CA_FILE=/etc/document-service/kafka/ca.crt
       - JSREPORT_URL=http://qa-jsreport.qa-svc.svc.cluster.local:5488

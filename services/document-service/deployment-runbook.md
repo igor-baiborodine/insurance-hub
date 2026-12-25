@@ -26,13 +26,13 @@ The Go Deployment is `<environment>-document-api`, configured from the generated
 `<environment>-document-config-<hash>` ConfigMap. Its private business Service exposes HTTP 80
 only; gRPC binds Pod loopback for the in-process gateway and has no Service port.
 `<environment>-document-api-management` exposes management 8081. The Deployment uses `Recreate`
-because its worker is the only member of the `documents-service` consumer group. The local-dev
+because its worker is the only member of the `document-service` consumer group. The local-dev
 final-state source admits the explicitly labeled gateway, enables the worker with group
-`documents-service`, and permits only the required Kafka and JSReport egress in addition to DNS,
+`document-service`, and permits only the required Kafka and JSReport egress in addition to DNS,
 Document PostgreSQL and Document MinIO. The active local-dev and QA owners include only Go and
 route the gateway to Go. Retained historical legacy overlays still render the Java Deployment at
 zero replicas but are not part of either ordinary owner. The final QA source enables the ordinary
-`documents-service` worker, mounts separate writer and Kafka trust inputs, admits only the labeled
+`document-service` worker, mounts separate writer and Kafka trust inputs, admits only the labeled
 gateway and permits the required Kafka/JSReport egress. These checked-in desired states grant no
 permission to mutate either environment; QA changes only when a separately authorized commit is
 merged into the release bundle and reconciled by Flux.
@@ -107,8 +107,8 @@ Ordinary local-dev and Flux-owned QA observations remain the live acceptance bou
 ## Worker qualification boundary
 
 The checked-in local-dev and QA overlays are the final Go-only state: each enables one Go worker in
-the existing `documents-service` group, mounts dedicated writer and Kafka trust inputs, and adds
-only Kafka and JSReport egress. The deployment owner rejects the obsolete singular group, reader
+the `document-service` group, mounts dedicated writer and Kafka trust inputs, and adds only Kafka
+and JSReport egress. The deployment owner rejects any other consumer group, reader
 credentials in writer slots, foreign renderer destinations, non-gateway business ingress and any
 active QA Document legacy entry. Retained legacy overlays remain separately renderable at zero
 replicas as historical/rebuild assets; their presence does not authorize deployment or reversal.
@@ -231,7 +231,7 @@ make go-svc-deploy-verify SVC_NAME=document
 ```
 
 Recovery must return one ready `local-dev-document-api` Pod with the accepted image/version,
-`EVENT_WORKERS_ENABLED=true` and group `documents-service`; the gateway must stay routed to Go and
+`EVENT_WORKERS_ENABLED=true` and group `document-service`; the gateway must stay routed to Go and
 a retired Java workload must remain absent. Do not reset or seed Kafka progress or improvise
 credentials, routes or dependency destinations as recovery actions.
 

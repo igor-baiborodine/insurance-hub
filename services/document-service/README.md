@@ -453,7 +453,7 @@ truthful state meaning, source/disposable checks, the fresh identity preflight, 
 provisioning and read-back, Dashboard-first investigation, alert response and restoration. The Go
 workload exposes separate private HTTP and management Services; gRPC binds Pod loopback for the
 in-process gateway. Both final-state overlays admit only the
-explicitly labeled gateway, enable group `documents-service`, add bounded Kafka/JSReport egress and
+explicitly labeled gateway, enable group `document-service`, add bounded Kafka/JSReport egress and
 writer inputs, render Java at zero replicas and select the Go gateway destination.
 
 The runbook commands grant no live authority. Each QA workload or monitoring write requires its

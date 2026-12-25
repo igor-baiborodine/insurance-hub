@@ -391,7 +391,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
                 if environment == "local-dev"
                 else "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
             ),
-            "KAFKA_GROUP": "documents-service",
+            "KAFKA_GROUP": "document-service",
             "KAFKA_REGISTERED_TOPIC": "policy-registered",
             "KAFKA_CA_FILE": "/etc/document-service/kafka/ca.crt",
             "JSREPORT_URL": (
