@@ -113,7 +113,8 @@ without logging raw configuration values.
 The image supplies `HTTP_ADDR=0.0.0.0:8080` and `HEALTH_ADDR=0.0.0.0:8081` for its lifecycle
 smoke. The [Kubernetes base](../../k8s/apps/svc/chat/base) and the
 [local-dev](../../k8s/overlays/local-dev/svc/chat) and
-[QA](../../k8s/overlays/qa/svc/chat) overlays own the deployed settings.
+[QA](../../k8s/overlays/qa/svc/chat) overlays own the deployed settings. The identity settings
+follow the [service identity guide](../../docs/go-implementation/service-identity.md).
 
 ## Development and validation
 

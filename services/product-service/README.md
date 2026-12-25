@@ -287,7 +287,7 @@ underscores or hyphens. Enabled telemetry rejects development defaults and local
 non-development environment requires the same canonical `git-<12 lowercase hexadecimal>` source
 version even when export is disabled; the all-zero revision is invalid. Tests supply an ordinary
 stable instance such as `test-instance`. Invalid identities produce safe setting/reason diagnostics
-without echoing rejected values.
+without echoing rejected values. See the [service identity guide](../../docs/go-implementation/service-identity.md).
 
 The application supplies the six approved non-Kubernetes identity fields on trace and metric
 resources and on validated service logs. Alloy adds Kubernetes identity later. QA telemetry and
