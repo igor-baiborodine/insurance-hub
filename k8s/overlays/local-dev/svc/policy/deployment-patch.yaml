@@ -12,7 +12,7 @@ spec:
             - name: POLICY_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-postgres-policy-writer-creds
+                  name: local-dev-policy-postgres-writer-creds
                   key: database-url
           volumeMounts:
             - name: postgres-ca
@@ -24,7 +24,7 @@ spec:
       volumes:
         - name: postgres-ca
           secret:
-            secretName: local-dev-postgres-policy-writer-creds
+            secretName: local-dev-policy-postgres-writer-creds
             items:
               - key: ca.crt
                 path: ca.crt

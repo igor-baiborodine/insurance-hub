@@ -251,7 +251,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         )
         items[role] = matches[0]
 
-    writer_secret = f"{environment}-postgres-policy-writer-creds"
+    writer_secret = f"{environment}-policy-postgres-writer-creds"
     kafka_ca_secret = f"{environment}-policy-kafka-ca"
     deployment = items["Deployment"]
     spec = deployment["spec"]
