@@ -26,10 +26,10 @@ spec:
       volumes:
         - name: target
           secret:
-            secretName: local-dev-postgres-pricing-admin-target
+            secretName: local-dev-pricing-postgres-admin-target
         - name: migrator
           secret:
-            secretName: local-dev-postgres-pricing-migrator-creds
+            secretName: local-dev-pricing-postgres-migrator-creds
         - name: seeder
           secret:
-            secretName: local-dev-postgres-pricing-seeder-creds
+            secretName: local-dev-pricing-postgres-seeder-creds

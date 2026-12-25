@@ -41,7 +41,7 @@ class FakeTarget:
     cluster = "qa-postgres-pricing"
     cluster_uid = "11111111-1111-4111-8111-111111111111"
     hostname = "qa-postgres-pricing-rw.qa-data.svc.cluster.local"
-    target_secret = "qa-postgres-pricing-admin-target"
+    target_secret = "qa-pricing-postgres-admin-target"
 
     def __init__(self):
         self.secrets = {}
@@ -71,6 +71,23 @@ class FakeTarget:
         if self.fail_sql:
             raise resources.reader.RoleError("database transaction failed")
         return ""
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_managed_secrets_use_the_service_first_names(environment):
+    # given
+    target = object.__new__(resources.AdministrationKubernetes)
+    target.environment = environment
+
+    # when
+    names = [target.role_secret(role) for role in resources.ROLES]
+
+    # then
+    assert names == [
+        f"{environment}-pricing-postgres-reader-creds",
+        f"{environment}-pricing-postgres-migrator-creds",
+        f"{environment}-pricing-postgres-seeder-creds",
+    ]
 
 
 def test_ensure_reuses_published_secrets_after_database_failure(monkeypatch):

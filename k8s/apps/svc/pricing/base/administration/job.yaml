@@ -96,13 +96,13 @@ spec:
       volumes:
         - name: target
           secret:
-            secretName: postgres-pricing-admin-target
+            secretName: pricing-postgres-admin-target
             items:
               - key: target.json
                 path: target.json
         - name: migrator
           secret:
-            secretName: postgres-pricing-migrator-creds
+            secretName: pricing-postgres-migrator-creds
             items:
               - key: database-url
                 path: database-url
@@ -110,7 +110,7 @@ spec:
                 path: ca.crt
         - name: seeder
           secret:
-            secretName: postgres-pricing-seeder-creds
+            secretName: pricing-postgres-seeder-creds
             items:
               - key: database-url
                 path: database-url
