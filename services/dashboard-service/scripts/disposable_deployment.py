@@ -44,15 +44,15 @@ PROBE_IMAGE = (
     "sha256:463eaf6072688fe96ac64fa623fe73e1dbe25d8ad6c34404a669ad3ce1f104b6"
 )
 ADMIN_USERNAME = "elastic"
-ADMIN_PASSWORD = "issue-287-disposable-admin-password"
+ADMIN_PASSWORD = "dashboard-disposable-admin-password"
 READER_USERNAME = "dashboard_disposable_reader"
-READER_PASSWORD = "issue-287-disposable-reader-password"
+READER_PASSWORD = "dashboard-disposable-total-sales-password"
 EVENT_READER_USERNAME = resource_admin.READER
 EVENT_READER_PASSWORD = "dashboard-disposable-reader-password"
 EVENT_WRITER_USERNAME = resource_admin.WRITER
 EVENT_WRITER_PASSWORD = "dashboard-disposable-writer-password"
 REGISTRATION_WRITER_USERNAME = "dashboard_disposable_writer"
-REGISTRATION_WRITER_PASSWORD = "issue-293-disposable-writer-password"
+REGISTRATION_WRITER_PASSWORD = "dashboard-disposable-registration-password"
 ELASTICSEARCH_NAME = "dashboard-disposable-elasticsearch"
 KAFKA_NAME = "local-dev-kafka"
 KAFKA_BOOTSTRAP = "local-dev-kafka-kafka-bootstrap"
@@ -115,7 +115,7 @@ def require(condition: object, message: str) -> None:
 
 
 def load_qualification() -> dict[str, Any]:
-    """Load the fixed, independently calculated issue-292 qualification oracle."""
+    """Load the fixed, independently calculated qualification oracle."""
 
     value = json.loads(QUALIFICATION_ASSET.read_text(encoding="utf-8"))
     measurement = value.get("measurement", {})
@@ -1063,7 +1063,7 @@ def probe(
                 OWNER_LABEL: cluster.namespace,
                 "app.kubernetes.io/name": "dashboard-qualification",
                 "app.kubernetes.io/component": "probe",
-                "insurance-hub.io/owner": "issue-287",
+                "insurance-hub.io/owner": "dashboard",
                 **(labels or {}),
             },
         },

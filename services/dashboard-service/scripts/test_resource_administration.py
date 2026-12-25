@@ -27,13 +27,13 @@ def record() -> dict[str, object]:
     return {
         "environments": ["local-dev", "qa"],
         "registrationAdministration": {
-            "owner": "issue-293",
+            "owner": "dashboard",
             "asset": "services/dashboard-service/internal/administration/registration.json",
             "index": "policy_stats",
-            "readerRole": "go_dashboard_total_sales_reader",
-            "readerUser": "go_dashboard_total_sales_reader",
-            "writerRole": "go_dashboard_policy_stats_writer",
-            "writerUser": "go_dashboard_policy_stats_writer",
+            "readerRole": "go_dashboard_reader",
+            "readerUser": "go_dashboard_reader",
+            "writerRole": "go_dashboard_writer",
+            "writerUser": "go_dashboard_writer",
             "registeredTopic": "policy-registered",
             "consumerGroup": "dashboard-service",
         },
@@ -110,6 +110,32 @@ def test_ensure_accepts_the_environment_resource_confirmation() -> None:
     ):
         administration.execute("ensure")
     selected.assert_called_once_with()
+
+
+def test_identities_follow_the_service_access_convention() -> None:
+    # given
+    setup = administration.service_record(administration.ROOT, "dashboard")[
+        "registrationAdministration"
+    ]
+
+    # when
+    identities = {
+        key: setup[key] for key in ("owner", "readerRole", "readerUser", "writerRole", "writerUser")
+    }
+
+    # then
+    assert identities == {
+        "owner": "dashboard",
+        "readerRole": "go_dashboard_reader",
+        "readerUser": "go_dashboard_reader",
+        "writerRole": "go_dashboard_writer",
+        "writerUser": "go_dashboard_writer",
+    }
+    assert (administration.OWNER, administration.READER, administration.WRITER) == (
+        "dashboard",
+        "go_dashboard_reader",
+        "go_dashboard_writer",
+    )
 
 
 def test_registration_writer_role_targets_only_policy_stats() -> None:
@@ -286,7 +312,7 @@ def test_verify_topic_fails_for_an_absent_topic_without_creating_it() -> None:
                     "namespace": "local-dev-all",
                     "labels": {
                         "strimzi.io/cluster": "local-dev-kafka",
-                        "insurance-hub.io/owner": "issue-293",
+                        "insurance-hub.io/owner": "dashboard",
                     },
                 }
             },
@@ -442,11 +468,11 @@ def reader_admin(role: int, user: int) -> Mock:
     responses = {
         f"/_security/role/{administration.READER}": (
             role,
-            {administration.READER: {"metadata": {"owner": administration.READER_OWNER}}},
+            {administration.READER: {"metadata": {"owner": administration.OWNER}}},
         ),
         f"/_security/user/{administration.READER}": (
             user,
-            {administration.READER: {"metadata": {"owner": administration.READER_OWNER}}},
+            {administration.READER: {"metadata": {"owner": administration.OWNER}}},
         ),
     }
     admin.request.side_effect = lambda method, path, body=None: responses[path]
@@ -514,7 +540,7 @@ def test_rotation_restores_the_previous_credential_after_a_secret_apply_failure(
         selected.reader_secret,
         {"username": administration.READER, "password": previous},
         "elasticsearch-reader",
-        owner=administration.READER_OWNER,
+        owner=administration.OWNER,
         force_conflicts=True,
     )
 
@@ -650,7 +676,7 @@ def trust_target(owner: str, certificate: bytes) -> administration.Target:
 
 def test_elasticsearch_trust_must_equal_the_eck_public_ca() -> None:
     # given
-    selected = trust_target(administration.READER_OWNER, b"other-ca")
+    selected = trust_target(administration.OWNER, b"other-ca")
 
     # when / then
     with pytest.raises(administration.AdministrationError, match="differs from the ECK"):
@@ -691,7 +717,7 @@ def test_apply_secret_passes_values_only_through_stdin() -> None:
         "qa-dashboard-elasticsearch",
         {"username": administration.READER, "password": password},
         "elasticsearch-reader",
-        owner=administration.READER_OWNER,
+        owner=administration.OWNER,
         force_conflicts=True,
     )
 
@@ -701,7 +727,7 @@ def test_apply_secret_passes_values_only_through_stdin() -> None:
     assert password not in arguments
     assert "--force-conflicts" in arguments
     assert base64.b64decode(manifest["data"]["password"]).decode() == password
-    assert manifest["metadata"]["labels"]["insurance-hub.io/owner"] == administration.READER_OWNER
+    assert manifest["metadata"]["labels"]["insurance-hub.io/owner"] == administration.OWNER
 
 
 def test_command_failure_does_not_surface_captured_secret_material() -> None:

@@ -154,7 +154,7 @@ def test_workload_dependencies_require_exact_reader_service_and_ca(environment: 
         reader_name,
         namespace,
         {
-            "username": b"go_dashboard_total_sales_reader",
+            "username": b"go_dashboard_reader",
             "password": b"a" * 32,
         },
     )
@@ -234,7 +234,7 @@ def test_qualification_pods_bind_reader_case(environment: str) -> None:
     encoded = json.dumps(reader)
     script = reader["args"][0]
     assert f"{environment}-dashboard-elasticsearch" in encoded
-    assert "go_dashboard_total_sales_reader" in script
+    assert "go_dashboard_reader" in script
     assert "_security/user/_privileges" in script
     assert "cat /tmp/privileges" in script
     assert "failed=0" in script

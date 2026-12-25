@@ -90,9 +90,9 @@ Secret only in host memory, send workload Secret values through Kubernetes API s
 sanitized status output. They never seed or remap `policy_stats`.
 
 Inspection and verification are read-only. Ensure creates only what is absent: the accepted empty
-mapping, the `go_dashboard_total_sales_reader` and `go_dashboard_policy_stats_writer` roles and
-users, their workload Secrets and the Kafka CA Secret. In QA it also copies only `ca.crt` from the
-ECK public CA Secret to `qa-dashboard-elasticsearch-ca`. It preserves compatible populated state
+mapping, the `go_dashboard_reader` and `go_dashboard_writer` roles and users, their workload
+Secrets and the Kafka CA Secret. In QA it also copies only `ca.crt` from the ECK public CA Secret
+to `qa-dashboard-elasticsearch-ca`. It preserves compatible populated state
 and stored credentials, and rejects foreign ownership or incompatible mappings. Every operation
 requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to
 `k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is
@@ -215,9 +215,8 @@ image, Deployment version labels and ConfigMap `SERVICE_VERSION` only before app
 and verification require the selected replacement identity everywhere.
 
 Preflight requires the namespace-local `local-dev-dashboard-elasticsearch` Secret to contain only
-the exact reader username and password, requires the reader identity
-`go_dashboard_total_sales_reader`, and verifies the selected ECK HTTP Service before image or
-workload mutation. It never prints or passes credential values on a host command line.
+the exact reader username and password, requires the reader identity `go_dashboard_reader`, and
+verifies the selected ECK HTTP Service before image or workload mutation. It never prints or passes credential values on a host command line.
 
 Verify the permitted HTTP total-sales, agent-sales and sales-trends requests, all three direct sales
 RPCs and both management endpoints through the existing port-forwards. Confirm that OCI,

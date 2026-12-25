@@ -56,7 +56,7 @@ func TestElasticsearchReader_AcceptedAggregationMatrix(t *testing.T) {
 		http.StatusOK,
 	)
 	readerUsername := "dashboard_reader"
-	readerPassword := "issue-288-reader-password"
+	readerPassword := "dashboard-total-sales-reader-password"
 	adminRequest(
 		t,
 		http.MethodPut,
@@ -275,7 +275,7 @@ func TestElasticsearchReader_AcceptedAgentOracle(t *testing.T) {
 		http.StatusOK,
 	)
 	readerUsername := "dashboard_reader"
-	readerPassword := "issue-288-reader-password"
+	readerPassword := "dashboard-total-sales-reader-password"
 	adminRequest(
 		t,
 		http.MethodPut,
@@ -426,7 +426,7 @@ func TestElasticsearchReader_AcceptedTrendOracle(t *testing.T) {
 		http.StatusOK,
 	)
 	readerUsername := "dashboard_trend_reader"
-	readerPassword := "issue-289-reader-password"
+	readerPassword := "dashboard-trend-reader-password"
 	adminRequest(
 		t,
 		http.MethodPut,

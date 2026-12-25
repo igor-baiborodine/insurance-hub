@@ -998,8 +998,7 @@ def workload_dependencies(target: Target) -> None:
     )
     credentials = secret_values(reader, reader_name, {"username", "password"})
     require(
-        credentials["username"] == b"go_dashboard_total_sales_reader"
-        and len(credentials["password"]) >= 32,
+        credentials["username"] == b"go_dashboard_reader" and len(credentials["password"]) >= 32,
         f"Secret/{reader_name} reader identity differs",
     )
 
@@ -1258,7 +1257,7 @@ check_status 200 "{url}/_security/user/_privileges"
 cp /tmp/response /tmp/privileges
 check_status 403 "{url}/dashboard-unrelated/_search"
 check_status 403 "{url}/_cluster/health"
-check_status 403 "{url}/_security/role/go_dashboard_total_sales_reader"
+check_status 403 "{url}/_security/role/go_dashboard_reader"
 cat /tmp/privileges
 exit "$failed"
 """

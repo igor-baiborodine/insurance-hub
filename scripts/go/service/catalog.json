@@ -320,13 +320,13 @@
         }
       },
       "registrationAdministration": {
-        "owner": "issue-293",
+        "owner": "dashboard",
         "asset": "services/dashboard-service/internal/administration/registration.json",
         "index": "policy_stats",
-        "readerRole": "go_dashboard_total_sales_reader",
-        "readerUser": "go_dashboard_total_sales_reader",
-        "writerRole": "go_dashboard_policy_stats_writer",
-        "writerUser": "go_dashboard_policy_stats_writer",
+        "readerRole": "go_dashboard_reader",
+        "readerUser": "go_dashboard_reader",
+        "writerRole": "go_dashboard_writer",
+        "writerUser": "go_dashboard_writer",
         "registeredTopic": "policy-registered",
         "consumerGroup": "dashboard-service"
       }
