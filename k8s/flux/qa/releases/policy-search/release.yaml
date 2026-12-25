@@ -2,18 +2,18 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-policy-search-release-b4e87d595e26d105
+  name: qa-policy-search-release-6793cc97a2f375c6
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: b4e87d595e26d10550a3d4f692fe2d1201b73fa88f05c44fd93adadd4028749c
-    insurance-hub.io/source-revision: f0d3df482ce9020c526a7cf5258d4343bc56ed3f
+    insurance-hub.io/release-identity: 6793cc97a2f375c645917b046adab79fe47630a4d6c64c56a32616e23f243bd2
+    insurance-hub.io/source-revision: b8d8d02968d30eadad257327360454c73eece5f4
     insurance-hub.io/image-digest: sha256:ee256e9cf67caa7c831c5981be23e53eade68d20e03f958963c0e161ef7b219d
     insurance-hub.io/image-source-revision: b489e16e6c463815721d1eca24161f51262dc19b
 spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: f0d3df482ce9020c526a7cf5258d4343bc56ed3f
+    commit: b8d8d02968d30eadad257327360454c73eece5f4
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -21,8 +21,8 @@ metadata:
   name: qa-policy-search-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: b4e87d595e26d10550a3d4f692fe2d1201b73fa88f05c44fd93adadd4028749c
-    insurance-hub.io/source-revision: f0d3df482ce9020c526a7cf5258d4343bc56ed3f
+    insurance-hub.io/release-identity: 6793cc97a2f375c645917b046adab79fe47630a4d6c64c56a32616e23f243bd2
+    insurance-hub.io/source-revision: b8d8d02968d30eadad257327360454c73eece5f4
     insurance-hub.io/image-digest: sha256:ee256e9cf67caa7c831c5981be23e53eade68d20e03f958963c0e161ef7b219d
     insurance-hub.io/image-source-revision: b489e16e6c463815721d1eca24161f51262dc19b
 spec:
@@ -33,7 +33,7 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-policy-search-release-b4e87d595e26d105
+    name: qa-policy-search-release-6793cc97a2f375c6
   path: ./k8s/overlays/qa/svc/policy-search
   images:
   - name: insurance-hub-policy-search-api
