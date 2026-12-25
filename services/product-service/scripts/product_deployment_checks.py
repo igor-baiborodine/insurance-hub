@@ -286,8 +286,8 @@ class Target:
             )
         return rendered, items, image
 
-    def flux_source(self, *, require_release: bool) -> None:
-        engine.validate_flux_source(self, require_release=require_release)
+    def flux_source(self) -> None:
+        engine.validate_flux_source(self)
 
     def live(self, items: list[dict[str, Any]], *, require_deployment: bool) -> None:
         digest = published_image_digest(self.mode) if require_deployment else ""

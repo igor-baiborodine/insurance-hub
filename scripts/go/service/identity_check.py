@@ -104,9 +104,6 @@ def check_release_targets(root: Path, record: dict[str, Any]) -> None:
         except OSError as error:
             raise IdentityError(f"{role}: kustomization is unreadable") from error
         placeholders = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", text))
-        if flux.get("bundle") is None:
-            require(not placeholders, f"{role}: placeholder has no bundle substitution")
-            continue
         variable = flux["runtimeVersionVariable"]
         require(
             placeholders == {variable}, f"{role}: must commit only the runtime version variable"

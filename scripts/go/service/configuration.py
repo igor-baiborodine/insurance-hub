@@ -145,50 +145,29 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
             )
     if target["mode"] == "flux":
         flux = target.get("flux", {})
-        for field in ("namespace", "sourcePrefix", "apiName", "sharedSource", "sharedOwner"):
+        for field in ("namespace", "sourcePrefix", "apiName"):
             require(
                 bool(re.fullmatch(r"[a-z][a-z0-9-]{0,40}", flux.get(field, ""))), f"invalid {field}"
             )
-        # Initialization runs only from a per-service bundle; a target without a bundle is
-        # still activated in the shared aggregate.
+        # Every Flux target is released through its own pinned bundle, with or without
+        # initialization.
         bundle = flux.get("bundle")
-        require(
-            bundle is not None or target.get("initialization") is None,
-            "initialization requires a bundle",
-        )
+        require(bundle is not None, "a Flux target requires a bundle")
+        checkout_path(root, bundle)
+        # The bundle substitutes the runtime version, so the overlay never commits one.
         runtime_version_variable = flux.get("runtimeVersionVariable")
-        if bundle is not None:
-            checkout_path(root, bundle)
-            # The bundle substitutes the runtime version, so the overlay never commits one.
-            require(
-                runtime_version_variable is not None,
-                "a bundle target requires runtimeVersionVariable",
-            )
-            require(
-                bool(re.fullmatch(r"[1-9][0-9]*[smh]", str(flux.get("apiTimeout", "")))),
-                "invalid apiTimeout",
-            )
-        checkout_path(root, flux.get("sharedPath", ""))
-        if runtime_version_variable is not None:
-            require(
-                bool(re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", runtime_version_variable)),
-                "invalid runtimeVersionVariable",
-            )
-        require(isinstance(flux.get("pinDigest", False), bool), "invalid pinDigest")
-        activation_path = flux.get("activationKustomization")
-        activation_resource = flux.get("activationResource")
         require(
-            (activation_path is None) == (activation_resource is None),
-            "activationKustomization and activationResource must be configured together",
+            runtime_version_variable is not None,
+            "a bundle target requires runtimeVersionVariable",
         )
-        if activation_path is not None:
-            require(bundle is None, "a bundle target cannot be activated in the shared aggregate")
-            checkout_path(root, activation_path)
-            require(
-                isinstance(activation_resource, str)
-                and bool(re.fullmatch(r"\./[a-z][a-z0-9-]*", activation_resource)),
-                "invalid activationResource",
-            )
+        require(
+            bool(re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", runtime_version_variable)),
+            "invalid runtimeVersionVariable",
+        )
+        require(
+            bool(re.fullmatch(r"[1-9][0-9]*[smh]", str(flux.get("apiTimeout", "")))),
+            "invalid apiTimeout",
+        )
     else:
         require(
             bool(re.fullmatch(r"[a-z][a-z0-9-]*", target.get("kindCluster", ""))),

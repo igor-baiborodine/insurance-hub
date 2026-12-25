@@ -81,10 +81,6 @@
             "sourcePrefix": "qa-product-release",
             "apiName": "qa-product-api",
             "bundle": "k8s/flux/qa/releases/product/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "initializationTimeout": "6m",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "PRODUCT_SERVICE_VERSION"
@@ -176,10 +172,6 @@
             "sourcePrefix": "qa-policy-search-release",
             "apiName": "qa-policy-search-api",
             "bundle": "k8s/flux/qa/releases/policy-search/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "POLICY_SEARCH_SERVICE_VERSION"
           }
@@ -237,10 +229,6 @@
             "sourcePrefix": "qa-document-release",
             "apiName": "qa-document-api",
             "bundle": "k8s/flux/qa/releases/document/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "DOCUMENT_SERVICE_VERSION"
           }
@@ -336,10 +324,6 @@
             "sourcePrefix": "qa-dashboard-release",
             "apiName": "qa-dashboard-api",
             "bundle": "k8s/flux/qa/releases/dashboard/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "DASHBOARD_SERVICE_VERSION"
           },
@@ -421,10 +405,6 @@
             "sourcePrefix": "qa-chat-release",
             "apiName": "qa-chat-api",
             "bundle": "k8s/flux/qa/releases/chat/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "CHAT_SERVICE_VERSION"
           }
@@ -511,10 +491,6 @@
             "sourcePrefix": "qa-pricing-release",
             "apiName": "qa-pricing-api",
             "bundle": "k8s/flux/qa/releases/pricing/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "initializationTimeout": "6m",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "PRICING_SERVICE_VERSION"
@@ -573,10 +549,6 @@
             "sourcePrefix": "qa-policy-release",
             "apiName": "qa-policy-api",
             "bundle": "k8s/flux/qa/releases/policy/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "POLICY_SERVICE_VERSION"
           }
@@ -634,10 +606,6 @@
             "sourcePrefix": "qa-payment-release",
             "apiName": "qa-payment-api",
             "bundle": "k8s/flux/qa/releases/payment/release.yaml",
-            "sharedSource": "insurance-hub",
-            "sharedOwner": "qa-svc",
-            "sharedPath": "./k8s/overlays/qa/svc",
-            "branch": "main",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "PAYMENT_SERVICE_VERSION"
           }
