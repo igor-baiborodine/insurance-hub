@@ -440,3 +440,157 @@ def test_tunnel_url_keeps_enrolled_host_and_only_adds_loopback(tmp_path):
         "hostaddr": "127.0.0.1",
         "port": "15432",
     }
+
+
+MINIO_KEY = "a" * 40
+MINIO_PRESENT = {
+    "bucket": True,
+    "versioned": True,
+    "private": True,
+    "user": True,
+    "policy": True,
+    "bound": True,
+}
+
+
+class FakeMinioTarget:
+    """A Payment tenant whose reader Secret and administrator commands are recorded in memory."""
+
+    environment = "local-dev"
+    svc_ns = "local-dev-all"
+    minio_endpoint = "http://minio.local-dev-minio-payment.svc.cluster.local:80"
+    minio_reader_secret = "local-dev-payment-minio-reader-creds"
+
+    def __init__(self, stored: dict[str, bytes] | None = None):
+        self.stored = stored
+        self.events: list[tuple] = []
+
+    def get_secret(self, name, namespace):
+        assert (name, namespace) == (self.minio_reader_secret, self.svc_ns)
+        return self.stored
+
+    def put_secret(self, name, component, values):
+        self.events.append(("put", name, component, sorted(values)))
+        self.stored = values
+
+    def minio_ca(self):
+        return b""
+
+    @contextmanager
+    def minio(self, *_credentials):
+        target = self
+
+        class Minio:
+            def mc(self, *args, text=None, missing=()):
+                target.events.append(("mc", *args, text))
+                return ""
+
+        yield Minio()
+
+
+def reader_secret(target: FakeMinioTarget, **changes: bytes) -> dict[str, bytes]:
+    return {**resources.minio_reader_values(target, MINIO_KEY, b""), **changes}
+
+
+def test_existing_minio_reader_is_adopted_without_rotation(monkeypatch):
+    # given the reader and its copied Secret already exist
+    target = FakeMinioTarget()
+    target.stored = reader_secret(target)
+    monkeypatch.setattr(resources, "minio_state", lambda _minio: dict(MINIO_PRESENT))
+    monkeypatch.setattr(resources, "verify_minio", lambda _manager: None)
+
+    # when
+    resources.ensure_minio(target)
+
+    # then nothing is created or rotated
+    assert target.events == []
+
+
+def test_absent_minio_reader_publishes_its_secret_before_the_user(monkeypatch):
+    # given a private bucket and no reader
+    target = FakeMinioTarget()
+    absent = {**MINIO_PRESENT, "versioned": False, "user": False, "policy": False, "bound": False}
+    monkeypatch.setattr(resources, "minio_state", lambda _minio: dict(absent))
+    monkeypatch.setattr(resources, "verify_minio", lambda _manager: None)
+
+    # when
+    resources.ensure_minio(target)
+
+    # then the recoverable Secret comes first, then versioning, policy, user and binding
+    secret_key = target.stored["secret-key"].decode()
+    assert len(secret_key) == 40
+    assert target.events == [
+        ("put", target.minio_reader_secret, "minio-reader", sorted(resources.MINIO_SECRET_KEYS)),
+        ("mc", "version", "enable", "payment/payments-import", None),
+        (
+            "mc",
+            "admin",
+            "policy",
+            "create",
+            "payment",
+            "payment-reader",
+            str(resources.MINIO_POLICY_FILE),
+            None,
+        ),
+        ("mc", "admin", "user", "add", "payment", f"payment-reader\n{secret_key}\n"),
+        (
+            "mc",
+            "admin",
+            "policy",
+            "attach",
+            "payment",
+            "payment-reader",
+            "--user",
+            "payment-reader",
+            None,
+        ),
+    ]
+
+
+def test_minio_reader_without_its_secret_stops_before_any_change(monkeypatch):
+    # given a reader user whose credential cannot be recovered
+    target = FakeMinioTarget()
+    monkeypatch.setattr(resources, "minio_state", lambda _minio: dict(MINIO_PRESENT))
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="exists without its Secret"):
+        resources.ensure_minio(target)
+    assert target.events == []
+
+
+def test_minio_reader_policy_must_equal_the_accepted_policy():
+    # given a tenant whose payment-reader policy grants more than the accepted file
+    accepted = json.loads(resources.MINIO_POLICY_FILE.read_text())
+    widened = json.loads(json.dumps(accepted))
+    widened["Statement"][0]["Resource"].append("arn:aws:s3:::policies/*")
+    outputs = {
+        "stat": "{}",
+        "version": json.dumps({"versioning": {"status": "Enabled"}}),
+        "anonymous": json.dumps({"permission": "private"}),
+        "user": json.dumps({"policyName": "payment-reader", "userStatus": "enabled"}),
+        "policy": json.dumps({"policyInfo": {"PolicyName": "payment-reader", "Policy": widened}}),
+    }
+
+    class Minio:
+        def mc(self, *args, text=None, missing=()):
+            return outputs[args[1] if args[0] == "admin" else args[0]]
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="differs from the accepted policy"):
+        resources.minio_state(Minio())
+    outputs["policy"] = json.dumps(
+        {"policyInfo": {"PolicyName": "payment-reader", "Policy": accepted}}
+    )
+    assert all(resources.minio_state(Minio()).values())
+
+
+def test_minio_reader_secret_must_match_the_tenant_coordinates():
+    # given a Secret that points the workload at another endpoint
+    target = FakeMinioTarget()
+    target.stored = reader_secret(target, endpoint=b"http://minio.elsewhere.svc:80")
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match="differs from the tenant coordinates"):
+        resources.stored_minio_reader(target)
+    target.stored = reader_secret(target)
+    assert resources.stored_minio_reader(target) == target.stored

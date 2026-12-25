@@ -138,7 +138,7 @@ startup check. Either condition stalls `qa-payment-api`.
 | Login `go_payment_writer` | `qa-postgres-payment` in `qa-data` | `LOGIN`, `CONNECT` on `payment`; no ownership, membership or `CREATE` (see [PostgreSQL login](#postgresql-login)) |
 | Secret `qa-payment-postgres-writer-creds` | `qa-svc` | `database-url`, `ca.crt` from `qa-postgres-payment-ca` |
 | MinIO user and policy `payment-reader` | `qa-minio-payment` tenant | Get, put and delete objects plus list and location on `payments-import` only (see [MinIO reader](#minio-reader)) |
-| Secret `qa-minio-payment-reader-creds` | `qa-svc` | `endpoint`, `access-key`, `secret-key`, `ca.crt` from the tenant namespace `kube-root-ca.crt` |
+| Secret `qa-payment-minio-reader-creds` | `qa-svc` | `endpoint`, `access-key`, `secret-key`, `ca.crt` from the tenant namespace `kube-root-ca.crt` |
 | Secret `qa-payment-kafka-ca` | `qa-svc` | `ca.crt` copied from `qa-kafka-cluster-ca-cert` in `qa-data` |
 
 Run the [access checks](#access-checks) against QA and record the results before publishing
@@ -370,7 +370,7 @@ identity, health, and the intended worker ownership before resuming traffic.
 The workload reads three Secrets in its service namespace and nothing else. A missing or partial
 Secret blocks deployment; do not start the workload with a substitute credential. The Payment
 resource targets own the PostgreSQL logins, the enrollment, both database Secrets and the Kafka
-trust copy. The MinIO reader is provisioned by hand below.
+trust copy, and the MinIO reader: its policy, user, binding, bucket versioning and Secret.
 
 ### PostgreSQL resources and schema
 
@@ -380,7 +380,9 @@ Every coordinate is explicit and must equal the selected environment's contract:
 export PAYMENT_RESOURCE_ENV=local-dev PAYMENT_RESOURCE_CONTEXT=kind-local-dev-insurance-hub \
   PAYMENT_RESOURCE_DATA_NS=local-dev-all PAYMENT_RESOURCE_SVC_NS=local-dev-all \
   PAYMENT_RESOURCE_CLUSTER=local-dev-postgres-payment \
-  PAYMENT_RESOURCE_DB_HOST=local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local
+  PAYMENT_RESOURCE_DB_HOST=local-dev-postgres-payment-rw.local-dev-all.svc.cluster.local \
+  PAYMENT_RESOURCE_MINIO_NS=local-dev-minio-payment \
+  PAYMENT_RESOURCE_MINIO_ENDPOINT=http://minio.local-dev-minio-payment.svc.cluster.local:80
 make -C services/payment-service resource-inspect
 PAYMENT_RESOURCE_CONFIRM=ensure-local-dev-payment-resources \
   make -C services/payment-service resource-ensure
@@ -420,79 +422,41 @@ The policy therefore grants both actions on `payments-import/*`. This accepted l
 compatibility risk also permits current-name deletion within that prefix; the Payment importer
 must always send the captured version ID and must never issue a current-name delete. The bucket
 must have versioning enabled so a source replacement cannot be removed by an in-flight archive.
-Configure a private `mc` alias for the tenant administrator from the
-tenant's `<tenant namespace>-storage-config`
-Secret, entering the credentials at the prompt, through a loopback port-forward to Service
-`minio`. In QA, trust the tenant namespace `kube-root-ca.crt` and keep hostname verification.
-Keep `endpoint` on the in-cluster Service port for the workload Secret. The administrative alias
-uses the local forward's port instead; `mc --resolve` accepts a bare IP on the right and retains
-port `19000` from that alias URL.
+The same `resource-*` targets own the reader. They reach the tenant as its administrator, read
+from the tenant's `<tenant namespace>-storage-config` Secret, through an owned loopback
+port-forward to Service `minio`, and never print a credential. In QA they trust the tenant
+namespace `kube-root-ca.crt` with hostname verification.
 
-```bash
-export ENV=local-dev CTX=kind-local-dev-insurance-hub SVC_NS=local-dev-all
-# QA: export ENV=qa CTX=qa-insurance-hub SVC_NS=qa-svc
-export MINIO_NS="$ENV-minio-payment"
-umask 077 && work="$(mktemp -d)"
-port=80 scheme=http; [ "$ENV" = qa ] && port=443 scheme=https
-host="minio.$MINIO_NS.svc.cluster.local"
-endpoint="$scheme://$host:$port"
-admin_endpoint="$scheme://$host:19000"
-kubectl --context "$CTX" -n "$MINIO_NS" port-forward --address 127.0.0.1 svc/minio 19000:"$port" &
-minio_forward_pid=$!
-mkdir -p "$work/mc/certs/CAs" && : > "$work/minio-ca.crt"
-[ "$ENV" = qa ] && kubectl --context "$CTX" -n "$MINIO_NS" get configmap kube-root-ca.crt \
-  -o jsonpath='{.data.ca\.crt}' > "$work/minio-ca.crt" && cp "$work/minio-ca.crt" "$work/mc/certs/CAs/"
-mc() { command mc --config-dir "$work/mc" --resolve "$host:19000=127.0.0.1" "$@"; }
-mc alias set payment-admin "$admin_endpoint"
-mc version enable payment-admin/payments-import
-mc version info payment-admin/payments-import
-mc admin policy create payment-admin payment-reader \
-  k8s/apps/svc/payment/minio/s3-policy-payments-import.json
-openssl rand -hex 20 | tr -d '\n' > "$work/secret-key"
-test "$(wc -c < "$work/secret-key")" -eq 40
-printf '%s' payment-reader > "$work/access-key"
-mc admin user add payment-admin   # enter payment-reader and the contents of $work/secret-key
-mc admin policy attach payment-admin payment-reader --user payment-reader
-printf '%s' "$endpoint" > "$work/endpoint"
-kubectl --context "$CTX" -n "$SVC_NS" create secret generic "$ENV-minio-payment-reader-creds" \
-  --from-file=endpoint="$work/endpoint" --from-file=access-key="$work/access-key" \
-  --from-file=secret-key="$work/secret-key" --from-file=ca.crt="$work/minio-ca.crt"
-```
+- `resource-inspect` adds a `minio` section: the `payments-import` bucket, its versioning and
+  privacy, the `payment-reader` policy, user and binding, and the reader Secret.
+- `resource-ensure` requires the bucket, which the platform tenant provisions, to exist and be
+  private. It then publishes `<environment>-payment-minio-reader-creds` (`endpoint`, `access-key`,
+  `secret-key`, `ca.crt`, labelled `minio-reader`) before it creates the user. Only what is
+  absent is created: versioning, the policy from
+  `k8s/apps/svc/payment/minio/s3-policy-payments-import.json`, the user and its binding. An
+  existing user is adopted with its stored key and never rotated. A user without its Secret, a
+  foreign user or a policy that differs from the file stops before any change.
+- `resource-verify` requires the exact policy, an enabled user bound only to it, a versioned private
+  bucket and a Secret that matches the tenant coordinates. It then authenticates as `payment-reader`
+  and requires access to `payments-import` and authorization denials for an unrelated bucket and
+  for administration. It writes no objects.
 
-The local-dev `ca.crt` is empty because local-dev MinIO serves HTTP; the workload reads it only
-in QA through `MINIO_CA_FILE`.
+For QA, also set `PAYMENT_RESOURCE_MINIO_NS=qa-minio-payment` and
+`PAYMENT_RESOURCE_MINIO_ENDPOINT=https://minio.qa-minio-payment.svc.cluster.local:443`. The
+local-dev `ca.crt` is empty because local-dev MinIO serves HTTP; the workload reads it only in QA
+through `MINIO_CA_FILE`.
 
 ### Access checks
 
-`resource-verify` covers the PostgreSQL logins. Check the MinIO reader and the Secret key names
-in the same shell before deployment.
+`resource-verify` covers the PostgreSQL logins and the MinIO reader. Read only the key names of the
+workload Secrets, never their values:
 
 ```bash
-mc admin user info payment-admin payment-reader
-mc admin policy info payment-admin payment-reader --policy-file "$work/payment-reader-effective.json"
-jq -S '(.Statement[].Action) |= sort | (.Statement[].Resource) |= sort |
-  .Statement |= sort_by(.Resource | join(","))' \
-  k8s/apps/svc/payment/minio/s3-policy-payments-import.json > "$work/payment-reader-expected.json"
-jq -S '(.Statement[].Action) |= sort | (.Statement[].Resource) |= sort |
-  .Statement |= sort_by(.Resource | join(","))' \
-  "$work/payment-reader-effective.json" > "$work/payment-reader-observed.json"
-cmp "$work/payment-reader-expected.json" "$work/payment-reader-observed.json"
 kubectl --context "$CTX" -n "$SVC_NS" get secret "$ENV-payment-postgres-writer-creds" \
-  "$ENV-minio-payment-reader-creds" "$ENV-payment-kafka-ca" \
+  "$ENV-payment-minio-reader-creds" "$ENV-payment-kafka-ca" \
   -o go-template='{{range .items}}{{.metadata.name}}:{{range $key, $_ := .data}} {{$key}}{{end}}{{"\n"}}{{end}}'
-kill "$minio_forward_pid"
-wait "$minio_forward_pid" || true
-rm -rf -- "$work"
 ```
 
-The MinIO user must be enabled with only policy `payment-reader`, and the normalized effective
-policy must match the checked-in six-action policy byte for byte. Bucket versioning must report
-`Enabled`. Effective qualification must then use the workload Secret—not the administrative alias—to
-exercise GetBucketLocation, ListBucket, PutObject, GetObject and DeleteObjectVersion on one uniquely
-prefixed synthetic object. Capture the version ID returned by PutObject and delete that exact
-version. Verify the object is absent afterward and that ListBucket is denied on a known outside
-bucket. Do not repeat the known current-name delete capability; remove every owned synthetic
-resource before recording success. The Secrets must carry exactly `database-url,ca.crt`,
-`endpoint,access-key,secret-key,ca.crt` and `ca.crt`; read the key names only, never print the
-values. The workload's own startup checks then prove the connection, bucket list and topic metadata
-from inside the Pod.
+The Secrets must carry exactly `database-url,ca.crt`, `endpoint,access-key,secret-key,ca.crt` and
+`ca.crt`. The workload's own startup checks then prove the connection, bucket list and topic
+metadata from inside the Pod.
