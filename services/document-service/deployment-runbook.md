@@ -574,12 +574,12 @@ It creates the following environment-prefixed Secrets in the selected service na
 
 | Secret suffix after environment prefix | Contents and purpose |
 | --- | --- |
-| `postgres-document-admin-target` | `target.json`: protected environment/context/namespaces/database/host/cluster UID/instance UUID enrollment |
-| `postgres-document-reader-creds` | `database-url`, `password`, `ca.crt`: verify-full read login and public CNPG trust |
-| `postgres-document-migrator-creds` | `database-url`, `password`, `ca.crt`: administrative login and trust, never mounted in the API |
-| `postgres-document-writer-creds` | `database-url`, `password`, `ca.crt`: verify-full INSERT/sequence-USAGE login for generation only |
-| `minio-document-reader-creds` | `access-key`, `secret-key`, `endpoint`, `ca.crt`: separate read identity and QA public trust (empty CA for accepted local-dev HTTP) |
-| `minio-document-writer-creds` | `access-key`, `secret-key`, `endpoint`, `ca.crt`: separate `policies/*` upload identity and the same explicit trust |
+| `document-postgres-admin-target` | `target.json`: protected environment/context/namespaces/database/host/cluster UID/instance UUID enrollment |
+| `document-postgres-reader-creds` | `database-url`, `ca.crt`: verify-full read login and public CNPG trust |
+| `document-postgres-migrator-creds` | `database-url`, `ca.crt`: administrative login and trust, never mounted in the API |
+| `document-postgres-writer-creds` | `database-url`, `ca.crt`: verify-full INSERT/sequence-USAGE login for generation only |
+| `document-minio-reader-creds` | `access-key`, `secret-key`, `endpoint`, `ca.crt`: separate read identity and QA public trust (empty CA for accepted local-dev HTTP) |
+| `document-minio-writer-creds` | `access-key`, `secret-key`, `endpoint`, `ca.crt`: separate `policies/*` upload identity and the same explicit trust |
 
 Pending Secrets are created before external credential/resource creation and retained if setup is
 interrupted. Rerun against the same verified target: existing private credentials are reused,

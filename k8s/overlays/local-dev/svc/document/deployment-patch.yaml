@@ -16,37 +16,37 @@ spec:
             - name: DOCUMENT_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-postgres-document-reader-creds
+                  name: local-dev-document-postgres-reader-creds
                   key: database-url
             - name: MINIO_ENDPOINT
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-minio-document-reader-creds
+                  name: local-dev-document-minio-reader-creds
                   key: endpoint
             - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-minio-document-reader-creds
+                  name: local-dev-document-minio-reader-creds
                   key: access-key
             - name: MINIO_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-minio-document-reader-creds
+                  name: local-dev-document-minio-reader-creds
                   key: secret-key
             - name: DOCUMENT_WRITER_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-postgres-document-writer-creds
+                  name: local-dev-document-postgres-writer-creds
                   key: database-url
             - name: MINIO_WRITER_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-minio-document-writer-creds
+                  name: local-dev-document-minio-writer-creds
                   key: access-key
             - name: MINIO_WRITER_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-minio-document-writer-creds
+                  name: local-dev-document-minio-writer-creds
                   key: secret-key
           volumeMounts:
             - name: postgres-writer-ca
@@ -58,21 +58,21 @@ spec:
       volumes:
         - name: postgres-ca
           secret:
-            secretName: local-dev-postgres-document-reader-creds
+            secretName: local-dev-document-postgres-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt
             defaultMode: 420
         - name: minio-ca
           secret:
-            secretName: local-dev-minio-document-reader-creds
+            secretName: local-dev-document-minio-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt
             defaultMode: 420
         - name: postgres-writer-ca
           secret:
-            secretName: local-dev-postgres-document-writer-creds
+            secretName: local-dev-document-postgres-writer-creds
             items:
               - key: ca.crt
                 path: ca.crt

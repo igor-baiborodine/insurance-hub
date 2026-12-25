@@ -86,7 +86,7 @@ def dependency_resources(namespace: str) -> list[dict[str, Any]]:
         {
             "apiVersion": "v1",
             "kind": "Secret",
-            "metadata": metadata("local-dev-postgres-document-reader-creds"),
+            "metadata": metadata("local-dev-document-postgres-reader-creds"),
             "stringData": {
                 "database-url": (
                     "postgresql://go_document_reader:"
@@ -100,7 +100,7 @@ def dependency_resources(namespace: str) -> list[dict[str, Any]]:
         {
             "apiVersion": "v1",
             "kind": "Secret",
-            "metadata": metadata("local-dev-minio-document-reader-creds"),
+            "metadata": metadata("local-dev-document-minio-reader-creds"),
             "stringData": {
                 "access-key": administration.USER,
                 "secret-key": MINIO_READER_PASSWORD,
