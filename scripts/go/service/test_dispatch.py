@@ -233,9 +233,7 @@ def test_chat_supports_only_foundation_capabilities_and_canonical_identity() -> 
     assert paths == ["services/chat-service"] * len(expected)
 
 
-@pytest.mark.parametrize(
-    "capability", ("initialize", "resource-ensure", "deploy-test")
-)
+@pytest.mark.parametrize("capability", ("initialize", "resource-ensure", "deploy-test"))
 def test_chat_rejects_unsupported_capability(capability: str) -> None:
     # given
     script_dir = Path(resolve.__file__).resolve().parent
