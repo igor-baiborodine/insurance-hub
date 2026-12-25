@@ -85,10 +85,10 @@ flowchart TB
     root["flux-system Kustomization<br/>./k8s/flux/qa from main"]
     qasvc["qa-svc Kustomization<br/>./k8s/overlays/qa/svc from main"]
     shared["Gateway, Auth, JSReport, web application"]
-    bundle["Release bundle per Go service<br/>k8s/flux/qa/releases/#lt;service#gt;"]
+    bundle["Release bundle per Go service<br/>k8s/flux/qa/releases/{service}"]
     source["GitRepository pinned to the configuration revision"]
     init["Initialization owner<br/>(Pricing and Product)"]
-    api["qa-#lt;service#gt;-api Kustomization<br/>./k8s/overlays/qa/svc/#lt;service#gt;"]
+    api["qa-{service}-api Kustomization<br/>./k8s/overlays/qa/svc/{service}"]
     workload["Go service workload in qa-svc"]
 
     root --> qasvc --> shared
