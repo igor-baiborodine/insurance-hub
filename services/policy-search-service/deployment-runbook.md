@@ -172,21 +172,28 @@ For local-dev, provision them before a direct rollout.
 Kubernetes requires each referenced Secret to exist before an enabled worker first consumes an
 event.
 
-Prepare the service state only after the target decision is synchronized. Inspection is read-only.
-Setup requires its exact confirmation, preserves a compatible populated index and existing
-credentials, creates only missing resources, and rejects mapping, alias, access or trust drift:
+Prepare the service state only after the target decision is synchronized. The administration
+takes its own target inputs, set here from the selected environment. Each one must equal the
+service catalog before any cluster contact; the Elasticsearch and Kafka coordinates come from the
+catalog only. Inspection is read-only. Setup requires its exact confirmation, preserves a
+compatible populated index and existing credentials, creates only missing resources, and rejects
+mapping, alias, access or trust drift:
 
 ```sh
+export POLICY_SEARCH_RESOURCE_ENV="$DEPLOY_ENV" POLICY_SEARCH_RESOURCE_CONTEXT="$DEPLOY_CONTEXT" \
+  POLICY_SEARCH_RESOURCE_SVC_NS="$DEPLOY_SVC_NS" POLICY_SEARCH_RESOURCE_DATA_NS="$DEPLOY_DATA_NS"
 make -C services/policy-search-service resource-inspect
-export POLICY_SEARCH_RESOURCE_CONFIRM=ensure-policy-search-resources
+export POLICY_SEARCH_RESOURCE_CONFIRM="ensure-$POLICY_SEARCH_RESOURCE_ENV-policy-search-resources"
 make -C services/policy-search-service resource-ensure
 unset POLICY_SEARCH_RESOURCE_CONFIRM
 make -C services/policy-search-service resource-verify
 ```
 
 The setup operation creates no Kafka topic or group and changes no gateway route. It prepares the
-reader/writer and CA Secret identities under the ordinary
-`<environment>-policy-search-*` names.
+reader and writer credential Secrets
+`<environment>-policy-search-elasticsearch-{reader,writer}-creds` and the trust Secrets
+`<environment>-policy-search-{elasticsearch,kafka}-ca`; local-dev has no Elasticsearch trust
+Secret.
 Do not run it against QA without the separately authorized concrete operation proposal.
 
 ## Deploy or reconcile the release

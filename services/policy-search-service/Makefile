@@ -107,7 +107,7 @@ include $(COMMON_GO_TOOLING_DIR)/common.mk
 	dockerfile-generate dockerfile-check image-build image-check _image-check-existing test-integration test-elasticsearch-integration \
 	test-event-integration deploy-render deploy-check \
 	deploy-preflight deploy-status image-load deploy deploy-verify stop \
-	resource-inspect resource-ensure resource-verify \
+	resource-inspect resource-ensure resource-verify resource-test-fast \
 	deploy-test-tooling deploy-test \
 	build-smoke-client \
 	shared-fast-build shared-fast-unit shared-candidate-format shared-candidate-lint \
@@ -174,11 +174,16 @@ deploy-preflight deploy-status image-load deploy deploy-verify stop: python-runt
 		KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" "$(PYTHON)" scripts/deployment.py '$@'
 
 resource-inspect: ## Inspect the Policy Search resources without mutation
-resource-ensure: ## Create missing Policy Search resources without changing compatible state
+resource-ensure: ## Create missing Policy Search resources without changing compatible state (confirmed)
 resource-verify: ## Verify the Policy Search index and least-privilege identities
 resource-inspect resource-ensure resource-verify: python-runtime-check
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
 		"$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
+
+resource-test-fast: python-toolchain-check ## Exercise Policy Search resource guards with fake adapters
+	@cd "$(CURDIR)" && PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
+		-p no:cacheprovider -c "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" --rootdir "$(CURDIR)" \
+		-m 'not integration and not acceptance' scripts/test_resource_administration.py
 
 deploy-test-tooling: python-toolchain-check ## Exercise fail-closed deployment guards without a cluster
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \

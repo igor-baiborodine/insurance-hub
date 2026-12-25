@@ -7,6 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import configuration
 import pytest
 import yaml
 
@@ -593,6 +594,116 @@ def test_catalog_accepts_bundle_without_initialization(tmp_path: Path) -> None:
     # then
     assert target["flux"]["bundle"] == bundle
     assert "initialization" not in target
+
+
+def resource_service(root: Path, coordinates: dict) -> None:
+    create_service(root, "claims", environment="staging")
+    path = root / "scripts/go/service/catalog.json"
+    catalog = json.loads(path.read_text())
+    record = catalog["services"]["claims"]
+    record["environments"] = ["staging"]
+    record["deploymentTargets"]["staging"]["resourceAdministration"] = coordinates
+    path.write_text(json.dumps(catalog))
+
+
+RESOURCE_INPUTS = {
+    "CLAIMS_RESOURCE_ENV": "staging",
+    "CLAIMS_RESOURCE_CONTEXT": "staging-cluster",
+    "CLAIMS_RESOURCE_SVC_NS": "staging-apps",
+    "CLAIMS_RESOURCE_DATA_NS": "staging-data",
+}
+
+
+def test_resource_target_derives_secret_names_from_the_explicit_target(tmp_path: Path) -> None:
+    # given
+    resource_service(tmp_path, {"cluster": "staging-postgres", "replicas": 3, "publicCA": ""})
+
+    # when
+    target = configuration.resource_target(tmp_path, "claims", RESOURCE_INPUTS)
+
+    # then
+    assert (target.environment, target.context, target.namespace, target.data_namespace) == (
+        "staging",
+        "staging-cluster",
+        "staging-apps",
+        "staging-data",
+    )
+    assert target.coordinate("cluster") == "staging-postgres"
+    assert target.credential_secret("postgres", "reader") == "staging-claims-postgres-reader-creds"
+    assert target.trust_secret("kafka") == "staging-claims-kafka-ca"
+    assert target.enrollment_secret() == "staging-claims-postgres-admin-target"
+    with pytest.raises(configuration.ConfigurationError, match="missing publicCA"):
+        target.coordinate("publicCA")
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "message"),
+    [
+        ("CLAIMS_RESOURCE_ENV", "", "CLAIMS_RESOURCE_ENV is invalid"),
+        ("CLAIMS_RESOURCE_ENV", "qa", "CLAIMS_RESOURCE_ENV is invalid"),
+        ("CLAIMS_RESOURCE_CONTEXT", "qa-cluster", "CLAIMS_RESOURCE_CONTEXT differs"),
+        ("CLAIMS_RESOURCE_SVC_NS", "staging-data", "CLAIMS_RESOURCE_SVC_NS differs"),
+        ("CLAIMS_RESOURCE_DATA_NS", "staging-apps", "CLAIMS_RESOURCE_DATA_NS differs"),
+    ],
+)
+def test_resource_target_rejects_inputs_that_differ_from_the_catalog(
+    tmp_path: Path, variable: str, value: str, message: str
+) -> None:
+    # given
+    resource_service(tmp_path, {})
+
+    # when / then
+    with pytest.raises(configuration.ConfigurationError, match=message):
+        configuration.resource_target(tmp_path, "claims", RESOURCE_INPUTS | {variable: value})
+
+
+@pytest.mark.parametrize(
+    "coordinates",
+    [
+        [],
+        {"Cluster": "staging-postgres"},
+        {"cluster": "staging postgres"},
+        {"replicas": 0},
+        {"replicas": True},
+        {"cluster": None},
+    ],
+)
+def test_catalog_rejects_a_malformed_resource_administration_block(
+    tmp_path: Path, coordinates: object
+) -> None:
+    # given
+    resource_service(tmp_path, coordinates)
+
+    # when / then
+    with pytest.raises(configuration.ConfigurationError, match="resource administration"):
+        configuration.resource_target(tmp_path, "claims", RESOURCE_INPUTS)
+
+
+@pytest.mark.parametrize(
+    "confirmation",
+    [
+        None,
+        "ensure-claims-resources",
+        "ensure-qa-claims-resources",
+        "rotate-staging-claims-resources",
+    ],
+)
+def test_resource_confirmation_names_the_operation_environment_and_service(
+    confirmation: str | None,
+) -> None:
+    # given
+    inputs = {"CLAIMS_RESOURCE_ENV": "staging"}
+    if confirmation is not None:
+        inputs["CLAIMS_RESOURCE_CONFIRM"] = confirmation
+
+    # when / then
+    configuration.require_resource_confirmation(
+        "claims", "ensure", inputs | {"CLAIMS_RESOURCE_CONFIRM": "ensure-staging-claims-resources"}
+    )
+    with pytest.raises(
+        configuration.ConfigurationError, match="CLAIMS_RESOURCE_CONFIRM must equal"
+    ):
+        configuration.require_resource_confirmation("claims", "ensure", inputs)
 
 
 def expected_identity(service: str, target: str, source_commit: str) -> str:

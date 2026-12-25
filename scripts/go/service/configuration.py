@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -108,41 +110,7 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
             <= administration["jobDeadlineSeconds"],
             "migration, seed and minimum reserve budgets exceed the Job deadline",
         )
-    administration = target.get("serviceAdministration")
-    if administration is not None:
-        require(isinstance(administration, dict), "invalid service administration configuration")
-        for field in (
-            "service",
-            "adminSecret",
-            "kafkaPublicCASecret",
-            "canonicalReaderSecret",
-            "canonicalWriterSecret",
-            "canonicalKafkaCASecret",
-        ):
-            require(
-                bool(re.fullmatch(r"[a-z][a-z0-9-]{0,62}", administration.get(field, ""))),
-                f"invalid service administration {field}",
-            )
-        for field in (
-            "publicCASecret",
-            "canonicalElasticsearchCASecret",
-        ):
-            value = administration.get(field)
-            if value:
-                require(
-                    bool(re.fullmatch(r"[a-z][a-z0-9-]{0,62}", value)),
-                    f"invalid service administration {field}",
-                )
-        if administration.get("publicCASecret"):
-            require(
-                bool(
-                    re.fullmatch(
-                        r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?",
-                        administration.get("serverName", ""),
-                    )
-                ),
-                "invalid service administration serverName",
-            )
+    resource_coordinates(target)
     if target["mode"] == "flux":
         flux = target.get("flux", {})
         for field in ("namespace", "sourcePrefix", "apiName"):
@@ -174,3 +142,92 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
             "direct target requires a Kind cluster",
         )
     return target
+
+
+def resource_coordinates(target: dict[str, Any]) -> dict[str, Any]:
+    """Return a target's dependency coordinates; each service requires its own keys."""
+    coordinates = target.get("resourceAdministration", {})
+    require(isinstance(coordinates, dict), "invalid resource administration configuration")
+    for key, value in coordinates.items():
+        require(
+            bool(re.fullmatch(r"[a-z][A-Za-z0-9]{0,62}", key)),
+            "invalid resource administration key",
+        )
+        require(
+            (type(value) is int and value > 0)
+            or (
+                isinstance(value, str)
+                and (
+                    value == ""
+                    or bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.:/_-]*[A-Za-z0-9])?", value))
+                )
+            ),
+            f"invalid resource administration {key}",
+        )
+    return coordinates
+
+
+def resource_variable(service: str, suffix: str) -> str:
+    """Name a resource administration input, such as POLICY_SEARCH_RESOURCE_ENV."""
+    return f"{service.upper().replace('-', '_')}_RESOURCE_{suffix}"
+
+
+@dataclass(frozen=True)
+class ResourceTarget:
+    """One explicitly selected and catalog-checked resource administration target."""
+
+    service: str
+    environment: str
+    context: str
+    namespace: str
+    data_namespace: str
+    coordinates: dict[str, Any]
+
+    def coordinate(self, key: str) -> Any:
+        value = self.coordinates.get(key)
+        require(value not in (None, ""), f"resource administration is missing {key}")
+        return value
+
+    def credential_secret(self, dependency: str, access: str) -> str:
+        return f"{self.environment}-{self.service}-{dependency}-{access}-creds"
+
+    def trust_secret(self, dependency: str) -> str:
+        return f"{self.environment}-{self.service}-{dependency}-ca"
+
+    def enrollment_secret(self) -> str:
+        return f"{self.environment}-{self.service}-postgres-admin-target"
+
+
+def resource_target(root: Path, service: str, environ: Mapping[str, str]) -> ResourceTarget:
+    """Select the target named by the operator and require its coordinates to equal the catalog."""
+    record = service_record(root, service)
+    variable = resource_variable(service, "ENV")
+    environment = environ.get(variable, "")
+    require(environment in record.get("environments", []), f"{variable} is invalid")
+    target = target_record(root, record, environment)
+    for suffix, field in (
+        ("CONTEXT", "context"),
+        ("SVC_NS", "namespace"),
+        ("DATA_NS", "dataNamespace"),
+    ):
+        variable = resource_variable(service, suffix)
+        require(environ.get(variable, "") == target[field], f"{variable} differs from the catalog")
+    return ResourceTarget(
+        service,
+        environment,
+        target["context"],
+        target["namespace"],
+        target["dataNamespace"],
+        resource_coordinates(target),
+    )
+
+
+def require_resource_confirmation(service: str, operation: str, environ: Mapping[str, str]) -> None:
+    """Require <operation>-<environment>-<service>-resources before any target contact."""
+    variable = resource_variable(service, "CONFIRM")
+    environment = environ.get(resource_variable(service, "ENV"), "")
+    require(
+        bool(environment)
+        and environ.get(variable) == f"{operation}-{environment}-{service}-resources",
+        f"{variable} must equal {operation}-<environment>-{service}-resources",
+    )
