@@ -861,5 +861,83 @@ class DeploymentGuardTests(unittest.TestCase):
                 deployment.require_running_image_digest(pods, digest)
 
 
+POD_UID = "0f1e2d3c-4b5a-4968-8776-655443322110"
+
+
+def identity_items() -> list[dict]:
+    return [
+        {
+            "kind": "Deployment",
+            "metadata": {"name": "qa-product-api"},
+            "spec": {
+                "selector": {"matchLabels": {"app.kubernetes.io/name": "product-api"}},
+                "template": {"spec": {"containers": [{"name": "product-api"}]}},
+            },
+        },
+        {
+            "kind": "ConfigMap",
+            "metadata": {"name": "qa-product-config-abcdefghij"},
+            "data": {"SERVICE_VERSION": "git-4079e433eff3"},
+        },
+    ]
+
+
+def startup_record(**changes: str) -> str:
+    record = {
+        "msg": "service started",
+        "service_name": "product-service",
+        "service_namespace": "insurance-hub",
+        "service_version": "git-4079e433eff3",
+        "service_instance_id": POD_UID,
+        "deployment_environment_name": "qa",
+        "service_implementation": "go",
+    }
+    return deployment.json.dumps(record | changes)
+
+
+class IdentityTarget:
+    environment = "qa"
+    deployment = "qa-product-api"
+
+    def __init__(self, logs: str) -> None:
+        self.logs = logs
+        self.calls: list[tuple[str, ...]] = []
+
+    def json(self, *arguments: str) -> dict:
+        self.calls.append(arguments)
+        return {"items": [{"metadata": {"name": "qa-product-api-abc", "uid": POD_UID}}]}
+
+    def kubectl(self, *arguments: str) -> str:
+        self.calls.append(arguments)
+        return self.logs
+
+
+class RuntimeIdentityTests(unittest.TestCase):
+    def test_accepts_the_startup_record_of_the_running_pod(self) -> None:
+        # given: a Pod whose startup record carries its UID and the deployed version
+        target = IdentityTarget("not json\n" + startup_record() + "\n")
+
+        # when
+        identity = deployment.verify_runtime_identity(target, identity_items())
+
+        # then
+        self.assertEqual(identity["service_instance_id"], POD_UID)
+        self.assertEqual(identity["service_version"], "git-4079e433eff3")
+        self.assertIn(("logs", "pod/qa-product-api-abc", "-c", "product-api"), target.calls)
+
+    def test_rejects_a_pod_without_its_deployed_identity(self) -> None:
+        for logs in (
+            startup_record(service_instance_id="local-1234"),
+            startup_record(service_version="git-000000000001"),
+            startup_record(deployment_environment_name="local-dev"),
+            startup_record(msg="request completed"),
+            "",
+        ):
+            with self.subTest(logs=logs):
+                # given / when / then
+                with self.assertRaisesRegex(deployment.DeploymentError, "runtime identity differs"):
+                    deployment.verify_runtime_identity(IdentityTarget(logs), identity_items())
+
+
 if __name__ == "__main__":
     unittest.main()

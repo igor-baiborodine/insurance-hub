@@ -120,10 +120,11 @@ Kubernetes supplies the instance through ordinary configuration:
 ```
 
 Every service's base Deployment uses this wiring. The application accepts the value as an ordinary
-string, because UUID syntax would not prove that it belongs to the current Pod. A render or
-deployment check covers the wiring, and a live observation compares the Pod UID with the emitted
-`service.instance.id`, either in the service's deployment verification or from its startup log.
-`local-<PID>` is a local diagnostic identity, not a globally unique one.
+string, because UUID syntax would not prove that it belongs to the current Pod. Each service's
+render check asserts the wiring. Its `go-svc-deploy-verify` requires every running Pod's
+`service started` log record to carry that Pod's UID as `service_instance_id`, together with the
+deployed `SERVICE_VERSION` and the target environment. `local-<PID>` is a local diagnostic
+identity, not a globally unique one.
 
 ## Scaffold
 
@@ -150,5 +151,5 @@ representative cases:
 
 Use representative failures rather than exhaustive matrices. Servicekit's own tests cover the
 resource mapping; there is no shared test framework. The scaffold's copy proof runs the same
-tests in the copied module. A release or promotion records the live identity agreement, through
-the service's deployment verification or a startup-log observation.
+tests in the copied module. After a release or promotion, `go-svc-deploy-verify` proves the live
+identity agreement for each running Pod.
