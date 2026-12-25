@@ -1120,3 +1120,94 @@ def test_cli_maps_port_forward_startup_failure(capsys: pytest.CaptureFixture[str
     assert capsys.readouterr().err == (
         "policy-search-deployment: port-forward stopped early: controlled failure\n"
     )
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+@pytest.mark.parametrize(
+    "wiring",
+    [
+        None,
+        {"name": "SERVICE_INSTANCE_ID", "value": "fixed-instance"},
+        {
+            "name": "SERVICE_INSTANCE_ID",
+            "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.name"}},
+        },
+    ],
+)
+def test_render_requires_the_pod_uid_instance(environment: str, wiring: dict | None) -> None:
+    # given: the rendered overlay with the instance missing or not taken from the Pod UID
+    items = rendered_items(environment)
+    deployment = next(item for item in items if item["kind"] == "Deployment")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    container["env"] = [item for item in container["env"] if item["name"] != "SERVICE_INSTANCE_ID"]
+    if wiring is not None:
+        container["env"].append(wiring)
+
+    # when / then
+    with pytest.raises(
+        checks.DeploymentError, match="SERVICE_INSTANCE_ID must come from the Pod UID"
+    ):
+        checks.validate_render(environment, checks.yaml.safe_dump_all(items))
+
+
+def identity_target(logs: str, pod_uid: str = "0f1e2d3c-4b5a-4968-8776-655443322110") -> Mock:
+    target = Mock()
+    target.environment = "qa"
+    target.deployment = "qa-policy-search-api"
+    target.json.return_value = {
+        "items": [{"metadata": {"name": "qa-policy-search-api-abc", "uid": pod_uid}}]
+    }
+    target.kubectl.return_value = logs
+    return target
+
+
+def startup_record(**changes: str) -> str:
+    record = {
+        "msg": "service started",
+        "service_name": "policy-search-service",
+        "service_namespace": "insurance-hub",
+        "service_version": "git-4079e433eff3",
+        "service_instance_id": "0f1e2d3c-4b5a-4968-8776-655443322110",
+        "deployment_environment_name": "qa",
+        "service_implementation": "go",
+    }
+    return checks.json.dumps(record | changes)
+
+
+def identity_items() -> list[dict]:
+    items = rendered_items("qa")
+    next(item for item in items if item["kind"] == "ConfigMap")["data"]["SERVICE_VERSION"] = (
+        "git-4079e433eff3"
+    )
+    return items
+
+
+def test_live_identity_accepts_the_startup_record_of_the_running_pod() -> None:
+    # given: a Pod whose startup record carries its UID and the deployed version
+    target = identity_target("not json\n" + startup_record() + "\n")
+
+    # when
+    identity = checks.verify_runtime_identity(target, identity_items())
+
+    # then
+    assert identity["service_instance_id"] == "0f1e2d3c-4b5a-4968-8776-655443322110"
+    assert identity["service_version"] == "git-4079e433eff3"
+    target.kubectl.assert_called_once_with(
+        "logs", "pod/qa-policy-search-api-abc", "-c", "policy-search-api"
+    )
+
+
+@pytest.mark.parametrize(
+    "logs",
+    [
+        startup_record(service_instance_id="local-1234"),
+        startup_record(service_version="git-000000000001"),
+        startup_record(deployment_environment_name="local-dev"),
+        startup_record(msg="request completed"),
+        "",
+    ],
+)
+def test_live_identity_rejects_a_pod_without_its_deployed_identity(logs: str) -> None:
+    # given / when / then
+    with pytest.raises(checks.DeploymentError, match="runtime identity differs"):
+        checks.verify_runtime_identity(identity_target(logs), identity_items())
