@@ -901,8 +901,11 @@ def test_verify_reaches_loopback_grpc_through_the_deployment() -> None:
         ),
         patch.object(checks, "verify_qualification_access"),
         patch.object(checks, "verify_untrusted_access_denied"),
+        patch.object(checks, "verify_runtime_identity", return_value={}) as identity,
     ):
         checks.verify(target, [])
+
+    identity.assert_called_once_with(target, [])
 
     # then
     resources = [call.args[0].resource for call in owner.call_args_list]
@@ -912,3 +915,62 @@ def test_verify_reaches_loopback_grpc_through_the_deployment() -> None:
         "deployment/local-dev-document-api",
     ]
     assert owner.call_args_list[2].args[0].remote_port == 9090
+
+
+def identity_target(logs: str, pod_uid: str = "0f1e2d3c-4b5a-4968-8776-655443322110") -> Mock:
+    target = Mock()
+    target.environment = "qa"
+    target.deployment = "qa-document-api"
+    target.json.return_value = {
+        "items": [{"metadata": {"name": "qa-document-api-abc", "uid": pod_uid}}]
+    }
+    target.kubectl.return_value = logs
+    return target
+
+
+def startup_record(**changes: str) -> str:
+    record = {
+        "msg": "service started",
+        "service_name": "document-service",
+        "service_namespace": "insurance-hub",
+        "service_version": "git-4079e433eff3",
+        "service_instance_id": "0f1e2d3c-4b5a-4968-8776-655443322110",
+        "deployment_environment_name": "qa",
+        "service_implementation": "go",
+    }
+    return json.dumps(record | changes)
+
+
+def identity_items() -> list[dict]:
+    items = checks.documents(checks.render("qa"))
+    checks.config_map(items, "qa-")["data"]["SERVICE_VERSION"] = "git-4079e433eff3"
+    return items
+
+
+def test_live_identity_accepts_the_startup_record_of_the_running_pod() -> None:
+    # given: a Pod whose startup record carries its UID and the deployed version
+    target = identity_target("not json\n" + startup_record() + "\n")
+
+    # when
+    identity = checks.verify_runtime_identity(target, identity_items())
+
+    # then
+    assert identity["service_instance_id"] == "0f1e2d3c-4b5a-4968-8776-655443322110"
+    assert identity["service_version"] == "git-4079e433eff3"
+    target.kubectl.assert_called_once_with("logs", "pod/qa-document-api-abc", "-c", "document-api")
+
+
+@pytest.mark.parametrize(
+    "logs",
+    [
+        startup_record(service_instance_id="local-1234"),
+        startup_record(service_version="git-000000000001"),
+        startup_record(deployment_environment_name="local-dev"),
+        startup_record(msg="request completed"),
+        "",
+    ],
+)
+def test_live_identity_rejects_a_pod_without_its_deployed_identity(logs: str) -> None:
+    # given / when / then
+    with pytest.raises(checks.DeploymentError, match="runtime identity differs"):
+        checks.verify_runtime_identity(identity_target(logs), identity_items())
