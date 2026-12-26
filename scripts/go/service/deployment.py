@@ -18,7 +18,13 @@ from typing import Any
 import yaml
 
 from .configuration import checkout_path
-from .release import GIT_TIMEOUT_SECONDS, release_annotations, service_release
+from .release import (
+    GIT_TIMEOUT_SECONDS,
+    ReleaseSelectionError,
+    administration_documents,
+    release_annotations,
+    service_release,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 OPERATIONS = {"deploy-preflight", "deploy-status", "image-load", "deploy", "deploy-verify", "stop"}
@@ -132,13 +138,17 @@ def local_administration_job(target: Any, image: str, run: Any) -> tuple[str, st
     rendered = target.kubectl("kustomize", str(overlay)).replace(
         "${MIGRATION_TIMEOUT}", release.migration_timeout
     )
-    jobs = list(yaml.safe_load_all(rendered))
-    require(len(jobs) == 1 and jobs[0].get("kind") == "Job", "administration render differs")
-    job = jobs[0]
-    require(job["metadata"]["name"] == initialization["jobName"], "initialization Job name differs")
-    name = f"{initialization['jobName']}-{release.release_id}-a{initialization['attempt']}"
-    job["metadata"]["name"] = name
-    job["metadata"].setdefault("annotations", {}).update(release_annotations(release))
+    try:
+        job, network = administration_documents(rendered, target.record, target.configuration)
+    except ReleaseSelectionError as error:
+        raise DeploymentError(str(error)) from error
+    # Each release owns its Job and policy under one suffix, as the Flux owner's nameSuffix does.
+    suffix = f"-{release.release_id}-a{initialization['attempt']}"
+    name = initialization["jobName"] + suffix
+    documents = [job] if network is None else [network, job]
+    for document in documents:
+        document["metadata"]["name"] += suffix
+        document["metadata"].setdefault("annotations", {}).update(release_annotations(release))
     pod = job["spec"]["template"]["spec"]
     containers = pod.get("initContainers", []) + pod.get("containers", [])
     # An overlay may keep the unselected local tag; select the inspected image as the API render does.
@@ -150,24 +160,17 @@ def local_administration_job(target: Any, image: str, run: Any) -> tuple[str, st
         bool(containers) and all(item["image"] == image for item in containers),
         "administration Job image differs from the API release",
     )
-    migrators = [
+    [migrator] = [
         item
         for item in containers
         if item["name"] == target.record["administration"]["migrationContainer"]
     ]
-    require(len(migrators) == 1, "migration container is missing")
-    args = migrators[0]["args"]
+    args = migrator["args"]
     indexes = [index for index, value in enumerate(args) if value.startswith("--timeout=")]
     require(len(indexes) == 1, "migration timeout argument is missing or duplicated")
     args[indexes[0]] = f"--timeout={release.migration_timeout}"
-    require(
-        job["spec"].get("activeDeadlineSeconds")
-        == target.record["administration"]["jobDeadlineSeconds"]
-        and job["spec"].get("backoffLimit") == 0
-        and "ttlSecondsAfterFinished" not in job["spec"],
-        "Job lifecycle differs from configured budget",
-    )
-    return name, yaml.safe_dump(job, sort_keys=False)
+    # The policy precedes the Job, so the Job's Pod starts under it.
+    return name, yaml.safe_dump_all(documents, sort_keys=False)
 
 
 def wait_for_job(target: Any, name: str) -> None:

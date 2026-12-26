@@ -15,7 +15,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from scripts.go.service import deployment  # noqa: E402
 from scripts.go.service.configuration import service_record, target_record  # noqa: E402
-from test_release import create_service  # noqa: E402
+from test_release import administration_render, create_service, migrate_only  # noqa: E402
 
 
 @pytest.mark.parametrize(("service", "environment"), [("product", "qa"), ("claims", "staging")])
@@ -169,6 +169,72 @@ def test_local_job_uses_selected_assets_timeout_and_attempt(tmp_path, monkeypatc
     value = yaml.safe_load(rendered)
     assert value["spec"]["template"]["spec"]["containers"][0]["args"] == ["--timeout=120s"]
     assert value["metadata"]["annotations"]["insurance-hub.io/source-revision"] == "a" * 40
+
+
+def migrate_only_target(tmp_path, monkeypatch, documents: list[dict]) -> SimpleNamespace:
+    """A direct migrate-only target whose administration overlay renders the documents."""
+    create_service(tmp_path, "claims", environment="sandbox", initialization=True)
+    migrate_only(tmp_path, "claims")
+    catalog_path = tmp_path / "scripts/go/service/catalog.json"
+    catalog = json.loads(catalog_path.read_text())
+    catalog["services"]["claims"]["deploymentTargets"]["sandbox"].update(
+        mode="direct", kindCluster="sandbox-cluster"
+    )
+    catalog_path.write_text(json.dumps(catalog))
+    record = service_record(tmp_path, "claims")
+    monkeypatch.setattr(deployment, "ROOT", tmp_path)
+    return SimpleNamespace(
+        service="claims",
+        environment="sandbox",
+        record=record,
+        configuration=target_record(tmp_path, record, "sandbox"),
+        kubectl=lambda *a: yaml.safe_dump_all(documents),
+    )
+
+
+LOCAL_INSPECT = json.dumps(
+    [
+        {
+            "Id": "sha256:" + "b" * 64,
+            "Config": {"Labels": {"org.opencontainers.image.revision": "a" * 40}},
+        }
+    ]
+)
+
+
+def test_local_migrate_only_job_applies_its_policy_first_under_the_release_suffix(
+    tmp_path, monkeypatch
+):
+    # given
+    documents = administration_render("claims", "sandbox", seed=False)
+    target = migrate_only_target(tmp_path, monkeypatch, documents)
+    image = "insurance-hub-claims-api:1.0.0"
+
+    # when
+    name, rendered = deployment.local_administration_job(target, image, lambda *a: LOCAL_INSPECT)
+
+    # then
+    network, job = yaml.safe_load_all(rendered)
+    assert name.startswith("sandbox-claims-init-") and name.endswith("-a1")
+    assert (network["kind"], job["kind"]) == ("NetworkPolicy", "Job")
+    assert network["metadata"]["name"] == job["metadata"]["name"] == name
+    assert network["spec"]["podSelector"] == documents[0]["spec"]["podSelector"]
+    for document in (network, job):
+        assert document["metadata"]["annotations"]["insurance-hub.io/source-revision"] == "a" * 40
+    assert [item["name"] for item in job["spec"]["template"]["spec"]["containers"]] == ["migrate"]
+
+
+def test_local_job_rejects_a_policy_that_does_not_select_its_pods(tmp_path, monkeypatch):
+    # given
+    documents = administration_render("claims", "sandbox", seed=False)
+    documents[0]["spec"]["podSelector"] = {"matchLabels": {"app.kubernetes.io/name": "claims-api"}}
+    target = migrate_only_target(tmp_path, monkeypatch, documents)
+
+    # when / then
+    with pytest.raises(deployment.DeploymentError, match="select only the Job's Pods"):
+        deployment.local_administration_job(
+            target, "insurance-hub-claims-api:1.0.0", lambda *a: LOCAL_INSPECT
+        )
 
 
 @pytest.mark.parametrize(

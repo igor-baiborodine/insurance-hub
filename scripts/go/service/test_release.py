@@ -98,6 +98,54 @@ def create_service(
     path.write_text(json.dumps(catalog))
 
 
+def administration_render(
+    service: str, environment: str, *, seed: bool = True, policy: bool = True
+) -> list[dict]:
+    """An independent initialization render: one Job and, optionally, its egress policy."""
+    namespace = environment + "-apps"
+    labels = {"app.kubernetes.io/name": f"{service}-init", "app.kubernetes.io/part-of": "hub"}
+    image = f"insurance-hub-{service}-api:1.0.0"
+
+    def container(name: str, args: list[str]) -> dict:
+        return {"name": name, "image": image, "args": args}
+
+    migrate = container("migrate", [f"--environment={environment}", "--timeout=120s"])
+    pod: dict = {"containers": [migrate]}
+    if seed:
+        pod = {"initContainers": [migrate], "containers": [container("seed", ["--dry-run=false"])]}
+    job = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": f"{environment}-{service}-init", "namespace": namespace},
+        "spec": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": 300,
+            "template": {"metadata": {"labels": labels}, "spec": pod},
+        },
+    }
+    if not policy:
+        return [job]
+    network = {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": f"{environment}-{service}-init", "namespace": namespace},
+        "spec": {
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": f"{service}-init"}},
+            "policyTypes": ["Ingress", "Egress"],
+            "egress": [{"ports": [{"port": 53, "protocol": "UDP"}]}],
+        },
+    }
+    return [network, job]
+
+
+def migrate_only(root: Path, service: str) -> None:
+    """Remove the seed budget, as a service without reference data declares it."""
+    path = root / "scripts/go/service/catalog.json"
+    catalog = json.loads(path.read_text())
+    del catalog["services"][service]["administration"]["seedSeconds"]
+    path.write_text(json.dumps(catalog))
+
+
 def configure(root: Path, service: str, environment: str, **changes) -> dict:
     path = root / "scripts/go/service/catalog.json"
     catalog = json.loads(path.read_text())
@@ -1007,6 +1055,15 @@ def test_prepare_cli_emits_only_selected_paths(tmp_path, monkeypatch):
         "registry_image_revision",
         lambda reference: inspected.append(reference) or SOURCE_COMMIT,
     )
+    rendered: list[Path] = []
+    monkeypatch.setattr(
+        release,
+        "kustomize_render",
+        lambda overlay: (
+            rendered.append(overlay)
+            or yaml.safe_dump_all(administration_render("claims", "staging"))
+        ),
+    )
 
     # when
     result = release.main(
@@ -1026,3 +1083,143 @@ def test_prepare_cli_emits_only_selected_paths(tmp_path, monkeypatch):
     assert output.read_bytes() == b"k8s/flux/staging/releases/claims/release.yaml\0"
     assert other.read_bytes() == before
     assert inspected == [f"ghcr.io/{REPOSITORY}/claims-api@{IMAGE_DIGEST}"]
+    assert rendered == [tmp_path / "k8s/overlays/staging/svc/claims/administration"]
+
+
+def test_migrate_only_release_pins_its_job_to_the_api_image(tmp_path: Path) -> None:
+    # given a service whose initialization only migrates and carries its egress policy.
+    create_service(tmp_path, "claims", initialization=True)
+    migrate_only(tmp_path, "claims")
+    render = yaml.safe_dump_all(administration_render("claims", "qa", seed=False))
+
+    # when
+    [bundle] = release.prepare_release(
+        tmp_path,
+        "claims",
+        REPOSITORY,
+        "1.2.3",
+        SOURCE_COMMIT,
+        IMAGE_DIGEST,
+        render=lambda overlay: render,
+    )
+
+    # then
+    source, initialize, api = yaml.safe_load_all(bundle.read_text())
+    image = {
+        "name": "insurance-hub-claims-api",
+        "newName": f"ghcr.io/{REPOSITORY}/claims-api",
+        "newTag": "1.2.3",
+        "digest": IMAGE_DIGEST,
+    }
+    assert initialize["spec"]["images"] == api["spec"]["images"] == [image]
+    assert initialize["spec"]["path"] == "./k8s/overlays/qa/svc/claims/administration"
+    assert api["spec"]["dependsOn"] == [{"name": initialize["metadata"]["name"]}]
+    annotations = initialize["metadata"]["annotations"]
+    assert annotations["insurance-hub.io/target-revision"] == "1"
+    assert annotations["insurance-hub.io/credential-revision"] == "1"
+    assert annotations["insurance-hub.io/migration-timeout"] == "120s"
+
+
+def unconfigured_image(documents: list[dict]) -> None:
+    documents[-1]["spec"]["template"]["spec"]["containers"][0]["image"] = "claims-api:unconfigured"
+
+
+def unconfigured_argument(documents: list[dict]) -> None:
+    documents[-1]["spec"]["template"]["spec"]["containers"][0]["args"][0] = (
+        "--environment=unconfigured"
+    )
+
+
+def policy_selects_every_pod(documents: list[dict]) -> None:
+    documents[0]["spec"]["podSelector"] = {"matchLabels": {"app.kubernetes.io/part-of": "hub"}}
+
+
+def policy_admits_ingress(documents: list[dict]) -> None:
+    documents[0]["spec"]["ingress"] = [{}]
+
+
+def extra_document(documents: list[dict]) -> None:
+    documents.append({"kind": "Service", "metadata": {"name": "claims-init"}})
+
+
+def seed_without_budget(documents: list[dict]) -> None:
+    pod = documents[-1]["spec"]["template"]["spec"]
+    pod["containers"].append({"name": "seed", "image": pod["containers"][0]["image"]})
+
+
+def deadline_beyond_budget(documents: list[dict]) -> None:
+    documents[-1]["spec"]["activeDeadlineSeconds"] = 600
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (unconfigured_image, "unconfigured"),
+        (unconfigured_argument, "unconfigured"),
+        (policy_selects_every_pod, "select only the Job's Pods"),
+        (policy_admits_ingress, "admit no ingress"),
+        (extra_document, "at most one NetworkPolicy"),
+        (seed_without_budget, "only its migration container"),
+        (deadline_beyond_budget, "configured budget"),
+    ],
+)
+def test_release_rejects_an_invalid_initialization_render_before_output(
+    tmp_path: Path, mutate, message: str
+) -> None:
+    # given
+    create_service(tmp_path, "claims", initialization=True)
+    migrate_only(tmp_path, "claims")
+    documents = administration_render("claims", "qa", seed=False)
+    mutate(documents)
+    bundle = tmp_path / "k8s/flux/qa/releases/claims/release.yaml"
+
+    # when / then
+    with pytest.raises(release.ReleaseSelectionError, match=message):
+        release.prepare_release(
+            tmp_path,
+            "claims",
+            REPOSITORY,
+            "1.2.3",
+            SOURCE_COMMIT,
+            IMAGE_DIGEST,
+            render=lambda overlay: yaml.safe_dump_all(documents),
+        )
+    assert not bundle.exists()
+
+
+@pytest.mark.parametrize(
+    ("budget", "accepted"),
+    [({"maxMigrationSeconds": 240}, True), ({"maxMigrationSeconds": 241}, False)],
+)
+def test_migrate_only_budget_excludes_the_seed(
+    tmp_path: Path, budget: dict, accepted: bool
+) -> None:
+    # given: 240 s of migration plus the 60 s reserve exactly fills the 300 s deadline.
+    create_service(tmp_path, "claims", initialization=True)
+    migrate_only(tmp_path, "claims")
+    path = tmp_path / "scripts/go/service/catalog.json"
+    catalog = json.loads(path.read_text())
+    catalog["services"]["claims"]["administration"].update(budget)
+    path.write_text(json.dumps(catalog))
+    record = configuration.service_record(tmp_path, "claims")
+
+    # when / then
+    if accepted:
+        assert configuration.target_record(tmp_path, record, "qa")["initialization"]
+        return
+    with pytest.raises(configuration.ConfigurationError, match="exceed the Job deadline"):
+        configuration.target_record(tmp_path, record, "qa")
+
+
+def test_seed_budget_must_be_positive_when_declared(tmp_path: Path) -> None:
+    # given
+    create_service(tmp_path, "claims", initialization=True)
+    path = tmp_path / "scripts/go/service/catalog.json"
+    catalog = json.loads(path.read_text())
+    catalog["services"]["claims"]["administration"]["seedSeconds"] = 0
+    path.write_text(json.dumps(catalog))
+    record = configuration.service_record(tmp_path, "claims")
+
+    # when / then
+    with pytest.raises(configuration.ConfigurationError, match="invalid seedSeconds"):
+        configuration.target_record(tmp_path, record, "qa")
