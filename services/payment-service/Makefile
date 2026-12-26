@@ -294,7 +294,7 @@ test-tooling: verify-tools python-toolchain-check
 run:
 	GOWORK=off $(GO) run -mod=readonly ./cmd/server
 
-.PHONY: migration gen-sql check-sql-drift
+.PHONY: gen-sql check-sql-drift
 
 gen-sql: ## Regenerate sqlc Payment queries with the pinned sqlc
 	@test "$$($(SQLC) version)" = "$(SQLC_VERSION)"
@@ -314,12 +314,6 @@ check-sql-drift: verify-tools ## Verify sqlc output matches its schema and query
 		GENERATED_PATTERN="internal/postgres/dbgen/*.go" \
 		GENERATED_FILES="$(GENERATED_SQL_FILES)" \
 		"$(COMMON_GO_TOOLING_DIR)/check-generated-drift.sh"
-
-# The migrator runs from this checkout, never from the serving image or during startup. It reaches
-# the enrolled CNPG primary through an owned loopback port-forward with TLS name verification.
-migration: python-runtime-check ## Run PAYMENT_MIGRATION_OPERATION=migrate|status against the enrolled Payment target
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" GO="$(GO)" \
-		"$(PYTHON)" scripts/resource_administration.py migration
 
 .PHONY: resource-inspect resource-ensure resource-verify resource-test-fast
 
@@ -342,7 +336,6 @@ help: ## Show the explicit setup and validation entry points without installing 
 		'  make check            Validate the module without source mutation' \
 		'  make build            Compile the server and migrator' \
 		'  make test-integration Run service composition and disposable PostgreSQL/Kafka worker smoke tests' \
-		'  make migration        Run migrate/status through a tunnel to the enrolled target' \
 		'  make gen-sql          Regenerate sqlc queries; check-sql-drift verifies them' \
 		'  make run              Start the service with environment configuration' \
 		'  make resource-inspect Inspect Payment database and Kafka trust resources' \

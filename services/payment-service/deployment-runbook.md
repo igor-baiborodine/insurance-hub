@@ -41,7 +41,7 @@ workers enabled at startup when the desired configuration enables them.
 | Target | Context | Namespace | Owner |
 | --- | --- | --- | --- |
 | local-dev | `kind-local-dev-insurance-hub` | `local-dev-all` | Guarded direct deployment into Kind cluster `local-dev-insurance-hub` |
-| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-payment-api` from the release bundle `k8s/flux/qa/releases/payment/release.yaml`, pinned to a full commit |
+| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-payment-api` from the release bundle `k8s/flux/qa/releases/payment/release.yaml`, pinned to a full commit, after its release-specific initialization succeeds |
 
 ## Deployment checks
 
@@ -55,8 +55,13 @@ make go-svc-deploy-render SVC_NAME=payment DEPLOY_ENV=qa
 
 The QA overlay commits `${PAYMENT_SERVICE_VERSION}` as its image tag and runtime version; the
 release bundle supplies the value with the published tag and digest. The check rejects a shared QA
-activation of Payment, a bundle without exactly one source and its API owner, and a placeholder or
-unpinned release.
+activation of Payment, an API owner that does not depend on its own release's initialization, and a
+placeholder or unpinned release. The one exception is the bundle prepared before Payment declared
+initialization: one source and its API owner, with no prerequisite. The first initialized release
+replaces it. The check also verifies each `administration` overlay: one
+`<environment>-payment-init` Job that runs only `/payment-migrate` with the enrollment and migrator
+Secrets, and a NetworkPolicy that selects only the Job's Pods, admits no ingress and allows egress
+only to DNS and the environment's Payment CNPG Pods on port 5432.
 Render checks reject a Service with the wrong selector or mixed worker flags. Runtime
 verification also checks the gateway caller label. Local-dev requires an explicit, source-matched
 image to perform operations. For a read-only workload check, build a local image as below and run
@@ -74,8 +79,7 @@ containers afterward; they do not use local-dev or QA data or the serving Kafka 
 
 ## Direct local-dev
 
-The [dependency access](#dependency-access) Secrets and the migrated schema must exist in
-`local-dev-all` first. From the clean checkout of the approved image source, build and inspect its
+The [dependency access](#dependency-access) Secrets must exist in `local-dev-all` first. From the clean checkout of the approved image source, build and inspect its
 local image.
 
 ```bash
@@ -103,13 +107,23 @@ make go-svc-deploy-status SVC_NAME=payment
 make go-svc-deploy-verify SVC_NAME=payment
 ```
 
+`go-svc-deploy` initializes before it rolls the API. It runs `resource-verify`, then applies the
+Job and its egress policy under one `-<release>-a<attempt>` suffix and waits for the Job. The
+migration is a no-op on a migrated schema. `resource-verify` and `resource-inspect` must then
+report an enrolled, migrated target before the API Deployment is applied. A failed Job is retained
+and stops the deployment, so the previous Pod keeps serving.
+
 ## Flux-owned QA
 
 QA is owned by Payment's release bundle, `k8s/flux/qa/releases/payment/release.yaml`, which the
-`flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full commit and
-the stable `qa-payment-api` owner for `./k8s/overlays/qa/svc/payment`, with the image pinned as
-`<registry>:<version>@<digest>` and pull policy `IfNotPresent`. Merging a change to `main` does not
-change QA; only a new bundle does, and `qa-payment-api` waits for the workload to become ready.
+`flux-system` Kustomization applies. Each release adds a GitRepository pinned to a full commit and
+an initialization owner `qa-payment-init-<identity>-a<attempt>` for
+`./k8s/overlays/qa/svc/payment/administration`. The owner runs the target-guarded migrator with
+`backoffLimit: 0` under the Job egress policy. The stable `qa-payment-api` owner for
+`./k8s/overlays/qa/svc/payment` depends on that exact attempt, and earlier sources and
+initialization owners stay in the bundle. Both owners pin the image as
+`<registry>:<version>@<digest>` with pull policy `IfNotPresent`. Merging a change to `main` does
+not change QA; only a new bundle does, and `qa-payment-api` waits for the workload to become ready.
 Every bundle document records two revisions:
 
 - **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
@@ -192,14 +206,16 @@ carry the same digest, and require it to match the ready Pod image ID.
 The [manifest-only promotion](../../docs/go-implementation/kubernetes-deployment.md#manifest-only-promotion) section of the Kubernetes deployment guide explains when this path applies, its
 inputs, its stop conditions and its identity outcome. The commands below are this service's own.
 
-Use this when a reviewed change merged to `main` touches only Payment manifests, and the published
-image is still the intended executable. The promotion advances the configuration revision to the
+Use this when a reviewed change merged to `main` touches only Payment manifests or initialization
+configuration, and the published image is still the intended executable. The promotion advances the configuration revision to the
 later commit, and keeps the published version, digest and runtime version. No image is built.
 Confirm the QA inputs above first.
 
 Start from a clean checkout at the canonical commit that owns the desired manifests. Take
 `images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
-`qa-payment-api` in `k8s/flux/qa/releases/payment/release.yaml`. Then run the stop checks:
+`qa-payment-api` in `k8s/flux/qa/releases/payment/release.yaml`. Its source GitRepository and
+initialization owner must carry the same `insurance-hub.io/image-digest`. Then run the stop
+checks:
 
 ```bash
 git fetch origin main
@@ -245,15 +261,20 @@ make go-svc-deploy-check SVC_NAME=payment
 
 Require all of the following before proposing the bundle:
 
-- the bundle holds exactly one GitRepository and `qa-payment-api`, with no `dependsOn`;
-- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+- the new GitRepository `spec.ref.commit` and every new `insurance-hub.io/source-revision` equal
   `source_commit`;
-- every `insurance-hub.io/image-source-revision` equals `image_source`;
-- the image keeps `image_digest`, with `release_version` as its tag;
-- `PAYMENT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+- every new `insurance-hub.io/image-source-revision` equals `image_source`;
+- the initialization and API images keep `image_digest`, and the API image keeps
+  `release_version` as its tag;
+- the asset hash matches the migration at `source_commit`;
+- `PAYMENT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
+- `qa-payment-api` depends on the new initialization owner;
+- earlier sources and initialization owners remain byte-equivalent.
 
 Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
-authorized QA activation. After Flux applies it, run [Observe QA](#observe-qa) with
+authorized QA activation. After Flux applies it, the new initialization Job reruns against the
+existing QA database and reports `version=1` with no new migration. Then run
+[Observe QA](#observe-qa) with
 `DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
 The digest and runtime version must be unchanged, and `qa-payment-api` must report `source_commit`
 as its `lastAppliedRevision`.
@@ -362,11 +383,24 @@ registry state looks stale, apply the
 treating the failure as a Payment defect. In local-dev, `make go-svc-stop SVC_NAME=payment` with
 the same coordinates and image selection scales only the Go Deployment to zero.
 
-If QA recovery is needed, diagnose the exact applied configuration and release, then revert
-`k8s/flux/qa/releases/payment/release.yaml` to the last verified bundle through a reviewed pull
-request and Flux. Run [Observe QA](#observe-qa) with that bundle's revisions and digest. Do not
-patch or scale the Flux-owned Deployment directly. Verify the applied revision, the running image and runtime
-identity, health, and the intended worker ownership before resuming traffic.
+In QA, never patch the workload or delete a Job:
+
+- **Failed initialization.** The Job is retained, `qa-payment-api` keeps waiting and the previous
+  Pod keeps serving. Inspect the Job's status and logs, correct the cause, increment the reviewed
+  release attempt and publish a new bundle. Never point the stable API owner at an incomplete
+  attempt.
+- **Failed API reconciliation after successful initialization, or a failed promotion.** Prepare a
+  reviewed pull request that restores `k8s/flux/qa/releases/payment/release.yaml` to the last
+  verified bundle, and run `make go-svc-deploy-check SVC_NAME=payment` before publishing it. After
+  Flux applies it, run [Observe QA](#observe-qa) with that bundle's revisions and digest. Verify
+  the applied revision, the running image and runtime identity, health, and the intended worker
+  ownership before resuming traffic.
+
+```bash
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-payment-api -o yaml
+kubectl --context qa-insurance-hub -n flux-system get kustomization | grep qa-payment-init
+kubectl --context qa-insurance-hub -n qa-svc get job -l app.kubernetes.io/name=payment-init
+```
 
 ## Dependency access
 
@@ -387,9 +421,6 @@ export PAYMENT_RESOURCE_ENV=local-dev PAYMENT_RESOURCE_CONTEXT=kind-local-dev-in
 make -C services/payment-service resource-inspect
 PAYMENT_RESOURCE_CONFIRM=ensure-local-dev-payment-resources \
   make -C services/payment-service resource-ensure
-PAYMENT_MIGRATION_OPERATION=status make -C services/payment-service migration
-PAYMENT_MIGRATION_OPERATION=migrate PAYMENT_MIGRATION_CONFIRM=migrate-local-dev-payment-schema \
-  make -C services/payment-service migration
 make -C services/payment-service resource-verify
 ```
 
@@ -407,10 +438,16 @@ credentials. It then runs `resource-verify`. Each credential Secret holds only `
 `ca.crt`. An existing role without its Secret, a Secret not owned by Payment, a changed CNPG
 cluster or a marker that differs from the enrollment stops it without a replacement.
 
-Migration status reports `uninitialized` on a fresh database; `migrate` returns `version=1` and
-status confirms it. The command runs the checkout's migrator through an owned port-forward to the
-primary and writes the enrollment, CA and tunnel URL only to a private temporary directory.
-`resource-verify` proves that the migrator can assume `payment` and that the writer reads every
+The release initialization Job migrates the schema with the enrollment and migrator Secrets:
+`<environment>-payment-postgres-admin-target` and `<environment>-payment-postgres-migrator-creds`
+(initialization Job only). On a fresh database `resource-inspect` reports `"migrated": false`;
+the first deployment's `<environment>-payment-init-<release>-a<attempt>` Job migrates it to
+`version=1` before the API rolls, and `resource-inspect` then reports `"migrated": true`. The
+migrator refuses a mismatched enrollment, a partial or incompatible schema, or invalid history in
+`public.payment_schema_version`, and applies the schema and writer grants in one transaction, so a
+refused or failed Job changes no schema, data or history. Read the retained Job's logs, fix the
+reported cause and redeploy; never repair history by hand. All three Secrets must exist before a
+QA release merges. `resource-verify` proves that the migrator can assume `payment` and that the writer reads every
 Payment table and is denied DDL, `DELETE`, history reads and the owner role with SQLSTATE `42501`.
 
 `go_payment_writer` connects to `payment` only: it owns no object, holds no role membership and

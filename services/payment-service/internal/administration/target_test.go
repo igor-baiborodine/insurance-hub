@@ -40,11 +40,12 @@ func TestReadTarget_ValidatesProtectedEnrollment(t *testing.T) {
 				`"dataNamespace":"payment-specific-namespace"`, 1),
 			"coordinates differ from environment policy", 0o600,
 		},
-		{"readable enrollment", "kind-local-dev-insurance-hub", content, "private regular file", 0o644},
+		{"Secret volume enrollment", "kind-local-dev-insurance-hub", content, "", 0o644},
+		{"writable enrollment", "kind-local-dev-insurance-hub", content, "protected regular file", 0o664},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// given
-			path := writeTestFile(t, "target.json", test.content, test.mode)
+			path := secretVolumeFile(t, "target.json", test.content, test.mode)
 
 			// when
 			got, err := ReadTarget(path, "local-dev", test.context)
@@ -81,11 +82,9 @@ func TestMigrationConnection_RequiresVerifiedMigratorURL(t *testing.T) {
 		"?sslmode=verify-full&sslrootcert=" + ca
 	for _, test := range []struct{ name, url, diagnostic string }{
 		{"direct connection", base, ""},
-		{"loopback tunnel", base + "&hostaddr=127.0.0.1&port=15432", ""},
 		{"writer credential", strings.Replace(base, "go_payment_migrator", postgres.WriterRole, 1), "does not match"},
 		{"relaxed TLS", strings.Replace(base, "verify-full", "require", 1), "TLS verify-full"},
-		{"remote tunnel", base + "&hostaddr=10.0.0.1&port=15432", "loopback"},
-		{"privileged tunnel port", base + "&hostaddr=127.0.0.1&port=80", "loopback"},
+		{"loopback tunnel", base + "&hostaddr=127.0.0.1&port=15432", "TLS verify-full"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// given
@@ -141,6 +140,17 @@ func writeTestFile(t *testing.T, name, content string, mode os.FileMode) string 
 		t.Fatal(err)
 	}
 	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// secretVolumeFile links a key to its file the way a Kubernetes Secret volume projects it.
+func secretVolumeFile(t *testing.T, name, content string, mode os.FileMode) string {
+	t.Helper()
+	data := writeTestFile(t, name, content, mode)
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.Symlink(data, path); err != nil {
 		t.Fatal(err)
 	}
 	return path
