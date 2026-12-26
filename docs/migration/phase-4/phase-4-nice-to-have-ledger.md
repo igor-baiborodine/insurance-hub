@@ -76,6 +76,8 @@
       - [issue-550-N02 Policy Search offset reset warning](#issue-550-n02-policy-search-offset-reset-warning)
       - [issue-550-N03 Shared Kafka consumer options](#issue-550-n03-shared-kafka-consumer-options)
       - [issue-550-N04 Dead-letter topic for malformed records](#issue-550-n04-dead-letter-topic-for-malformed-records)
+    - [Issue 519 Align service-specific capabilities and their deployment resources](#issue-519-align-service-specific-capabilities-and-their-deployment-resources)
+      - [issue-519-N02 Credential rotation for every credentialed service](#issue-519-n02-credential-rotation-for-every-credentialed-service)
   - [Ad hoc repository improvements](#ad-hoc-repository-improvements)
     - [Commit-message policy enforcement](#commit-message-policy-enforcement)
       - [adhoc-commit-msg-N01 Commit-message hook](#adhoc-commit-msg-n01-commit-message-hook)
@@ -1519,6 +1521,49 @@ policy event topics, or the event contract changes.
 **Related source:** The cross-service
 [Kafka messaging guide](../../go-implementation/kafka-messaging.md#record-handling-and-commits)
 names a dead-letter topic as an optional future improvement.
+
+### Issue 519 Align service-specific capabilities and their deployment resources
+
+Origin: the issue-519 requirements assessment on 2026-12-25. Issue 519 aligns the capabilities that
+two or more Go services share and explains the intentional differences. Its optional item N01 is
+the existing [issue-550-N03](#issue-550-n03-shared-kafka-consumer-options) entry, so the ledger
+holds no duplicate of it. Issue 519 keeps it deferred.
+
+Source ticket: [issue 519](https://github.com/igor-baiborodine/insurance-hub/issues/519).
+
+| Ledger ID | Improvement | Status | Follow-up ticket or disposition |
+| --- | --- | --- | --- |
+| [issue-519-N02](#issue-519-n02-credential-rotation-for-every-credentialed-service) | Credential rotation for every credentialed service | Deferred | Unassigned; issue 519 explains the current difference instead |
+
+#### issue-519-N02 Credential rotation for every credentialed service
+
+**Requirement:** Every service whose resource administration manages a credential can rotate it the
+same way:
+
+- a `resource-rotate` target with guarded recovery, as Product and Dashboard have;
+- a credential-revision annotation on the Pod template, which rolls the Pod once after a rotation,
+  as Product, Pricing and Document have.
+
+The services with managed credentials are Product, Pricing, Policy, Payment and Document
+(PostgreSQL, and MinIO for Payment and Document), and Policy Search and Dashboard (Elasticsearch).
+Chat has none.
+
+**Why deferred:** At revision `cccf1b3c`, only Product and Dashboard have `resource-rotate`, and only
+Product, Pricing and Document carry a credential-revision annotation. Closing the gap adds a
+rotation capability, with its recovery path and tests, to five services. Issue 519 needs only an
+explanation of the difference to meet its acceptance criteria, and no rotation is scheduled.
+
+**Reconsider when:** a credential is exposed or must be rotated, a rotation procedure is required
+for an environment, or a production environment is planned.
+
+**Acceptance evidence:**
+
+- For each credentialed service, `resource-rotate` replaces each managed credential with its exact
+  confirmation, and its recovery restores service after a failure injected at each stage.
+- The Pod rolls once through the revision annotation, `resource-verify` passes with the new
+  credential, and the old credential is rejected.
+- The focused `resource-test-fast` cases cover the rotation guards and recovery.
+- The deployment runbooks describe the rotation for each service.
 
 ## Ad hoc repository improvements
 
