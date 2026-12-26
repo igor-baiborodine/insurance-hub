@@ -2,18 +2,62 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-policy-release-fed8400e3ccbe45f
+  name: qa-policy-release-41875da5144c9e16
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: fed8400e3ccbe45f897b4881e15acb8789b34292abc87ae2c172eafafef0eb76
-    insurance-hub.io/source-revision: e8cad812e41cdecc561b4ea94a270d3303eac0be
-    insurance-hub.io/image-digest: sha256:32c93ccb2813867e57681ac15e3b95ddb32048531288bf0f4d3881c1f996e345
-    insurance-hub.io/image-source-revision: 9ed677a580f872d38d640fe26612b8ea5d0c71a1
+    insurance-hub.io/release-identity: 41875da5144c9e16503d9f65d26a3a5a2d5df9c9ff58b4cb20dbc147af9dd50a
+    insurance-hub.io/source-revision: 4ad4ca6a611ea043cff94ff9412a417b301d8861
+    insurance-hub.io/image-digest: sha256:56aab8511c62c3f577b2e3fd6769e08952a31386c477c203ff2ff016b27c2eff
+    insurance-hub.io/image-source-revision: 4ad4ca6a611ea043cff94ff9412a417b301d8861
+    insurance-hub.io/asset-hashes: '{"migration": "ebc4247c89b7f4dc293f4e37144ffa24297286962925e189f1dca5f702c2216b"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
 spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: e8cad812e41cdecc561b4ea94a270d3303eac0be
+    commit: 4ad4ca6a611ea043cff94ff9412a417b301d8861
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qa-policy-init-41875da5144c9e16-a1
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: 41875da5144c9e16503d9f65d26a3a5a2d5df9c9ff58b4cb20dbc147af9dd50a
+    insurance-hub.io/source-revision: 4ad4ca6a611ea043cff94ff9412a417b301d8861
+    insurance-hub.io/image-digest: sha256:56aab8511c62c3f577b2e3fd6769e08952a31386c477c203ff2ff016b27c2eff
+    insurance-hub.io/image-source-revision: 4ad4ca6a611ea043cff94ff9412a417b301d8861
+    insurance-hub.io/asset-hashes: '{"migration": "ebc4247c89b7f4dc293f4e37144ffa24297286962925e189f1dca5f702c2216b"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  timeout: 6m
+  prune: true
+  wait: true
+  force: false
+  sourceRef:
+    kind: GitRepository
+    name: qa-policy-release-41875da5144c9e16
+  path: ./k8s/overlays/qa/svc/policy/administration
+  images:
+  - name: insurance-hub-policy-api
+    newName: ghcr.io/igor-baiborodine/insurance-hub/policy-api
+    newTag: 1.7.0
+    digest: sha256:56aab8511c62c3f577b2e3fd6769e08952a31386c477c203ff2ff016b27c2eff
+  retryInterval: 1m
+  nameSuffix: -41875da5144c9e16-a1
+  postBuild:
+    substitute:
+      MIGRATION_TIMEOUT: 120s
+  healthChecks:
+  - apiVersion: batch/v1
+    kind: Job
+    name: qa-policy-init-41875da5144c9e16-a1
+    namespace: qa-svc
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -21,10 +65,14 @@ metadata:
   name: qa-policy-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: fed8400e3ccbe45f897b4881e15acb8789b34292abc87ae2c172eafafef0eb76
-    insurance-hub.io/source-revision: e8cad812e41cdecc561b4ea94a270d3303eac0be
-    insurance-hub.io/image-digest: sha256:32c93ccb2813867e57681ac15e3b95ddb32048531288bf0f4d3881c1f996e345
-    insurance-hub.io/image-source-revision: 9ed677a580f872d38d640fe26612b8ea5d0c71a1
+    insurance-hub.io/release-identity: 41875da5144c9e16503d9f65d26a3a5a2d5df9c9ff58b4cb20dbc147af9dd50a
+    insurance-hub.io/source-revision: 4ad4ca6a611ea043cff94ff9412a417b301d8861
+    insurance-hub.io/image-digest: sha256:56aab8511c62c3f577b2e3fd6769e08952a31386c477c203ff2ff016b27c2eff
+    insurance-hub.io/image-source-revision: 4ad4ca6a611ea043cff94ff9412a417b301d8861
+    insurance-hub.io/asset-hashes: '{"migration": "ebc4247c89b7f4dc293f4e37144ffa24297286962925e189f1dca5f702c2216b"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
 spec:
   interval: 5m
   timeout: 5m
@@ -33,13 +81,15 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-policy-release-fed8400e3ccbe45f
+    name: qa-policy-release-41875da5144c9e16
   path: ./k8s/overlays/qa/svc/policy
   images:
   - name: insurance-hub-policy-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/policy-api
-    newTag: 1.6.3
-    digest: sha256:32c93ccb2813867e57681ac15e3b95ddb32048531288bf0f4d3881c1f996e345
+    newTag: 1.7.0
+    digest: sha256:56aab8511c62c3f577b2e3fd6769e08952a31386c477c203ff2ff016b27c2eff
   postBuild:
     substitute:
-      POLICY_SERVICE_VERSION: git-9ed677a580f8
+      POLICY_SERVICE_VERSION: git-4ad4ca6a611e
+  dependsOn:
+  - name: qa-policy-init-41875da5144c9e16-a1
