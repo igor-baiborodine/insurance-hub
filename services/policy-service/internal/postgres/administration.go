@@ -35,9 +35,6 @@ func OpenMigrationDatabase(
 		config.User != "go_policy_migrator" || config.Port == 0 || len(config.Fallbacks) != 0 {
 		return nil, errInvalidConnection
 	}
-	if err := configureTunnel(config); err != nil {
-		return nil, err
-	}
 	config.ConnectTimeout = administrationConnectionBudget
 	config.TLSConfig = &tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -70,25 +67,4 @@ func OpenMigrationDatabase(
 		return nil, errors.New("connect to enrolled Policy database failed")
 	}
 	return db, nil
-}
-
-// configureTunnel resolves only the enrolled host name to a validated loopback address, so TLS
-// still verifies the cluster-internal server name.
-func configureTunnel(config *pgx.ConnConfig) error {
-	hostAddress, tunneled := config.RuntimeParams["hostaddr"]
-	if !tunneled {
-		return nil
-	}
-	if hostAddress != "127.0.0.1" {
-		return errors.New("invalid PostgreSQL tunnel configuration")
-	}
-	delete(config.RuntimeParams, "hostaddr")
-	enrolledHost := config.Host
-	config.LookupFunc = func(_ context.Context, host string) ([]string, error) {
-		if host != enrolledHost {
-			return nil, errors.New("PostgreSQL tunnel hostname differs from enrollment")
-		}
-		return []string{hostAddress}, nil
-	}
-	return nil
 }

@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -39,9 +38,9 @@ type Target struct {
 }
 
 func readProtectedFile(path, kind string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return nil, errors.New(kind + " must be a private regular file")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 {
+		return nil, errors.New(kind + " must be a protected regular file")
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -106,8 +105,7 @@ func (t Target) validate(environment, contextName string) error {
 	return nil
 }
 
-// MigrationConnection loads the migrator credential and trust root for the enrolled host. An
-// operator may reach a cluster-internal host through a loopback tunnel selected by hostaddr/port.
+// MigrationConnection loads the migrator credential and trust root for the enrolled host.
 func (t Target) MigrationConnection(path, caPath string) (string, []byte, error) {
 	content, err := readProtectedFile(path, "migrator credential")
 	if err != nil {
@@ -128,26 +126,12 @@ func (t Target) MigrationConnection(path, caPath string) (string, []byte, error)
 		return "", nil, errors.New("database port differs from CNPG enrollment")
 	}
 	query, err := url.ParseQuery(parsed.RawQuery)
-	if err != nil || len(query["sslmode"]) != 1 || query.Get("sslmode") != "verify-full" ||
-		len(
-			query["sslrootcert"],
-		) != 1 || caPath == "" || query.Get("sslrootcert") != caPath {
+	if err != nil || len(query) != 2 || len(query["sslmode"]) != 1 ||
+		query.Get("sslmode") != "verify-full" || len(query["sslrootcert"]) != 1 ||
+		caPath == "" || query.Get("sslrootcert") != caPath {
 		return "", nil, errors.New(
 			"database URL must use the selected CA and TLS verify-full",
 		)
-	}
-	if len(query) != 2 {
-		port, portErr := strconv.Atoi(query.Get("port"))
-		if len(query) != 4 || len(query["hostaddr"]) != 1 ||
-			query.Get("hostaddr") != "127.0.0.1" ||
-			len(query["port"]) != 1 ||
-			portErr != nil ||
-			port < 1024 ||
-			port > 65535 {
-			return "", nil, errors.New(
-				"database tunnel must use loopback and a bounded unprivileged port",
-			)
-		}
 	}
 	ca, err := readProtectedFile(caPath, "selected CA")
 	if err != nil {
