@@ -2,18 +2,62 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-payment-release-453b01f87f3d2327
+  name: qa-payment-release-24f32170a2500e7f
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 453b01f87f3d232778ad3f366a4b42119589c88025be4b41172d7591958ca4bb
-    insurance-hub.io/source-revision: 48d54b8bea0e693b09c22158064be1621e756873
-    insurance-hub.io/image-digest: sha256:c4169bffd046e0419c2b0bb4cbafab9b8d277e7a10b1e31cc6f8096e8f7a0f24
-    insurance-hub.io/image-source-revision: 4079e433eff302cbb835d93676724691a6a647f6
+    insurance-hub.io/release-identity: 24f32170a2500e7f1e05d5c9425068ef4d58e926a9947066e0e4dee2805a2372
+    insurance-hub.io/source-revision: e4badc87afda4002097baafd058d71dddec964d9
+    insurance-hub.io/image-digest: sha256:d6f55da1043e93371fa6048709e58b969dadafeab1a4fa0143e7f6f5e4c3b095
+    insurance-hub.io/image-source-revision: e4badc87afda4002097baafd058d71dddec964d9
+    insurance-hub.io/asset-hashes: '{"migration": "4fb495f5f4dc376846dd8690653f40d973afb3a253139be6fbd2cab4cea9c766"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
 spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: 48d54b8bea0e693b09c22158064be1621e756873
+    commit: e4badc87afda4002097baafd058d71dddec964d9
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: qa-payment-init-24f32170a2500e7f-a1
+  namespace: flux-system
+  annotations:
+    insurance-hub.io/release-identity: 24f32170a2500e7f1e05d5c9425068ef4d58e926a9947066e0e4dee2805a2372
+    insurance-hub.io/source-revision: e4badc87afda4002097baafd058d71dddec964d9
+    insurance-hub.io/image-digest: sha256:d6f55da1043e93371fa6048709e58b969dadafeab1a4fa0143e7f6f5e4c3b095
+    insurance-hub.io/image-source-revision: e4badc87afda4002097baafd058d71dddec964d9
+    insurance-hub.io/asset-hashes: '{"migration": "4fb495f5f4dc376846dd8690653f40d973afb3a253139be6fbd2cab4cea9c766"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
+spec:
+  interval: 5m
+  timeout: 6m
+  prune: true
+  wait: true
+  force: false
+  sourceRef:
+    kind: GitRepository
+    name: qa-payment-release-24f32170a2500e7f
+  path: ./k8s/overlays/qa/svc/payment/administration
+  images:
+  - name: insurance-hub-payment-api
+    newName: ghcr.io/igor-baiborodine/insurance-hub/payment-api
+    newTag: 1.9.0
+    digest: sha256:d6f55da1043e93371fa6048709e58b969dadafeab1a4fa0143e7f6f5e4c3b095
+  retryInterval: 1m
+  nameSuffix: -24f32170a2500e7f-a1
+  postBuild:
+    substitute:
+      MIGRATION_TIMEOUT: 120s
+  healthChecks:
+  - apiVersion: batch/v1
+    kind: Job
+    name: qa-payment-init-24f32170a2500e7f-a1
+    namespace: qa-svc
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -21,10 +65,14 @@ metadata:
   name: qa-payment-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 453b01f87f3d232778ad3f366a4b42119589c88025be4b41172d7591958ca4bb
-    insurance-hub.io/source-revision: 48d54b8bea0e693b09c22158064be1621e756873
-    insurance-hub.io/image-digest: sha256:c4169bffd046e0419c2b0bb4cbafab9b8d277e7a10b1e31cc6f8096e8f7a0f24
-    insurance-hub.io/image-source-revision: 4079e433eff302cbb835d93676724691a6a647f6
+    insurance-hub.io/release-identity: 24f32170a2500e7f1e05d5c9425068ef4d58e926a9947066e0e4dee2805a2372
+    insurance-hub.io/source-revision: e4badc87afda4002097baafd058d71dddec964d9
+    insurance-hub.io/image-digest: sha256:d6f55da1043e93371fa6048709e58b969dadafeab1a4fa0143e7f6f5e4c3b095
+    insurance-hub.io/image-source-revision: e4badc87afda4002097baafd058d71dddec964d9
+    insurance-hub.io/asset-hashes: '{"migration": "4fb495f5f4dc376846dd8690653f40d973afb3a253139be6fbd2cab4cea9c766"}'
+    insurance-hub.io/target-revision: '1'
+    insurance-hub.io/credential-revision: '1'
+    insurance-hub.io/migration-timeout: 120s
 spec:
   interval: 5m
   timeout: 5m
@@ -33,13 +81,15 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-payment-release-453b01f87f3d2327
+    name: qa-payment-release-24f32170a2500e7f
   path: ./k8s/overlays/qa/svc/payment
   images:
   - name: insurance-hub-payment-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/payment-api
-    newTag: 1.8.1
-    digest: sha256:c4169bffd046e0419c2b0bb4cbafab9b8d277e7a10b1e31cc6f8096e8f7a0f24
+    newTag: 1.9.0
+    digest: sha256:d6f55da1043e93371fa6048709e58b969dadafeab1a4fa0143e7f6f5e4c3b095
   postBuild:
     substitute:
-      PAYMENT_SERVICE_VERSION: git-4079e433eff3
+      PAYMENT_SERVICE_VERSION: git-e4badc87afda
+  dependsOn:
+  - name: qa-payment-init-24f32170a2500e7f-a1
