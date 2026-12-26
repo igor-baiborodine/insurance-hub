@@ -1341,7 +1341,6 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
         )
         return
     if action == "verify":
-        # The initialization Job migrates after this check; probe tables only once migrated.
         require(kafka_trust_present, "Kafka CA Secret missing")
     target, credentials, ca = inputs(manager, state, create=action == "ensure")
     msecrets = {}
@@ -1418,6 +1417,8 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
                         "migrator owner membership failed",
                     )
                 elif state["historyState"] == "version=2":
+                    # The initialization Job migrates after the pre-Job check; probe tables only
+                    # once migrated.
                     (verify_reader if role == ROLES[0] else verify_writer)(connection)
         minio.verify(msecrets["reader"]["secret-key"].decode(), object_probe=True)
         minio.verify_writer(msecrets["writer"]["secret-key"].decode(), object_probe=True)

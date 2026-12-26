@@ -321,7 +321,7 @@ help: ## Show the explicit setup and validation entry points without installing 
 		'  make build-event-integration-test Build the disposable Kafka worker smoke' \
 		'  make resource-inspect Inspect the explicitly selected Document dependencies' \
 		'  make resource-ensure  Guarded role/credential/read-resource setup' \
-		'  make resource-verify  Verify schema, workload reads and denied permissions'
+		'  make resource-verify  Verify Document grants, MinIO access, template and Kafka trust'
 
 .PHONY: build-migrator build-integration-server build-generation-integration-test build-event-integration-test resource-inspect resource-ensure resource-verify \
 	resource-test-fast resource-test-integration check-migration-schema
