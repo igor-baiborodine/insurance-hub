@@ -3,7 +3,8 @@ kind: Kustomization
 namespace: qa-svc
 namePrefix: qa-
 labels:
-  - includeSelectors: true
+  - includeSelectors: false
+    includeTemplates: true
     pairs:
       environment: qa
 resources:
