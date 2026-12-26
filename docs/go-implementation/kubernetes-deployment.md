@@ -137,6 +137,16 @@ in the bundle. Their Jobs are immutable evidence, and only the API owner moves t
 An initialization attempt has `backoffLimit: 0`; a failed attempt is inspected and followed by an
 explicit next attempt, never retried automatically.
 
+The catalog `administration` block budgets the Job: `maxMigrationSeconds`, the optional
+`seedSeconds` and `minimumJobReserveSeconds` together fit within `jobDeadlineSeconds`. A service
+without reference data declares no `seedSeconds`, and its Job runs only the `migrate` container.
+Release preparation renders each initialization overlay before it writes a bundle, and the
+local-dev direct deployment checks the same render. Both reject the render unless it holds one Job
+with that budget, no `unconfigured` image or argument, and at most one NetworkPolicy. The policy
+must select the Job's Pods by their `app.kubernetes.io/name` label and admit no ingress. Each
+release applies the policy with its Job's `-<identity>-a<attempt>` suffix, so every attempt owns
+its own copy.
+
 ## Promotion paths
 
 Both paths write the bundle through the same command, `make go-svc-release-prepare`, and reach QA

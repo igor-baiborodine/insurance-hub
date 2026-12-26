@@ -32,6 +32,8 @@ RELEASE_ROOT_FILES = frozenset({".dockerignore", "Dockerfile", "go.mod", "go.sum
 RELEASE_DIRECTORIES = frozenset({"cmd", "gen", "internal"})
 GIT_TIMEOUT_SECONDS = 30
 REGISTRY_TIMEOUT_SECONDS = 60
+RENDER_TIMEOUT_SECONDS = 60
+PLACEHOLDER = "unconfigured"
 DURATION = re.compile(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)")
 
 
@@ -234,7 +236,9 @@ def normalized_timeout(value: str, policy: dict) -> str:
     )
     require(
         nanoseconds
-        + Decimal((policy["seedSeconds"] + policy["minimumJobReserveSeconds"]) * 1_000_000_000)
+        + Decimal(
+            (policy.get("seedSeconds", 0) + policy["minimumJobReserveSeconds"]) * 1_000_000_000
+        )
         <= policy["jobDeadlineSeconds"] * 1_000_000_000,
         "migration, seed and minimum reserve budgets exceed the Job deadline",
     )
@@ -247,6 +251,92 @@ def normalized_timeout(value: str, policy: dict) -> str:
         if nanoseconds % divisor == 0:
             return f"{int(nanoseconds / divisor)}{suffix}"
     raise AssertionError("unreachable timeout normalization")
+
+
+def kustomize_render(overlay: Path) -> str:
+    """Render an overlay locally; kustomize reads only the checkout and contacts no cluster."""
+    result = subprocess.run(
+        ["kubectl", "kustomize", str(overlay)],
+        check=False,
+        text=True,
+        capture_output=True,
+        timeout=RENDER_TIMEOUT_SECONDS,
+        env={"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")},
+    )
+    if result.returncode != 0:
+        lines = result.stderr.strip().splitlines()
+        detail = lines[-1][:200] if lines else "no error output"
+        raise ReleaseSelectionError(f"initialization overlay render failed: {detail}")
+    return result.stdout
+
+
+def administration_documents(rendered: str, record: dict, target: dict) -> tuple[dict, dict | None]:
+    """Validate an initialization render and return its Job and optional NetworkPolicy.
+
+    The render holds one Job and at most one NetworkPolicy that selects only the Job's Pods and
+    admits no ingress. The service's own checks own the policy's egress peers.
+    """
+    initialization = target["initialization"]
+    policy = record["administration"]
+    documents = [item for item in yaml.safe_load_all(rendered) if item is not None]
+    jobs = [item for item in documents if isinstance(item, dict) and item.get("kind") == "Job"]
+    policies = [
+        item for item in documents if isinstance(item, dict) and item.get("kind") == "NetworkPolicy"
+    ]
+    require(
+        len(jobs) == 1 and len(policies) <= 1 and len(jobs) + len(policies) == len(documents),
+        "administration render must contain one Job and at most one NetworkPolicy",
+    )
+    job = jobs[0]
+    require(
+        job.get("metadata", {}).get("name") == initialization["jobName"],
+        "initialization Job name differs",
+    )
+    spec = job.get("spec", {})
+    require(
+        spec.get("activeDeadlineSeconds") == policy["jobDeadlineSeconds"]
+        and spec.get("backoffLimit") == 0
+        and "ttlSecondsAfterFinished" not in spec,
+        "Job lifecycle differs from configured budget",
+    )
+    template = spec.get("template", {})
+    pod = template.get("spec", {})
+    containers = pod.get("initContainers", []) + pod.get("containers", [])
+    require(
+        all(
+            PLACEHOLDER not in str(item.get("image", ""))
+            and not any(PLACEHOLDER in str(value) for value in item.get("args", []))
+            for item in containers
+        ),
+        "administration Job image or arguments are unconfigured",
+    )
+    names = [item.get("name") for item in containers]
+    require(names.count(policy["migrationContainer"]) == 1, "migration container is missing")
+    if "seedSeconds" not in policy:
+        require(
+            not pod.get("initContainers") and names == [policy["migrationContainer"]],
+            "a migrate-only Job must run only its migration container",
+        )
+    if not policies:
+        return job, None
+    network = policies[0]
+    network_spec = network.get("spec", {})
+    selector = network_spec.get("podSelector", {})
+    selected = selector.get("matchLabels", {})
+    labels = template.get("metadata", {}).get("labels", {})
+    require(
+        network.get("metadata", {}).get("namespace") == job["metadata"].get("namespace")
+        and set(selector) == {"matchLabels"}
+        and isinstance(selected, dict)
+        # The name label distinguishes the Job's Pods from the API Pods.
+        and bool(labels.get("app.kubernetes.io/name"))
+        and selected.get("app.kubernetes.io/name") == labels["app.kubernetes.io/name"]
+        and all(labels.get(key) == value for key, value in selected.items())
+        and sorted(network_spec.get("policyTypes", [])) == ["Egress", "Ingress"]
+        and not network_spec.get("ingress"),
+        "administration NetworkPolicy must select only the Job's Pods and admit no ingress",
+    )
+    return job, network
 
 
 def sha256_file(path: Path) -> str:
@@ -611,12 +701,15 @@ def prepare_release(
     target_name: str = "",
     image_source_commit: str = "",
     image_revision: Callable[[str], str] | None = None,
+    render: Callable[[Path], str] | None = None,
 ) -> list[Path]:
     """Prepare release files at source_commit for the image built from image_source_commit.
 
     An image release builds from its source commit, so the image source defaults to it. A
     manifest-only promotion passes the published image's own source. When image_revision is
     given, the image's OCI revision must equal the image source before any file is written.
+    When render is given, each initialization overlay's render must pass the shared
+    administration checks before any file is written.
     """
     image_source_commit = image_source_commit or source_commit
     require(bool(VERSION.fullmatch(version)), "release version must be a 1.x semantic version")
@@ -631,6 +724,9 @@ def prepare_release(
     for name in targets:
         target = target_record(root, record, name)
         require(target["mode"] == "flux", "release target must be Flux owned")
+        if render is not None and target.get("initialization") is not None:
+            overlay = checkout_path(root, target["initialization"]["overlay"])
+            administration_documents(render(overlay), record, target)
         release = service_release(
             root, service, name, source_commit, image_digest, image_source_commit
         )
@@ -728,6 +824,7 @@ def main(argv: list[str] | None = None) -> int:
             arguments.target,
             arguments.image_source_commit,
             registry_image_revision,
+            kustomize_render,
         )
         arguments.output.write_bytes(
             b"".join(str(path.relative_to(ROOT)).encode() + b"\0" for path in paths)
@@ -741,7 +838,8 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except subprocess.TimeoutExpired:
         print(
-            "go-service-release: a Git or registry command exceeded its deadline", file=sys.stderr
+            "go-service-release: a Git, render or registry command exceeded its deadline",
+            file=sys.stderr,
         )
         raise SystemExit(1) from None
     except (

@@ -93,19 +93,20 @@ def target_record(root: Path, record: dict[str, Any], name: str) -> dict[str, An
         for label, value in assets.items():
             require(bool(re.fullmatch(r"[a-z][a-z0-9-]*", label)), "invalid asset label")
             require(checkout_path(root, value).is_file(), "administration asset is missing")
-        for field in (
-            "maxMigrationSeconds",
-            "seedSeconds",
-            "minimumJobReserveSeconds",
-            "jobDeadlineSeconds",
-        ):
+        for field in ("maxMigrationSeconds", "minimumJobReserveSeconds", "jobDeadlineSeconds"):
             require(
                 type(administration.get(field)) is int and administration[field] > 0,
                 f"invalid {field}",
             )
+        # A migrate-only Job declares no seed budget.
+        require(
+            "seedSeconds" not in administration
+            or (type(administration["seedSeconds"]) is int and administration["seedSeconds"] > 0),
+            "invalid seedSeconds",
+        )
         require(
             administration["maxMigrationSeconds"]
-            + administration["seedSeconds"]
+            + administration.get("seedSeconds", 0)
             + administration["minimumJobReserveSeconds"]
             <= administration["jobDeadlineSeconds"],
             "migration, seed and minimum reserve budgets exceed the Job deadline",
