@@ -161,9 +161,9 @@ returns 130 or 143 when invoked through `scripts/test-tooling.sh`. GNU Make repo
 the runner's numeric status. The runner disables pytest temporary-path retention, so its disposable
 tooling fixtures are removed after successful, failed, and interrupted sessions.
 
-The service has no generated mocks or Go workspace. Its schema migrations run only from the
-operator command `./cmd/migrate` through `make migration`, never from the serving image or during
-startup; the server does not migrate the schema.
+The service has no generated mocks or Go workspace. The image ships the migrator as
+`/payment-migrate`, and the release initialization Job runs it before the API rolls, never at
+service startup; the server does not migrate the schema.
 Use the [deployment runbook](deployment-runbook.md) for deployment validation and operator
 commands. Use the [observability runbook](observability-runbook.md) for monitoring validation,
 guarded QA provisioning and read-back, bounded diagnosis and restoration.
@@ -416,7 +416,7 @@ primitives.
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
 | `internal/service` | Construct the one provider, dependency clients, three listeners, owned gateway connection and servers; own dependency-aware readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
-| `cmd/migrate`, `internal/administration` | Operator-run `migrate`/`status` against one protected target enrollment: target identity checks, an advisory lock, the versioned schema and its history in one transaction, and exact schema inspection. |
+| `cmd/migrate`, `internal/administration` | Initialization-Job `migrate` (and `status`) against one protected target enrollment: target identity checks, an advisory lock, the versioned schema and its history in one transaction, and exact schema inspection. |
 | `internal/application` | Account-list, current-UTC-business-date balance, idempotent policy-registration and whole-file bank-statement validation, posting and archive-recovery use cases plus their storage ports and classified failures. |
 | `internal/postgres`, `internal/objectstore` | sqlc-backed account reads, atomic registration/debit and statement receipt/credit state transitions on the verified PostgreSQL writer pool, plus bounded `payments-import` snapshots and digest-guarded processed-copy/source reconciliation. |
 | `internal/kafka` | TLS registration-topic metadata client and opt-in group worker with an inactive-group preflight, earliest start, strict event decoding and commit-after-storage ordering. |

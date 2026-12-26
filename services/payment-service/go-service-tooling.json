@@ -53,6 +53,12 @@
         "output": "/out/payment-service",
         "destination": "/payment-service",
         "mode": "0555"
+      },
+      {
+        "package": "./cmd/migrate",
+        "output": "/out/payment-migrate",
+        "destination": "/payment-migrate",
+        "mode": "0555"
       }
     ],
     "runtimeCopies": [],

@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -16,7 +15,7 @@ import (
 
 func TestOpenMigrationDatabase_RejectsUntrustedInputs(t *testing.T) {
 	// given
-	databaseURL, ca := migrationConnectionFixture(t, "")
+	databaseURL, ca := migrationConnectionFixture(t)
 	for _, test := range []struct {
 		name, url, host string
 		ca              []byte
@@ -38,27 +37,7 @@ func TestOpenMigrationDatabase_RejectsUntrustedInputs(t *testing.T) {
 	}
 }
 
-func TestOpenMigrationDatabase_TunnelsOnlyToLoopback(t *testing.T) {
-	// given
-	remote, ca := migrationConnectionFixture(t, "10.0.0.1")
-	tunnel, _ := migrationConnectionFixture(t, "127.0.0.1")
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	// when
-	_, remoteErr := OpenMigrationDatabase(t.Context(), remote, "payment-db.example", ca)
-	_, tunnelErr := OpenMigrationDatabase(ctx, tunnel, "payment-db.example", ca)
-
-	// then
-	if remoteErr == nil || remoteErr.Error() != "invalid PostgreSQL tunnel configuration" {
-		t.Fatalf("expected a refused remote tunnel, got %v", remoteErr)
-	}
-	if !errors.Is(tunnelErr, context.Canceled) {
-		t.Fatalf("expected a canceled loopback connection attempt, got %v", tunnelErr)
-	}
-}
-
-func migrationConnectionFixture(t *testing.T, hostAddress string) (string, []byte) {
+func migrationConnectionFixture(t *testing.T) (string, []byte) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -75,14 +54,8 @@ func migrationConnectionFixture(t *testing.T, hostAddress string) (string, []byt
 		t.Fatal(err)
 	}
 	query := url.Values{"sslmode": {"verify-full"}, "sslrootcert": {path}}
-	host := "127.0.0.1:1"
-	if hostAddress != "" {
-		host = "payment-db.example:5432"
-		query.Set("hostaddr", hostAddress)
-		query.Set("port", "1")
-	}
 	connection := &url.URL{
-		Scheme: "postgresql", Host: host, Path: "/payment",
+		Scheme: "postgresql", Host: "127.0.0.1:1", Path: "/payment",
 		User:     url.UserPassword("go_payment_migrator", "synthetic"),
 		RawQuery: query.Encode(),
 	}

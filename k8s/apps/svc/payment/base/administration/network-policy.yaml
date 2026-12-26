@@ -1,0 +1,14 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: payment-init
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: payment-init
+      app.kubernetes.io/component: administration
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress: []

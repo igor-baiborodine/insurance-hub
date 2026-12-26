@@ -15,11 +15,13 @@ import uuid
 from contextlib import ExitStack
 from ipaddress import IPv4Address
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 # isort: split
 from scripts.go.service import deployment as lifecycle
+from scripts.go.service import release
 from scripts.go.service.configuration import service_record, target_record
 from scripts.go.service.tooling_contracts import (
     AdministrationError,
@@ -86,6 +88,14 @@ WORKER_FLAGS = ("EVENT_WORKERS_ENABLED", "STATEMENT_IMPORTS_ENABLED")
 WRITER_CA_DIRECTORY = "/etc/payment-service/postgres"
 MINIO_CA_DIRECTORY = "/etc/payment-service/minio"
 KAFKA_CA_DIRECTORY = "/etc/payment-service/kafka"
+# The initialization Job migrates with the enrolled target and the migrator credential only.
+INIT_SELECTOR = {
+    "app.kubernetes.io/name": "payment-init",
+    "app.kubernetes.io/component": "administration",
+}
+ADMIN_DIRECTORY = "/etc/payment-admin"
+QA_ADMINISTRATION_PATH = "./k8s/overlays/qa/svc/payment/administration"
+RESOURCE_STATES = {"missing", "present", "CA differs"}
 PROBE_IMAGE = (
     "docker.io/curlimages/curl:8.16.0@"
     "sha256:463eaf6072688fe96ac64fa623fe73e1dbe25d8ad6c34404a669ad3ce1f104b6"
@@ -197,15 +207,8 @@ def gateway_ingress(environment: str, namespace: str) -> dict:
     }
 
 
-def expected_policy(environment: str, data_namespace: str, service_namespace: str) -> dict:
-    destinations = (
-        DNS_EGRESS,
-        *((ALLOY_EGRESS,) if environment == "qa" else ()),
-        database_egress(environment, data_namespace),
-        minio_egress(environment),
-        kafka_egress(environment, data_namespace),
-    )
-    egress = [
+def egress_rules(destinations: tuple) -> list[dict]:
+    return [
         {
             "to": [
                 {
@@ -220,11 +223,31 @@ def expected_policy(environment: str, data_namespace: str, service_namespace: st
         }
         for namespace, labels, ports in destinations
     ]
+
+
+def expected_policy(environment: str, data_namespace: str, service_namespace: str) -> dict:
+    destinations = (
+        DNS_EGRESS,
+        *((ALLOY_EGRESS,) if environment == "qa" else ()),
+        database_egress(environment, data_namespace),
+        minio_egress(environment),
+        kafka_egress(environment, data_namespace),
+    )
     return {
         "podSelector": {"matchLabels": SELECTOR},
         "policyTypes": ["Ingress", "Egress"],
         "ingress": [gateway_ingress(environment, service_namespace)],
-        "egress": egress,
+        "egress": egress_rules(destinations),
+    }
+
+
+def expected_init_policy(environment: str, data_namespace: str) -> dict:
+    """The Job admits no ingress and reaches only DNS and its own PostgreSQL cluster."""
+    return {
+        "podSelector": {"matchLabels": INIT_SELECTOR},
+        "policyTypes": ["Ingress", "Egress"],
+        "ingress": [],
+        "egress": egress_rules((DNS_EGRESS, database_egress(environment, data_namespace))),
     }
 
 
@@ -240,6 +263,74 @@ def render(environment: str) -> str:
 
 def render_overlay(overlay: str) -> str:
     return run([os.environ.get("KUBECTL", "kubectl"), "kustomize", str(ROOT / overlay)])
+
+
+def render_administration(environment: str) -> str:
+    record = service_record(ROOT, "payment")
+    target = target_record(ROOT, record, environment)
+    return render_overlay(target["initialization"]["overlay"])
+
+
+def validate_administration(environment: str, text: str) -> dict:
+    """Check the migrate-only initialization Job and the egress policy that confines it."""
+    record = service_record(ROOT, "payment")
+    target = target_record(ROOT, record, environment)
+    try:
+        job, network = release.administration_documents(text, record, target)
+    except release.ReleaseSelectionError as error:
+        raise lifecycle.DeploymentError(str(error)) from error
+    pod = job["spec"]["template"]["spec"]
+    require(
+        job["metadata"]["namespace"] == target["namespace"]
+        and pod.get("automountServiceAccountToken") is False
+        and pod.get("enableServiceLinks") is False
+        and pod.get("restartPolicy") == "Never"
+        and pod.get("securityContext", {}).get("runAsNonRoot") is True,
+        "Payment administration Pod isolation differs",
+    )
+    [migrate] = pod["containers"]
+    expected_timeout = "${MIGRATION_TIMEOUT}" if environment == "qa" else "120s"
+    require(
+        migrate["command"] == ["/payment-migrate"]
+        and migrate["args"]
+        == [
+            "--operation=migrate",
+            f"--environment={environment}",
+            f"--context={target['context']}",
+            f"--target-file={ADMIN_DIRECTORY}/target/target.json",
+            f"--database-url-file={ADMIN_DIRECTORY}/migrator/database-url",
+            f"--ca-file={ADMIN_DIRECTORY}/migrator/ca.crt",
+            f"--timeout={expected_timeout}",
+        ]
+        and migrate.get("securityContext", {}).get("readOnlyRootFilesystem") is True
+        and migrate.get("securityContext", {}).get("allowPrivilegeEscalation") is False,
+        "Payment administration migrator command or arguments differ",
+    )
+    mounts = {
+        mount["name"]: (mount["mountPath"], mount.get("readOnly"))
+        for mount in migrate.get("volumeMounts", [])
+    }
+    secrets = {volume["name"]: volume["secret"]["secretName"] for volume in pod["volumes"]}
+    require(
+        mounts
+        == {
+            "target": (f"{ADMIN_DIRECTORY}/target", True),
+            "migrator": (f"{ADMIN_DIRECTORY}/migrator", True),
+        }
+        and secrets
+        == {
+            "target": f"{environment}-payment-postgres-admin-target",
+            "migrator": f"{environment}-payment-postgres-migrator-creds",
+        },
+        "Payment administration Secret binding differs",
+    )
+    require(
+        network is not None
+        and policy_spec(network["spec"])
+        == expected_init_policy(environment, target["dataNamespace"]),
+        "Payment initialization egress must allow only DNS and the Payment PostgreSQL cluster",
+    )
+    return job
 
 
 def validate_render(environment: str, text: str) -> dict[str, dict]:
@@ -558,17 +649,38 @@ def qa_release_ownership() -> None:
     bundle = list(
         yaml.safe_load_all((ROOT / "k8s/flux/qa/releases/payment/release.yaml").read_text())
     )
-    owners = [item for item in bundle if item.get("kind") == "Kustomization"]
-    sources = [item for item in bundle if item.get("kind") == "GitRepository"]
+    sources = {item["metadata"]["name"] for item in bundle if item.get("kind") == "GitRepository"}
+    owners = {
+        item["metadata"]["name"]: item for item in bundle if item.get("kind") == "Kustomization"
+    }
+    api = owners.pop("qa-payment-api", None)
     require(
-        len(bundle) == 2
-        and len(owners) == 1
-        and len(sources) == 1
-        and owners[0]["metadata"]["name"] == "qa-payment-api"
-        and owners[0]["spec"]["sourceRef"]
-        == {"kind": "GitRepository", "name": sources[0]["metadata"]["name"]}
-        and not owners[0]["spec"].get("dependsOn"),
-        "QA Payment release bundle must contain one source and its API owner",
+        api is not None
+        and len(sources) + len(owners) + 1 == len(bundle)
+        and api["spec"]["sourceRef"].get("kind") == "GitRepository"
+        and api["spec"]["sourceRef"].get("name") in sources,
+        "QA Payment release bundle must contain its sources and one API owner",
+    )
+    require(
+        all(
+            item["spec"].get("path") == QA_ADMINISTRATION_PATH
+            and item["spec"].get("sourceRef", {}).get("name") in sources
+            for item in owners.values()
+        ),
+        "QA Payment initialization owners must apply the administration overlay of their source",
+    )
+    # Only the one-source bundle prepared before Payment declared initialization may lack a
+    # prerequisite. The first initialized release replaces it, and the exception then goes.
+    dependencies = api["spec"].get("dependsOn", [])
+    prerequisite = owners.get(dependencies[0].get("name")) if len(dependencies) == 1 else None
+    require(
+        (not owners and not dependencies and len(sources) == 1)
+        or (
+            prerequisite is not None
+            and prerequisite["spec"].get("suspend") is not True
+            and prerequisite["spec"]["sourceRef"] == api["spec"]["sourceRef"]
+        ),
+        "QA Payment API must depend on its own release initialization",
     )
 
 
@@ -604,6 +716,7 @@ def check_gateway_route(environment: str) -> None:
 def check_render() -> None:
     for environment in ("local-dev", "qa"):
         validate_render(environment, render(environment))
+        validate_administration(environment, render_administration(environment))
         check_gateway_route(environment)
     qa_release_ownership()
 
@@ -617,6 +730,9 @@ class Target:
         self.configuration = target_record(ROOT, self.record, self.environment)
         self.context = self.configuration["context"]
         self.namespace = self.configuration["namespace"]
+        # Resource administration keeps the catalog namespaces when a smoke moves the workload.
+        self.resource_service_namespace = self.namespace
+        self.data_namespace = self.configuration["dataNamespace"]
         requested = os.environ.get("DEPLOY_SVC_NS")
         require(
             os.environ.get("DEPLOY_CONTEXT") == self.context and requested == self.namespace,
@@ -853,6 +969,103 @@ def valid_digest(value: str) -> bool:
 
 def secret_and_image(target: Target, image: str) -> None:
     image_id(target, image)
+
+
+def resource_environment(target: Target) -> dict[str, str]:
+    values = safe_environment()
+    values.update(
+        {
+            "PAYMENT_RESOURCE_ENV": target.environment,
+            "PAYMENT_RESOURCE_CONTEXT": target.context,
+            "PAYMENT_RESOURCE_DATA_NS": target.data_namespace,
+            "PAYMENT_RESOURCE_SVC_NS": target.resource_service_namespace,
+            "PYTHONPATH": str(ROOT),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+    return values
+
+
+def resource_action(target: Target, action: str) -> str:
+    require(action in {"inspect", "verify"}, "unsupported read-only resource action")
+    result = run_command(
+        [
+            os.environ.get("MAKE_COMMAND", "make"),
+            "--no-print-directory",
+            "-C",
+            str(ROOT / "services/payment-service"),
+            f"resource-{action}",
+        ],
+        cwd=ROOT,
+        env=resource_environment(target),
+        timeout_seconds=180,
+        teardown_seconds=10,
+        activity=f"Payment resource {action}",
+    )
+    return result.stdout.strip()
+
+
+def resource_snapshot(target: Target) -> dict[str, Any]:
+    try:
+        value = json.loads(resource_action(target, "inspect"))
+    except ValueError as error:
+        raise lifecycle.DeploymentError("resource inspection is malformed") from error
+    require(
+        isinstance(value, dict)
+        and set(value)
+        == {
+            "accessMatches",
+            "credentials",
+            "databaseCompatible",
+            "kafkaCA",
+            "marker",
+            "migrated",
+            "minio",
+            "roles",
+            "targetSecret",
+        }
+        and all(
+            isinstance(value[key], bool)
+            for key in ("accessMatches", "databaseCompatible", "migrated")
+        )
+        and isinstance(value["roles"], list)
+        and isinstance(value["minio"], dict)
+        and isinstance(value["credentials"], dict)
+        and set(value["credentials"]) == {"go_payment_migrator", "go_payment_writer"}
+        and set(value["credentials"].values()) <= RESOURCE_STATES
+        and value["marker"] in {"missing", "matches", "differs"}
+        and value["kafkaCA"] in {"missing", "matches", "differs"}
+        and value["targetSecret"] in {"missing", "present"},
+        "resource inspection has unexpected state",
+    )
+    return value
+
+
+def administration_snapshot(target: Target) -> dict[str, Any]:
+    return resource_snapshot(target)
+
+
+def role_snapshot(target: Target) -> dict[str, Any]:
+    return resource_snapshot(target)
+
+
+def record_snapshot(stage: str, value: dict[str, Any]) -> None:
+    print(f"payment-deployment: {stage} resource state " + json.dumps(value, sort_keys=True))
+
+
+def initialization_check(target: Target) -> None:
+    resource_action(target, "verify")
+
+
+def initialization_complete(target: Target) -> None:
+    initialization_check(target)
+    state = resource_snapshot(target)
+    require(
+        state["databaseCompatible"] is True
+        and state["marker"] == "matches"
+        and state["migrated"] is True,
+        "Payment initialization is absent or differs from target enrollment",
+    )
 
 
 def check_requested_route(target: Target, *, required: bool = True) -> None:
