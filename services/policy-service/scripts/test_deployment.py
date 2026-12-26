@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -310,10 +311,10 @@ def test_qa_release_ownership_requires_the_bundle_once(
         policy.qa_release_ownership()
 
 
-def test_qa_release_ownership_rejects_a_dependent_api_owner(
+def test_qa_release_ownership_rejects_an_api_owner_waiting_for_an_absent_initialization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # given a bundle whose API owner waits for an initialization Policy does not have
+    # given a bundle whose API owner waits for an initialization owner the bundle does not hold
     copy_ownership_files(tmp_path, monkeypatch)
     path = tmp_path / "k8s/flux/qa/releases/policy/release.yaml"
     documents = list(yaml.safe_load_all(path.read_text()))
@@ -321,8 +322,149 @@ def test_qa_release_ownership_rejects_a_dependent_api_owner(
     path.write_text(yaml.safe_dump_all(documents))
 
     # when / then
-    with pytest.raises(DeploymentError, match="one source and its API owner"):
+    with pytest.raises(DeploymentError, match="own release initialization"):
         policy.qa_release_ownership()
+
+
+def second_source(documents: list[dict]) -> None:
+    source = copy.deepcopy(documents[0])
+    source["metadata"]["name"] = "qa-policy-release-" + "0" * 16
+    documents.insert(0, source)
+
+
+def initialization_without_dependency(documents: list[dict]) -> None:
+    api = documents[-1]
+    documents.insert(
+        -1,
+        {
+            "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+            "kind": "Kustomization",
+            "metadata": {"name": "qa-policy-init-" + "0" * 16 + "-a1", "namespace": "flux-system"},
+            "spec": {"path": policy.QA_ADMINISTRATION_PATH, "sourceRef": api["spec"]["sourceRef"]},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [second_source, initialization_without_dependency],
+    ids=["uninitialized-retained-source", "initialized-api-without-dependency"],
+)
+def test_qa_release_ownership_accepts_no_other_bundle_without_a_prerequisite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect
+) -> None:
+    # given a bundle that is not the one-source bundle prepared before initialization
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/releases/policy/release.yaml"
+    documents = list(yaml.safe_load_all(path.read_text()))
+    defect(documents)
+    path.write_text(yaml.safe_dump_all(documents))
+
+    # when / then the API owner must wait for its own release initialization
+    with pytest.raises(DeploymentError, match="own release initialization"):
+        policy.qa_release_ownership()
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_administration_render_migrates_under_its_egress_policy(environment: str) -> None:
+    # given
+    text = policy.render_administration(environment)
+
+    # when
+    job = policy.validate_administration(environment, text)
+
+    # then the Job runs only the migrator, and its policy allows only DNS and Policy PostgreSQL
+    [migrate] = job["spec"]["template"]["spec"]["containers"]
+    assert migrate["command"] == ["/policy-migrate"]
+    network = next(item for item in yaml.safe_load_all(text) if item.get("kind") == "NetworkPolicy")
+    peers = [rule["to"][0]["podSelector"]["matchLabels"] for rule in network["spec"]["egress"]]
+    assert peers == [{"k8s-app": "kube-dns"}, {"cnpg.io/cluster": f"{environment}-postgres-policy"}]
+
+
+def foreign_target(documents: list[dict]) -> None:
+    documents[0]["spec"]["template"]["spec"]["volumes"][0]["secret"]["secretName"] = (
+        "local-dev-product-postgres-admin-target"
+    )
+
+
+def foreign_database(documents: list[dict]) -> None:
+    documents[1]["spec"]["egress"][1]["to"][0]["podSelector"]["matchLabels"] = {
+        "cnpg.io/cluster": "local-dev-postgres-product"
+    }
+
+
+def broad_egress(documents: list[dict]) -> None:
+    documents[1]["spec"]["egress"].append({"to": [{"namespaceSelector": {}}]})
+
+
+def unconfigured_image(documents: list[dict]) -> None:
+    documents[0]["spec"]["template"]["spec"]["containers"][0]["image"] = (
+        "insurance-hub-policy-api:unconfigured"
+    )
+
+
+def missing_policy(documents: list[dict]) -> None:
+    documents.pop()
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        (foreign_target, "Secret binding"),
+        (foreign_database, "only DNS and the Policy PostgreSQL cluster"),
+        (broad_egress, "only DNS and the Policy PostgreSQL cluster"),
+        (unconfigured_image, "unconfigured"),
+        (missing_policy, "only DNS and the Policy PostgreSQL cluster"),
+    ],
+    ids=["foreign-target", "foreign-database", "broad-egress", "unconfigured", "no-policy"],
+)
+def test_administration_render_rejects_access_defects(defect, message: str) -> None:
+    # given
+    documents = list(yaml.safe_load_all(policy.render_administration("local-dev")))
+    assert [item["kind"] for item in documents] == ["Job", "NetworkPolicy"]
+    defect(documents)
+
+    # when / then
+    with pytest.raises(DeploymentError, match=message):
+        policy.validate_administration("local-dev", yaml.safe_dump_all(documents))
+
+
+MIGRATED_STATE = {
+    "accessMatches": True,
+    "credentials": {"go_policy_migrator": "present", "go_policy_writer": "present"},
+    "databaseCompatible": True,
+    "kafkaCA": "matches",
+    "marker": "matches",
+    "migrated": True,
+    "roles": ["go_policy_migrator", "go_policy_writer"],
+    "targetSecret": "present",
+}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{}, {"migrated": False}, {"marker": "differs"}, {"unexpected": True}],
+    ids=["migrated", "unmigrated", "foreign-marker", "unexpected-state"],
+)
+def test_initialization_completes_only_on_the_migrated_enrolled_target(
+    monkeypatch: pytest.MonkeyPatch, change: dict
+) -> None:
+    # given the read-only resource actions after the Job
+    actions: list[str] = []
+
+    def resource_action(_target, action: str) -> str:
+        actions.append(action)
+        return json.dumps({**MIGRATED_STATE, **change}) if action == "inspect" else "verified"
+
+    monkeypatch.setattr(policy, "resource_action", resource_action)
+
+    # when / then
+    if change:
+        with pytest.raises(DeploymentError):
+            policy.initialization_complete(object())
+    else:
+        policy.initialization_complete(object())
+    assert actions == ["verify", "inspect"]
 
 
 def test_qa_render_accepts_the_committed_variable_and_pinned_release_forms() -> None:
@@ -512,7 +654,12 @@ def test_release_prepares_the_pinned_bundle(
     source = policy.ROOT
     for relative in ("k8s/apps", "k8s/overlays/qa", "k8s/flux/qa/releases/policy"):
         shutil.copytree(source / relative, tmp_path / relative)
-    for relative in ("scripts/go/service/catalog.json", "services/policy-service/Dockerfile"):
+    for relative in (
+        "scripts/go/service/catalog.json",
+        "services/policy-service/Dockerfile",
+        "services/policy-service/internal/administration/migrations/00001_policy.sql",
+        "k8s/flux/qa/kustomization.yaml",
+    ):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / relative, target)
@@ -533,19 +680,24 @@ def test_release_prepares_the_pinned_bundle(
         tmp_path, "policy", repository, "1.0.0", sha, "sha256:" + "d" * 64
     )
 
-    # then only the bundle changes: one source and the stable API owner without a prerequisite
+    # then only the bundle changes: one source, its initialization and the API waiting for it
     assert paths == [bundle]
     assert overlay.read_bytes() == committed
-    source_owner, api = list(yaml.safe_load_all(bundle.read_text()))
+    source_owner, initialize, api = list(yaml.safe_load_all(bundle.read_text()))
     assert source_owner["spec"]["ref"] == {"commit": sha}
+    assert initialize["metadata"]["name"].startswith("qa-policy-init-")
+    assert initialize["spec"]["path"] == "./k8s/overlays/qa/svc/policy/administration"
+    assert initialize["spec"]["sourceRef"]["name"] == source_owner["metadata"]["name"]
+    assert initialize["spec"]["images"] == api["spec"]["images"]
     assert api["metadata"]["name"] == "qa-policy-api"
     assert api["spec"]["sourceRef"]["name"] == source_owner["metadata"]["name"]
-    assert "dependsOn" not in api["spec"]
+    assert api["spec"]["dependsOn"] == [{"name": initialize["metadata"]["name"]}]
     assert api["spec"]["path"] == "./k8s/overlays/qa/svc/policy"
     assert api["spec"]["postBuild"]["substitute"] == {"POLICY_SERVICE_VERSION": "git-0123456789ab"}
     assert api["spec"]["images"][0]["newTag"] == "1.0.0"
     assert api["spec"]["images"][0]["digest"] == "sha256:" + "d" * 64
     monkeypatch.setattr(policy, "ROOT", tmp_path)
+    policy.qa_release_ownership()
     rendered = policy.render("qa").replace(policy.RELEASE_VERSION, "git-0123456789ab")
     items = policy.validate_render("qa", rendered)
     assert items["ConfigMap"]["data"]["SERVICE_VERSION"] == "git-0123456789ab"

@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: local-dev-all
+namePrefix: local-dev-
+labels:
+  - includeSelectors: false
+    includeTemplates: true
+    pairs:
+      environment: local-dev
+resources:
+  - ../../../../../apps/svc/policy/base/administration
+images:
+  - name: insurance-hub-policy-api
+    newName: insurance-hub-policy-api
+    newTag: 1.0.0-local.000000000000
+patches:
+  - path: job-patch.yaml
+    target:
+      kind: Job
+      name: policy-init
+  - path: network-policy-patch.yaml
+    target:
+      kind: NetworkPolicy
+      name: policy-init

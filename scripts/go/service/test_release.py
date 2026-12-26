@@ -453,6 +453,32 @@ def test_prepare_retains_failed_attempt_and_is_idempotent(tmp_path: Path) -> Non
     assert documents[3]["spec"]["dependsOn"] == [{"name": documents[2]["metadata"]["name"]}]
 
 
+def test_first_initialized_release_replaces_a_bundle_without_prerequisites(
+    tmp_path: Path,
+) -> None:
+    # given a bundle prepared before the service declared initialization
+    create_service(tmp_path, "claims", environment="staging")
+    [bundle] = release.prepare_release(
+        tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
+    )
+    [earlier_source, _] = yaml.safe_load_all(bundle.read_text())
+    create_service(tmp_path, "claims", environment="staging", initialization=True)
+
+    # when
+    release.prepare_release(
+        tmp_path, "claims", REPOSITORY, "1.2.4", NEXT_SOURCE_COMMIT, IMAGE_DIGEST
+    )
+
+    # then the earlier source goes, and the API waits for the new release's initialization
+    source, initialize, api = yaml.safe_load_all(bundle.read_text())
+    assert source["metadata"]["name"] != earlier_source["metadata"]["name"]
+    assert source["spec"]["ref"] == {"commit": NEXT_SOURCE_COMMIT}
+    assert initialize["spec"]["sourceRef"]["name"] == source["metadata"]["name"]
+    assert initialize["metadata"]["name"].startswith("staging-claims-init-")
+    assert api["spec"]["sourceRef"]["name"] == source["metadata"]["name"]
+    assert api["spec"]["dependsOn"] == [{"name": initialize["metadata"]["name"]}]
+
+
 @pytest.mark.parametrize("corruption", ["unmanaged", "missing-source", "missing-api"])
 def test_prepare_rejects_corrupt_retained_bundle_without_writing(
     tmp_path: Path, corruption: str

@@ -1,0 +1,56 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: policy-init
+  labels:
+    app.kubernetes.io/name: policy-init
+    app.kubernetes.io/instance: insurance-hub-policy-init
+    app.kubernetes.io/component: administration
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: policy-init
+        app.kubernetes.io/instance: insurance-hub-policy-init
+        app.kubernetes.io/component: administration
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: insurance-hub-policy-api:unconfigured
+          imagePullPolicy: IfNotPresent
+          command:
+            - /policy-migrate
+          args:
+            - --operation=migrate
+            - --environment=unconfigured
+            - --context=unconfigured
+            - --target-file=/etc/policy-admin/target/target.json
+            - --database-url-file=/etc/policy-admin/migrator/database-url
+            - --ca-file=/etc/policy-admin/migrator/ca.crt
+            - --timeout=120s
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi

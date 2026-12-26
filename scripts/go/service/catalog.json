@@ -498,6 +498,15 @@
       "releaseTargets": [
         "qa"
       ],
+      "administration": {
+        "assets": {
+          "migration": "services/policy-service/internal/administration/migrations/00001_policy.sql"
+        },
+        "maxMigrationSeconds": 180,
+        "minimumJobReserveSeconds": 60,
+        "jobDeadlineSeconds": 300,
+        "migrationContainer": "migrate"
+      },
       "deploymentTargets": {
         "local-dev": {
           "mode": "direct",
@@ -505,6 +514,15 @@
           "namespace": "local-dev-all",
           "dataNamespace": "local-dev-all",
           "overlay": "k8s/overlays/local-dev/svc/policy",
+          "initialization": {
+            "overlay": "k8s/overlays/local-dev/svc/policy/administration",
+            "jobName": "local-dev-policy-init",
+            "migrationTimeout": "120s",
+            "targetRevision": "1",
+            "credentialRevision": "1",
+            "attempt": 1,
+            "waitSeconds": 420
+          },
           "kindCluster": "local-dev-insurance-hub",
           "resourceAdministration": {
             "postgresCluster": "local-dev-postgres-policy",
@@ -518,11 +536,21 @@
           "namespace": "qa-svc",
           "dataNamespace": "qa-data",
           "overlay": "k8s/overlays/qa/svc/policy",
+          "initialization": {
+            "overlay": "k8s/overlays/qa/svc/policy/administration",
+            "jobName": "qa-policy-init",
+            "migrationTimeout": "120s",
+            "targetRevision": "1",
+            "credentialRevision": "1",
+            "attempt": 1,
+            "waitSeconds": 420
+          },
           "flux": {
             "namespace": "flux-system",
             "sourcePrefix": "qa-policy-release",
             "apiName": "qa-policy-api",
             "bundle": "k8s/flux/qa/releases/policy/release.yaml",
+            "initializationTimeout": "6m",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "POLICY_SERVICE_VERSION"
           },

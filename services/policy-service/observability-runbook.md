@@ -468,8 +468,8 @@ disposable harnesses.
      -o jsonpath='{.status.phase} {.status.currentPrimary}{"\n"}'
    ```
 
-   For credential, TLS or grant causes, run the read-only `resource-inspect` and migration
-   `status` with QA coordinates as described in
+   For credential, TLS, grant or migration causes, run the read-only `resource-inspect` with QA
+   coordinates as described in
    [PostgreSQL storage](deployment-runbook.md#postgresql-storage).
 4. Confirm `database` readiness returns to 1, a later `kafka` sample is 1, `/readyz` returns
    `200 ready` and pending outbox intents drain.

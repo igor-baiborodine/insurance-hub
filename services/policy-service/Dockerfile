@@ -20,6 +20,10 @@ RUN GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
     go build -mod=readonly -trimpath -buildvcs=false \
     -ldflags='-s -w -buildid=' -o /out/policy-service ./cmd/server
 
+RUN GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
+    go build -mod=readonly -trimpath -buildvcs=false \
+    -ldflags='-s -w -buildid=' -o /out/policy-migrate ./cmd/migrate
+
 FROM ${RUNTIME_IMAGE}
 
 ARG SOURCE_CREATED
@@ -34,6 +38,7 @@ LABEL org.opencontainers.image.created="${SOURCE_CREATED}" \
       org.opencontainers.image.version="${SOURCE_VERSION}"
 
 COPY --from=build --chmod=0555 /out/policy-service /policy-service
+COPY --from=build --chmod=0555 /out/policy-migrate /policy-migrate
 
 USER 65532:65532
 EXPOSE 8080 8081 9090
