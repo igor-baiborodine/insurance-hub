@@ -52,7 +52,8 @@ the dependency coordinates for resource administration. The shared `make go-svc-
 dispatch to a service through the catalog: `make go-svc-deploy SVC_NAME=<service>`.
 
 The overlays hold the values that differ between environments: the identity literals
-`DEPLOYMENT_ENVIRONMENT` and `SERVICE_VERSION`, dependency endpoints, and QA-only CA files. Secret
+`DEPLOYMENT_ENVIRONMENT` and `SERVICE_VERSION`, dependency endpoints, QA-only CA files, and other
+per-environment settings such as `OTEL_ENABLED` and Payment's `STATEMENT_IMPORT_INTERVAL`. Secret
 names carry the environment prefix, so every Secret reference, with its volume and mount, is added
 by an overlay patch; a base contains none.
 
