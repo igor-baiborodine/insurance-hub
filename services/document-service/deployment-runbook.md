@@ -200,8 +200,10 @@ make go-svc-deploy SVC_NAME=document
 make go-svc-deploy-verify SVC_NAME=document
 ```
 
-`go-svc-deploy` initializes before it rolls the API. It runs `resource-verify`, then applies the
-Job and its egress policy under one `-<release>-a<attempt>` suffix and waits for the Job. The
+`go-svc-deploy` initializes before it rolls the API. It runs `resource-verify`, which reads the
+synthetic object `2026/02/SYN-362.pdf` described under
+[Verification and focused disposable smoke](#verification-and-focused-disposable-smoke), then applies
+the Job and its egress policy under one `-<release>-a<attempt>` suffix and waits for the Job. The
 migration is a no-op on a migrated schema. `resource-verify` and `resource-inspect` must then
 report a migrated target (`historyState` `version=2`) before the API Deployment is applied. A
 failed Job is retained and stops the deployment, so the previous Pod keeps serving.

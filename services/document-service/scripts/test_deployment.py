@@ -826,6 +826,41 @@ def test_shared_lookup_rejects_malformed_or_foreign_results(payload: object) -> 
     assert not accepted
 
 
+def test_deployment_adapter_reports_a_failed_child_command(monkeypatch, capsys) -> None:
+    # given a resource action whose child command fails
+    def failed(_arguments=None):
+        raise checks.CommandError("Document resource verify failed with status 2")
+
+    monkeypatch.setattr(deployment, "main", failed)
+
+    # when
+    status = deployment.cli([])
+
+    # then the adapter reports one line instead of a traceback
+    assert status == 1
+    assert capsys.readouterr().err == (
+        "document-deployment: Document resource verify failed with status 2\n"
+    )
+
+
+def test_resource_actions_select_the_catalog_target_and_the_synthetic_probe() -> None:
+    # given
+    with patch.dict(os.environ, target_environment("local-dev"), clear=True):
+        target = checks.Target()
+
+    # when
+    values = checks.resource_environment(target)
+
+    # then
+    assert {name: values[name] for name in values if name.startswith("DOCUMENT_RESOURCE_")} == {
+        "DOCUMENT_RESOURCE_ENV": "local-dev",
+        "DOCUMENT_RESOURCE_CONTEXT": "kind-local-dev-insurance-hub",
+        "DOCUMENT_RESOURCE_DATA_NS": "local-dev-all",
+        "DOCUMENT_RESOURCE_SVC_NS": "local-dev-all",
+        "DOCUMENT_RESOURCE_PROBE_KEY": "2026/02/SYN-362.pdf",
+    }
+
+
 def test_deployment_adapter_maps_interrupt_to_shell_status(monkeypatch) -> None:
     # given
     def interrupted(_arguments=None):

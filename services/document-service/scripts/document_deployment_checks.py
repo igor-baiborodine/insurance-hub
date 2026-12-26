@@ -66,6 +66,8 @@ INIT_SELECTOR = {
 ADMIN_DIRECTORY = "/etc/document-admin"
 QA_ADMINISTRATION_PATH = "./k8s/overlays/qa/svc/document/administration"
 HISTORY_STATES = {"uninitialized", "pending", "version=1", "version=2"}
+# resource-verify reads this fixed synthetic object; the target must already hold it.
+RESOURCE_PROBE_KEY = "2026/02/SYN-362.pdf"
 DNS_EGRESS = {
     "to": [
         {
@@ -1123,6 +1125,7 @@ def resource_environment(target: Target) -> dict[str, str]:
             "DOCUMENT_RESOURCE_CONTEXT": target.context,
             "DOCUMENT_RESOURCE_DATA_NS": target.data_namespace,
             "DOCUMENT_RESOURCE_SVC_NS": target.namespace,
+            "DOCUMENT_RESOURCE_PROBE_KEY": RESOURCE_PROBE_KEY,
             "PYTHONPATH": str(ROOT),
             "PYTHONDONTWRITEBYTECODE": "1",
         }

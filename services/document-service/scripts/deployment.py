@@ -36,7 +36,13 @@ def cli(argv: list[str] | None = None) -> int:
             return main(argv)
         except KeyboardInterrupt:
             return 128 + (received or signal.SIGINT)
-        except (lifecycle.DeploymentError, checks.DeploymentError, OSError, ValueError) as error:
+        except (
+            lifecycle.DeploymentError,
+            checks.DeploymentError,
+            checks.CommandError,
+            OSError,
+            ValueError,
+        ) as error:
             print(f"document-deployment: {error}", file=sys.stderr)
             return 1
     finally:
