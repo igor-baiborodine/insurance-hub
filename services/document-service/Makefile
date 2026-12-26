@@ -316,18 +316,17 @@ help: ## Show the explicit setup and validation entry points without installing 
 		'  make bootstrap-tools  Install pinned local tools explicitly' \
 		'  make check            Validate the module without source mutation' \
 		'  make run              Start the service with environment configuration' \
-		'  make build-migrator   Build the separate schema administrator' \
+		'  make build-migrator   Build the migrator for disposable administration tests' \
 		'  make build-generation-integration-test Build the disposable generation smoke' \
 		'  make build-event-integration-test Build the disposable Kafka worker smoke' \
-		'  make migration        Run explicit migrate/status/version with protected inputs' \
 		'  make resource-inspect Inspect the explicitly selected Document dependencies' \
 		'  make resource-ensure  Guarded role/credential/read-resource setup' \
 		'  make resource-verify  Verify schema, workload reads and denied permissions'
 
-.PHONY: build-migrator build-integration-server build-generation-integration-test build-event-integration-test migration resource-inspect resource-ensure resource-verify \
+.PHONY: build-migrator build-integration-server build-generation-integration-test build-event-integration-test resource-inspect resource-ensure resource-verify \
 	resource-test-fast resource-test-integration check-migration-schema
 
-build-migrator: ## Build explicit administrative executable outside the API image
+build-migrator: ## Build the migrator for disposable administration tests and the image check
 	@test -n "$(strip $(MIGRATOR_OUTPUT))" || { echo 'MIGRATOR_OUTPUT is required' >&2; exit 1; }
 	GOWORK=off $(GO) build -mod=readonly -o "$(MIGRATOR_OUTPUT)" ./cmd/migrate
 
@@ -344,10 +343,6 @@ build-event-integration-test: ## Build the owned Kafka worker smoke outside the 
 	@test -n "$(strip $(EVENT_TEST_OUTPUT))" || { echo 'EVENT_TEST_OUTPUT is required' >&2; exit 1; }
 	GOWORK=off $(GO) test -mod=readonly -tags=integration -c \
 		-o "$(EVENT_TEST_OUTPUT)" ./internal/testing
-
-migration: python-runtime-check ## Run DOCUMENT_MIGRATION_OPERATION=migrate|status|version against the enrolled Document target
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
-		"$(PYTHON)" scripts/resource_administration.py migration
 
 resource-inspect: ## Inspect Document PostgreSQL, MinIO, JSReport and Kafka trust resources without mutation
 resource-ensure: ## Ensure Document roles, buckets, template, enrollment and workload Secrets (confirmed)

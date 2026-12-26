@@ -47,7 +47,7 @@ and recovery; the [service references](#service-references) link to them. The
 A catalog deployment target names its `mode` (`direct` for local-dev, `flux` for QA), Kubernetes
 `context`, service `namespace`, `dataNamespace` and `overlay`. A `flux` target also names its
 bundle, Flux source prefix, API owner, timeout and the bundle variable that carries the runtime
-version. Payment, Policy, Pricing and Product add an `initialization` block. A `resourceAdministration` block holds
+version. Document, Payment, Policy, Pricing and Product add an `initialization` block. A `resourceAdministration` block holds
 the dependency coordinates for resource administration. The shared `make go-svc-*` targets
 dispatch to a service through the catalog: `make go-svc-deploy SVC_NAME=<service>`.
 
@@ -93,7 +93,7 @@ flowchart TB
     shared["Gateway, Auth, JSReport, web application"]
     bundle["Release bundle per Go service<br/>k8s/flux/qa/releases/{service}"]
     source["GitRepository pinned to the configuration revision"]
-    init["Initialization owner<br/>(Payment, Policy, Pricing and Product)"]
+    init["Initialization owner<br/>(Document, Payment, Policy, Pricing and Product)"]
     api["qa-{service}-api Kustomization<br/>./k8s/overlays/qa/svc/{service}"]
     workload["Go service workload in qa-svc"]
 
@@ -124,7 +124,7 @@ A bundle holds these Flux objects in `flux-system`:
 | --- | --- | --- |
 | GitRepository | `qa-<service>-release-<16-hex identity>` | `spec.ref.commit`: the configuration revision |
 | API owner (Kustomization) | `qa-<service>-api` | `path: ./k8s/overlays/qa/svc/<service>`, `prune: true`, `wait: true`, the pinned image, and `postBuild.substitute.<SERVICE>_SERVICE_VERSION` |
-| Initialization owner (Payment, Policy, Pricing, Product) | `qa-<service>-init-<identity>-a<attempt>` | The overlay's `administration` Job, which runs the migrator and, for Pricing and Product, then the seeder. The API owner `dependsOn` it |
+| Initialization owner (Document, Payment, Policy, Pricing, Product) | `qa-<service>-init-<identity>-a<attempt>` | The overlay's `administration` Job, which runs the migrator and, for Pricing and Product, then the seeder. The API owner `dependsOn` it |
 
 Every object carries the annotations `insurance-hub.io/release-identity`,
 `insurance-hub.io/source-revision`, `insurance-hub.io/image-source-revision` and
@@ -267,7 +267,7 @@ each environment; a missing Secret blocks the rollout.
 | --- | --- | --- |
 | Chat | none | none |
 | Dashboard | `dashboard-elasticsearch-reader-creds`, `dashboard-elasticsearch-writer-creds`, `dashboard-elasticsearch-ca` (QA), `dashboard-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-rotate`, `-test-fast` |
-| Document | `document-postgres-reader-creds`, `document-postgres-writer-creds`, `document-minio-reader-creds`, `document-minio-writer-creds`, `document-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast`, `-test-integration` |
+| Document | `document-postgres-reader-creds`, `document-postgres-writer-creds`, `document-minio-reader-creds`, `document-minio-writer-creds`, `document-kafka-ca`; the initialization Job also mounts `document-postgres-admin-target` and `document-postgres-migrator-creds` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast`, `-test-integration` |
 | Payment | `payment-postgres-writer-creds`, `payment-minio-reader-creds`, `payment-kafka-ca`; the initialization Job also mounts `payment-postgres-admin-target` and `payment-postgres-migrator-creds` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |
 | Policy | `policy-postgres-writer-creds`, `policy-kafka-ca`; the initialization Job also mounts `policy-postgres-admin-target` and `policy-postgres-migrator-creds` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |
 | Policy Search | `policy-search-elasticsearch-reader-creds`, `policy-search-elasticsearch-writer-creds`, `policy-search-elasticsearch-ca` (QA), `policy-search-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |

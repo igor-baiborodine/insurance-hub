@@ -9,17 +9,17 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
-// ReadProtected bounds private enrollment and credential inputs before allocation.
+// ReadProtected bounds protected enrollment and credential inputs before allocation. It follows
+// the symlink a Secret volume projects for each key and refuses group- or world-writable files.
 func ReadProtected(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 ||
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 ||
 		info.Size() > 16*1024 {
 		return nil, errors.New(
-			"administration input must be a bounded private regular file",
+			"administration input must be a bounded protected regular file",
 		)
 	}
 	file, err := os.Open(path)
@@ -161,21 +161,10 @@ func (t Target) validateCredential(
 		return errors.New("database port differs from CNPG enrollment")
 	}
 	query := parsed.Query()
-	if query.Get("sslmode") != "verify-full" ||
+	if len(query) != 2 || query.Get("sslmode") != "verify-full" ||
 		query.Get("sslrootcert") != caPath || len(query["sslmode"]) != 1 ||
 		len(query["sslrootcert"]) != 1 {
 		return errors.New("database URL must use the selected CA and TLS verify-full")
-	}
-	if len(query) == 2 {
-		return nil
-	}
-	port, portError := strconv.Atoi(query.Get("port"))
-	if len(query) != 4 || query.Get("hostaddr") != "127.0.0.1" ||
-		len(query["hostaddr"]) != 1 || len(query["port"]) != 1 || portError != nil ||
-		port < 1024 || port > 65535 {
-		return errors.New(
-			"database tunnel must use loopback and a bounded unprivileged port",
-		)
 	}
 	return nil
 }

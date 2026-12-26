@@ -31,23 +31,13 @@ func TestTarget_RejectsUnprotectedConnections(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	tunnelURL := url + "&hostaddr=127.0.0.1&port=15432"
-	if err := target.ValidateMigrationConnection(
-		"qa",
-		target.Context,
-		tunnelURL,
-		"/test/ca.crt",
-	); err != nil {
-		t.Fatalf("operator tunnel rejected: %v", err)
-	}
 	for name, value := range map[string]string{
 		"wrong owner login": strings.Replace(url, "go_document_migrator", "document", 1),
 		"no verification":   strings.Replace(url, "verify-full", "require", 1),
 		"foreign database":  strings.Replace(url, "/document?", "/product?", 1),
 		"unexpected option": url + "&options=-crole=postgres",
 		"foreign host":      strings.Replace(url, target.Host, "other", 1),
-		"foreign tunnel":    url + "&hostaddr=192.0.2.1&port=15432",
-		"privileged tunnel": url + "&hostaddr=127.0.0.1&port=543",
+		"loopback tunnel":   url + "&hostaddr=127.0.0.1&port=15432",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := target.ValidateMigrationConnection(
@@ -62,7 +52,7 @@ func TestTarget_RejectsUnprotectedConnections(t *testing.T) {
 	}
 }
 
-func TestReadTarget_RequiresPrivateStrictEnrollment(t *testing.T) {
+func TestReadTarget_RequiresProtectedStrictEnrollment(t *testing.T) {
 	// given
 	target := Target{
 		Environment:      "disposable",
@@ -86,9 +76,13 @@ func TestReadTarget_RequiresPrivateStrictEnrollment(t *testing.T) {
 	}
 	// when
 	got, err := ReadTarget(path)
+	projected, projectedErr := ReadTarget(secretVolumeFile(t, content, 0o644))
 	// then
 	if err != nil || got != target {
 		t.Fatalf("enrollment=%+v error=%v", got, err)
+	}
+	if projectedErr != nil || projected != target {
+		t.Fatalf("Secret volume enrollment=%+v error=%v", projected, projectedErr)
 	}
 
 	for _, invalid := range []string{"{", "{}", string(content) + "{}", strings.Replace(string(content), "\"context\":", "\"unexpected\":", 1)} {
@@ -105,13 +99,27 @@ func TestReadTarget_RequiresPrivateStrictEnrollment(t *testing.T) {
 			}
 		})
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadTarget(path); err == nil {
-		t.Fatal("public enrollment was accepted")
+	if _, err := ReadTarget(secretVolumeFile(t, content, 0o664)); err == nil {
+		t.Fatal("writable enrollment was accepted")
 	}
 	if _, err := ReadTarget(""); err == nil {
 		t.Fatal("missing enrollment path was accepted")
 	}
+}
+
+// secretVolumeFile links a key to its file the way a Kubernetes Secret volume projects it.
+func secretVolumeFile(t *testing.T, content []byte, mode os.FileMode) string {
+	t.Helper()
+	data := filepath.Join(t.TempDir(), "..data-target.json")
+	if err := os.WriteFile(data, content, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(data, mode); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "target.json")
+	if err := os.Symlink(data, path); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

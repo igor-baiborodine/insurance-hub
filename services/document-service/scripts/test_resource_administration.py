@@ -72,59 +72,6 @@ def test_role_sql_preserves_owner_and_existing_credentials():
     assert "go_document_owner" not in sql
 
 
-def test_protected_file_rejects_public_secret(tmp_path):
-    # given
-    path = tmp_path / "config.json"
-    path.write_text("synthetic-secret")
-    path.chmod(0o644)
-    # when / then
-    with pytest.raises(resources.ResourceError):
-        resources.protected_file(path)
-
-
-def test_local_migration_url_rebases_only_canonical_ca_mount(tmp_path):
-    # given
-    source = tmp_path / "database-url"
-    ca = tmp_path / "ca.crt"
-    source.write_text(
-        "postgresql://go_document_migrator:synthetic@document/document"
-        "?sslmode=verify-full&sslrootcert=/etc/document-admin/migrator/ca.crt"
-    )
-    ca.write_text("synthetic-ca")
-    source.chmod(0o600)
-    ca.chmod(0o600)
-    # when
-    with resources.local_migration_url(source, ca, 15432) as rebased:
-        value = rebased.read_text()
-        mode = rebased.stat().st_mode & 0o777
-        temporary = rebased
-    # then
-    assert value.startswith("postgresql://go_document_migrator:synthetic@document/document?")
-    assert "sslmode=verify-full" in value
-    assert f"sslrootcert={str(ca).replace('/', '%2F')}" in value
-    assert "hostaddr=127.0.0.1" in value
-    assert "port=15432" in value
-    assert mode == 0o600
-    assert not temporary.exists()
-
-
-def test_local_migration_url_rejects_noncanonical_secret_ca_mount(tmp_path):
-    # given
-    source = tmp_path / "database-url"
-    ca = tmp_path / "ca.crt"
-    source.write_text(
-        "postgresql://go_document_migrator:synthetic@document/document"
-        "?sslmode=verify-full&sslrootcert=/unexpected/ca.crt"
-    )
-    source.chmod(0o600)
-    ca.write_text("synthetic-ca")
-    ca.chmod(0o600)
-    # when / then
-    with pytest.raises(resources.ResourceError, match="canonical Secret mount"):
-        with resources.local_migration_url(source, ca, 15432):
-            raise AssertionError("noncanonical credential was accepted")
-
-
 def test_minio_foreign_policy_rejected_before_writes(tmp_path):
     # given
     tmp_path.chmod(0o700)
@@ -688,53 +635,80 @@ def test_wrong_explicit_target_rejected_before_contact(monkeypatch, variable, va
     assert resources.main(["inspect"]) == 1
 
 
-def test_migration_requires_its_own_confirmation_before_target_selection(monkeypatch, tmp_path):
-    # given the former resource confirmation for a schema mutation
-    binary = tmp_path / "migrate"
-    binary.write_text("")
-    for name, setting in operator_inputs("qa").items():
-        monkeypatch.setenv(name, setting)
-    monkeypatch.setenv("DOCUMENT_MIGRATOR", str(binary))
-    monkeypatch.setenv("DOCUMENT_MIGRATION_OPERATION", "migrate")
-    monkeypatch.setenv("DOCUMENT_RESOURCE_CONFIRM", "migrate-qa-document-schema")
-    monkeypatch.delenv("DOCUMENT_MIGRATION_CONFIRM", raising=False)
+@pytest.mark.parametrize(
+    ("table", "history_state", "probed"),
+    [
+        (False, "uninitialized", []),
+        (True, "uninitialized", []),
+        (True, "version=2", ["reader", "writer"]),
+    ],
+    ids=["fresh", "compatible-adoption", "migrated"],
+)
+def test_verify_probes_tables_only_after_migration(monkeypatch, table, history_state, probed):
+    # given an enrolled target before or after its initialization Job
+    state = {"table": table, "historyState": history_state, "roles": []}
+    ready = {"bucket": True, "user": True, "policy": True, "bound": True}
+    probes: list[str] = []
 
-    def forbidden(*_args):
-        raise AssertionError("target selected without confirmation")
+    class Manager:
+        environment = "local-dev"
 
-    monkeypatch.setattr(resources, "resource_target", forbidden)
+        def secret_name(self, component):
+            return component
 
-    # when / then
-    with pytest.raises(resources.ResourceError, match="confirmation"):
-        resources.migration(resources.Commands())
-
-
-def test_migration_target_must_match_the_catalog_before_contact(tmp_path):
-    # given an enrollment marker for another cluster
-    marker = tmp_path / "target.json"
-    marker.write_text(
-        json.dumps(
-            {
-                "environment": "qa",
-                "context": "qa-insurance-hub",
-                "dataNamespace": "qa-data",
-                "cluster": "qa-postgres-other",
+        def secret(self, name):
+            kind = name.removeprefix("minio-")
+            return {
+                "access-key": resources.MINIO_RESOURCES[kind][0].encode(),
+                "secret-key": b"synthetic",
+                "endpoint": b"http://minio",
+                "ca.crt": b"ca",
             }
-        )
+
+        endpoint = "http://minio"
+
+        def connection(self, role, _password, _ca):
+            class Connection:
+                def __enter__(self):
+                    return lambda sql: "document" if "SET ROLE" in sql else role
+
+                def __exit__(self, *_args):
+                    return False
+
+            return Connection()
+
+    class Minio:
+        def inspect(self, _kind):
+            return ready
+
+        def trust(self):
+            return b"ca"
+
+        def verify(self, *_args, **_kwargs):
+            pass
+
+        def verify_writer(self, *_args, **_kwargs):
+            pass
+
+    class JSReport:
+        def inspect(self):
+            return {"template": True}
+
+    monkeypatch.setattr(resources, "inventory", lambda _manager: state)
+    monkeypatch.setattr(resources, "kafka_trust", lambda _manager: (b"ca", True))
+    monkeypatch.setattr(
+        resources,
+        "inputs",
+        lambda *_args, **_kwargs: ({}, dict.fromkeys(resources.ROLES, "synthetic"), b"ca"),
     )
-    marker.chmod(0o600)
-    selected = resources.resource_target(resources.ROOT, "document", operator_inputs("qa"))
+    monkeypatch.setattr(resources, "verify_reader", lambda _connection: probes.append("reader"))
+    monkeypatch.setattr(resources, "verify_writer", lambda _connection: probes.append("writer"))
 
-    class NoContact:
-        def run(self, *_args, **_kwargs):
-            raise AssertionError("wrong target contacted")
+    # when
+    resources.execute_action("verify", Manager(), Minio(), JSReport())
 
-    # when / then
-    with (
-        pytest.raises(resources.ResourceError, match="enrolled platform coordinates"),
-        resources.migration_database_forward(NoContact(), marker, selected),
-    ):
-        pass
+    # then the logins and the owner role are checked, and the tables only once migrated
+    assert probes == probed
 
 
 def test_failed_child_cannot_leak_input(monkeypatch, capsys):

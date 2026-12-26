@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guarded Document PostgreSQL/MinIO administration; never imported by the API.
 
-Run through `make -C services/document-service resource-{inspect,ensure,verify}` or `migration`.
+Run through `make -C services/document-service resource-{inspect,ensure,verify}`.
 The operator selects the target explicitly, and each coordinate must equal the service catalog:
 
     DOCUMENT_RESOURCE_ENV        local-dev or qa
@@ -9,12 +9,14 @@ The operator selects the target explicitly, and each coordinate must equal the s
     DOCUMENT_RESOURCE_SVC_NS     Document workload namespace
     DOCUMENT_RESOURCE_DATA_NS    CloudNativePG and Kafka namespace
     DOCUMENT_RESOURCE_CONFIRM    ensure only: ensure-<environment>-document-resources
-    DOCUMENT_MIGRATION_CONFIRM   migrate only: migrate-<environment>-document-schema
 
 The PostgreSQL, MinIO, JSReport and Kafka coordinates come from the target's
 `resourceAdministration` catalog block, and the managed Secret names follow
 `<environment>-document-<dependency>-<access>-creds`, `<environment>-document-kafka-ca` and
 `<environment>-document-postgres-admin-target`.
+
+The release initialization Job migrates the schema with the enrollment and migrator Secrets.
+`inspect` reports the migration history state without mutation.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -123,113 +125,6 @@ class ResourceError(Exception):
 def require(condition: object, message: str) -> None:
     if not condition:
         raise ResourceError(message)
-
-
-def protected_file(path: Path) -> bytes:
-    require(
-        path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o077 == 0,
-        "protected input must be a regular private file",
-    )
-    require(path.stat().st_size <= 65536, "protected input is too large")
-    return path.read_bytes()
-
-
-@contextmanager
-def local_migration_url(source: Path, ca: Path, port: int):
-    """Rebase only the protected operator copy's CA and loopback tunnel."""
-    try:
-        value = protected_file(source).decode().strip()
-        parsed = urlsplit(value)
-        query = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
-    except (UnicodeDecodeError, ValueError) as error:
-        raise ResourceError("invalid protected migrator credential") from error
-    require(
-        query == [("sslmode", "verify-full"), ("sslrootcert", MIGRATOR_CA_MOUNT)],
-        "migrator credential trust path differs from the canonical Secret mount",
-    )
-    rebased = urlunsplit(
-        parsed._replace(
-            query=urlencode(
-                [
-                    ("sslmode", "verify-full"),
-                    ("sslrootcert", str(ca)),
-                    ("hostaddr", "127.0.0.1"),
-                    ("port", str(port)),
-                ],
-            )
-        )
-    )
-    with tempfile.TemporaryDirectory(prefix="document-migration-") as directory:
-        path = Path(directory) / "database-url"
-        path.write_text(rebased)
-        path.chmod(0o600)
-        yield path
-
-
-@contextmanager
-def migration_database_forward(commands: Commands, target_path: Path, selected: ResourceTarget):
-    target = json.loads(protected_file(target_path))
-    require(
-        target.get("environment") == selected.environment
-        and target.get("context") == selected.context
-        and target.get("dataNamespace") == selected.data_namespace
-        and target.get("cluster") == selected.coordinate("postgresCluster"),
-        "migration target differs from the enrolled platform coordinates",
-    )
-    cluster = json.loads(
-        commands.run(
-            [
-                os.environ.get("KUBECTL", "kubectl"),
-                f"--context={target['context']}",
-                "--request-timeout=15s",
-                "-n",
-                target["dataNamespace"],
-                "get",
-                "cluster.postgresql.cnpg.io",
-                target["cluster"],
-                "-o",
-                "json",
-            ]
-        )
-    )
-    primary = cluster.get("status", {}).get("currentPrimary", "")
-    require(
-        cluster.get("metadata", {}).get("uid") == target.get("clusterUID")
-        and primary
-        and cluster.get("status", {}).get("readyInstances", 0) > 0,
-        "migration database identity/readiness mismatch",
-    )
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    process = subprocess.Popen(
-        [
-            os.environ.get("KUBECTL", "kubectl"),
-            f"--context={target['context']}",
-            "-n",
-            target["dataNamespace"],
-            "port-forward",
-            f"pod/{primary}",
-            f"{port}:5432",
-            "--address=127.0.0.1",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        for _ in range(40):
-            require(process.poll() is None, "migration database forward ended early")
-            with socket.socket() as check:
-                check.settimeout(0.1)
-                if check.connect_ex(("127.0.0.1", port)) == 0:
-                    break
-            time.sleep(0.1)
-        else:
-            raise ResourceError("migration database forward did not become ready")
-        yield port
-    finally:
-        require(terminate_process_group(process, 5), "migration database forward cleanup failed")
 
 
 class Commands:
@@ -1446,10 +1341,7 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
         )
         return
     if action == "verify":
-        require(
-            state["table"] and state["historyState"] == "version=2",
-            "explicit schema initialization/adoption must precede verification",
-        )
+        # The initialization Job migrates after this check; probe tables only once migrated.
         require(kafka_trust_present, "Kafka CA Secret missing")
     target, credentials, ca = inputs(manager, state, create=action == "ensure")
     msecrets = {}
@@ -1525,71 +1417,24 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
                         connection("SET ROLE document; SELECT current_user;") == "document",
                         "migrator owner membership failed",
                     )
-                elif state["table"]:
+                elif state["historyState"] == "version=2":
                     (verify_reader if role == ROLES[0] else verify_writer)(connection)
         minio.verify(msecrets["reader"]["secret-key"].decode(), object_probe=True)
         minio.verify_writer(msecrets["writer"]["secret-key"].decode(), object_probe=True)
     print(f"document-resources: {action} complete for {manager.environment}")
 
 
-def migration(commands: Commands) -> None:
-    binary = Path(os.environ.get("DOCUMENT_MIGRATOR", ""))
-    operation = os.environ.get("DOCUMENT_MIGRATION_OPERATION", "")
-    require(
-        binary.is_absolute() and binary.is_file() and operation in {"migrate", "status", "version"},
-        "explicit migrator binary/operation required",
-    )
-    env = os.environ.get("DOCUMENT_RESOURCE_ENV", "")
-    if operation == "migrate":
-        require(
-            bool(env)
-            and os.environ.get("DOCUMENT_MIGRATION_CONFIRM") == f"migrate-{env}-document-schema",
-            "schema mutation confirmation missing",
-        )
-    selected = resource_target(ROOT, "document", os.environ)
-    paths = {
-        flag: Path(os.environ.get(setting, ""))
-        for flag, setting in (
-            ("target-file", "DOCUMENT_MIGRATION_TARGET_FILE"),
-            ("database-url-file", "DOCUMENT_MIGRATION_URL_FILE"),
-            ("ca-file", "DOCUMENT_MIGRATION_CA_FILE"),
-        )
-    }
-    for path in paths.values():
-        protected_file(path)
-    with (
-        migration_database_forward(commands, paths["target-file"], selected) as port,
-        local_migration_url(paths["database-url-file"], paths["ca-file"], port) as url,
-    ):
-        args = [
-            str(binary),
-            "--operation",
-            operation,
-            "--environment",
-            selected.environment,
-            "--context",
-            selected.context,
-        ]
-        effective_paths = {**paths, "database-url-file": url}
-        for flag, path in effective_paths.items():
-            args += [f"--{flag}", str(path)]
-        print(commands.run(args, timeout_cap=180))
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("inspect", "ensure", "verify", "migration"))
+    parser.add_argument("action", choices=("inspect", "ensure", "verify"))
     args = parser.parse_args(argv)
     commands = Commands()
     try:
-        if args.action == "migration":
-            migration(commands)
-        else:
-            if args.action == "ensure":
-                require_resource_confirmation("document", "ensure", os.environ)
-            manager = Kubernetes(resource_target(ROOT, "document", os.environ), commands)
-            with manager.minio() as minio, manager.jsreport() as jsreport:
-                execute_action(args.action, manager, minio, jsreport)
+        if args.action == "ensure":
+            require_resource_confirmation("document", "ensure", os.environ)
+        manager = Kubernetes(resource_target(ROOT, "document", os.environ), commands)
+        with manager.minio() as minio, manager.jsreport() as jsreport:
+            execute_action(args.action, manager, minio, jsreport)
         return 0
     except ResourceError, OSError, ValueError, KeyError, TypeError:
         print(

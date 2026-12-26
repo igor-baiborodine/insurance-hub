@@ -196,6 +196,16 @@
       "releaseTargets": [
         "qa"
       ],
+      "administration": {
+        "assets": {
+          "migration": "services/document-service/internal/administration/migrations/00001_document.sql",
+          "writer-migration": "services/document-service/internal/administration/migrations/00002_document_writer.sql"
+        },
+        "maxMigrationSeconds": 180,
+        "minimumJobReserveSeconds": 60,
+        "jobDeadlineSeconds": 300,
+        "migrationContainer": "migrate"
+      },
       "deploymentTargets": {
         "local-dev": {
           "mode": "direct",
@@ -203,6 +213,15 @@
           "namespace": "local-dev-all",
           "dataNamespace": "local-dev-all",
           "overlay": "k8s/overlays/local-dev/svc/document",
+          "initialization": {
+            "overlay": "k8s/overlays/local-dev/svc/document/administration",
+            "jobName": "local-dev-document-init",
+            "migrationTimeout": "120s",
+            "targetRevision": "1",
+            "credentialRevision": "1",
+            "attempt": 1,
+            "waitSeconds": 420
+          },
           "kindCluster": "local-dev-insurance-hub",
           "resourceAdministration": {
             "postgresCluster": "local-dev-postgres-document",
@@ -221,11 +240,21 @@
           "namespace": "qa-svc",
           "dataNamespace": "qa-data",
           "overlay": "k8s/overlays/qa/svc/document",
+          "initialization": {
+            "overlay": "k8s/overlays/qa/svc/document/administration",
+            "jobName": "qa-document-init",
+            "migrationTimeout": "120s",
+            "targetRevision": "1",
+            "credentialRevision": "1",
+            "attempt": 1,
+            "waitSeconds": 420
+          },
           "flux": {
             "namespace": "flux-system",
             "sourcePrefix": "qa-document-release",
             "apiName": "qa-document-api",
             "bundle": "k8s/flux/qa/releases/document/release.yaml",
+            "initializationTimeout": "6m",
             "apiTimeout": "5m",
             "runtimeVersionVariable": "DOCUMENT_SERVICE_VERSION"
           },

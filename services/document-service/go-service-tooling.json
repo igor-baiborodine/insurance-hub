@@ -63,6 +63,12 @@
         "output": "/out/document-service",
         "destination": "/document-service",
         "mode": "0555"
+      },
+      {
+        "package": "./cmd/migrate",
+        "output": "/out/document-migrate",
+        "destination": "/document-migrate",
+        "mode": "0555"
       }
     ],
     "runtimeCopies": [],

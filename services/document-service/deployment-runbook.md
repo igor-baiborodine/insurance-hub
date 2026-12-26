@@ -55,6 +55,15 @@ make go-svc-image-check SVC_NAME=document
 make go-svc-deploy-smoke SVC_NAME=document
 ```
 
+The check rejects a shared QA activation of Document, an API owner that does not depend on its own
+release's initialization, and a placeholder or unpinned release. The one exception is the bundle
+prepared before Document declared initialization: one source and its API owner, with no
+prerequisite. The first initialized release replaces it. The check also verifies each
+`administration` overlay: one `<environment>-document-init` Job that runs only `/document-migrate`
+with the enrollment and migrator Secrets, and a NetworkPolicy that selects only the Job's Pods,
+admits no ingress and allows egress only to DNS and the environment's Document CNPG Pods on port
+5432.
+
 The disposable smoke creates and removes one labeled namespace in the configured local Kind
 cluster. It loads the exact source-derived image, starts owned PostgreSQL and MinIO fixtures,
 creates only synthetic `SYN-362` rows/object and reader credentials, and checks exact private
@@ -175,8 +184,8 @@ objects and reconciliation state before deciding the next separately authorized 
 Keep the following coordinates and exact candidate identity in one shell. The Go deployment owner
 loads the image and applies only the Go ConfigMap, Deployment, two Services and NetworkPolicy. It
 does not quiesce Java or reconcile the gateway and therefore is not, by itself, an authority
-handover. Reader and writer Secrets, Kafka trust and the explicit migration/resource sequence must
-already exist:
+handover. Resource administration must already have published the enrollment, the reader,
+migrator and writer Secrets and Kafka trust:
 
 ```sh
 export DEPLOY_ENV=local-dev
@@ -190,6 +199,12 @@ make go-svc-image-load SVC_NAME=document
 make go-svc-deploy SVC_NAME=document
 make go-svc-deploy-verify SVC_NAME=document
 ```
+
+`go-svc-deploy` initializes before it rolls the API. It runs `resource-verify`, then applies the
+Job and its egress policy under one `-<release>-a<attempt>` suffix and waits for the Job. The
+migration is a no-op on a migrated schema. `resource-verify` and `resource-inspect` must then
+report a migrated target (`historyState` `version=2`) before the API Deployment is applied. A
+failed Job is retained and stops the deployment, so the previous Pod keeps serving.
 
 For a local-dev replacement, capture the current Go image before preflight and declare it until
 the replacement is applied:
@@ -255,11 +270,15 @@ Java.
 ## QA release and verification
 
 QA is owned by Document's release bundle, `k8s/flux/qa/releases/document/release.yaml`, which the
-`flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full commit and
-the stable `qa-document-api` owner for `./k8s/overlays/qa/svc/document`, with the image pinned as
-`document-api:<semver>@sha256:<digest>` and pull policy `IfNotPresent`. Document has no catalog
-initialization owner. Merging a change to `main` does not change QA; only a new bundle does. Do not
-apply the QA overlay directly. Every bundle document records two revisions:
+`flux-system` Kustomization applies. Each release adds a GitRepository pinned to a full commit and
+an initialization owner `qa-document-init-<identity>-a<attempt>` for
+`./k8s/overlays/qa/svc/document/administration`. The owner runs the target-guarded migrator with
+`backoffLimit: 0` under the Job egress policy. The stable `qa-document-api` owner for
+`./k8s/overlays/qa/svc/document` depends on that exact attempt, and earlier sources and
+initialization owners stay in the bundle. Both owners pin the image as
+`document-api:<semver>@sha256:<digest>` with pull policy `IfNotPresent`. Merging a change to `main`
+does not change QA; only a new bundle does. Do not apply the QA overlay directly. Every bundle
+document records two revisions:
 
 - **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
   It identifies the executable. `DOCUMENT_SERVICE_VERSION`, and so `SERVICE_VERSION`, the version
@@ -307,9 +326,25 @@ make go-svc-deploy-verify SVC_NAME=document
 ```
 
 Stop if the selected context, namespaces, configuration revision, digest, Pod image ID, runtime
-version, rendered inventory or legacy separation differs. Normal recovery reverts
-`k8s/flux/qa/releases/document/release.yaml` to the last verified bundle through a reviewed pull
-request; never patch QA or restore Java. Suspending the shared owner and removing the exact Java
+version, rendered inventory or legacy separation differs. In QA, never patch the workload or delete
+a Job:
+
+- **Failed initialization.** The Job is retained, `qa-document-api` keeps waiting and the previous
+  Pod keeps serving. Inspect the Job's status and logs, correct the cause, increment the reviewed
+  release attempt and publish a new bundle. Never point the stable API owner at an incomplete
+  attempt.
+- **Failed API reconciliation after successful initialization, or a failed promotion.** Prepare a
+  reviewed pull request that restores `k8s/flux/qa/releases/document/release.yaml` to the last
+  verified bundle, and run `make go-svc-deploy-check SVC_NAME=document` before publishing it.
+  After Flux applies it, run [Observe QA](#observe-qa) with that bundle's revisions and digest.
+
+```sh
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-document-api -o yaml
+kubectl --context qa-insurance-hub -n flux-system get kustomization | grep qa-document-init
+kubectl --context qa-insurance-hub -n qa-svc get job -l app.kubernetes.io/name=document-init
+```
+
+Never restore Java. Suspending the shared owner and removing the exact Java
 retirement candidate are allowed only inside the separately authorized bounded retirement sequence
 above.
 
@@ -318,13 +353,14 @@ above.
 The [manifest-only promotion](../../docs/go-implementation/kubernetes-deployment.md#manifest-only-promotion) section of the Kubernetes deployment guide explains when this path applies, its
 inputs, its stop conditions and its identity outcome. The commands below are this service's own.
 
-Use this when a reviewed change merged to `main` touches only Document manifests, and the published
-image is still the intended executable. The promotion advances the configuration revision to the
+Use this when a reviewed change merged to `main` touches only Document manifests or initialization
+configuration, and the published image is still the intended executable. The promotion advances the configuration revision to the
 later commit, and keeps the published version, digest and runtime version. No image is built.
 
 Start from a clean checkout at the canonical commit that owns the desired manifests. Take
 `images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
-`qa-document-api` in `k8s/flux/qa/releases/document/release.yaml`. Then run the stop checks:
+`qa-document-api` in `k8s/flux/qa/releases/document/release.yaml`. Its source GitRepository and
+initialization owner must carry the same `insurance-hub.io/image-digest`. Then run the stop checks:
 
 ```sh
 git fetch origin main
@@ -371,15 +407,20 @@ make go-svc-deploy-check SVC_NAME=document
 
 Require all of the following before proposing the bundle:
 
-- the bundle holds exactly one GitRepository and `qa-document-api`, with no `dependsOn`;
-- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+- the new GitRepository `spec.ref.commit` and every new `insurance-hub.io/source-revision` equal
   `source_commit`;
-- every `insurance-hub.io/image-source-revision` equals `image_source`;
-- the image keeps `image_digest`, with `release_version` as its tag;
-- `DOCUMENT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+- every new `insurance-hub.io/image-source-revision` equals `image_source`;
+- the initialization and API images keep `image_digest`, and the API image keeps
+  `release_version` as its tag;
+- the asset hashes match both migrations at `source_commit`;
+- `DOCUMENT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
+- `qa-document-api` depends on the new initialization owner;
+- earlier sources and initialization owners remain byte-equivalent.
 
 Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
-authorized QA activation. After Flux applies it, run [Observe QA](#observe-qa) with
+authorized QA activation. After Flux applies it, the new initialization Job reruns against the
+existing QA database and reports `version=2` with no new migration. Then run
+[Observe QA](#observe-qa) with
 `DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
 The digest and runtime version must be unchanged, and `qa-document-api` must report
 `source_commit` as its `lastAppliedRevision`.
@@ -569,9 +610,9 @@ It creates the following environment-prefixed Secrets in the selected service na
 
 | Secret suffix after environment prefix | Contents and purpose |
 | --- | --- |
-| `document-postgres-admin-target` | `target.json`: protected environment/context/namespaces/database/host/cluster UID/instance UUID enrollment |
+| `document-postgres-admin-target` | `target.json`: protected environment/context/namespaces/database/host/cluster UID/instance UUID enrollment, mounted only by the initialization Job |
 | `document-postgres-reader-creds` | `database-url`, `ca.crt`: verify-full read login and public CNPG trust |
-| `document-postgres-migrator-creds` | `database-url`, `ca.crt`: administrative login and trust, never mounted in the API |
+| `document-postgres-migrator-creds` | `database-url`, `ca.crt`: administrative login and trust, mounted only by the initialization Job |
 | `document-postgres-writer-creds` | `database-url`, `ca.crt`: verify-full INSERT/sequence-USAGE login for generation only |
 | `document-minio-reader-creds` | `access-key`, `secret-key`, `endpoint`, `ca.crt`: separate read identity and QA public trust (empty CA for accepted local-dev HTTP) |
 | `document-minio-writer-creds` | `access-key`, `secret-key`, `endpoint`, `ca.crt`: separate `policies/*` upload identity and the same explicit trust |
@@ -587,71 +628,45 @@ must be inspected before rerunning.
 
 ### Fresh schema initialization and compatible adoption
 
-Build the administrative binary using the module owner:
+The release initialization Job migrates the schema with the enrollment and migrator Secrets:
+`<environment>-document-postgres-admin-target` and `<environment>-document-postgres-migrator-creds`,
+each mounted read-only under `/etc/document-admin`. `resource-inspect` reports the migration
+history read-only as `postgres.historyState`: `uninitialized`, `pending`, `version=1` or
+`version=2`.
 
-```sh
-make -C services/document-service build-migrator
-export DOCUMENT_MIGRATOR="$PWD/services/document-service/.tools/document-migrate"
-```
+For a fresh installation, infrastructure and resource ensure must already exist. The first
+deployment's `<environment>-document-init-<release>-a<attempt>` Job creates the accepted nullable
+bytea/policy-number table and increment-1 sequence as `document`, records Goose versions 1 and 2,
+grants reader SELECT, and grants the separate writer INSERT plus sequence USAGE before the API
+rolls. `resource-inspect` then reports `version=2`.
 
-Using the protected operator Secret-export channel, place `target.json`, the migrator
-`database-url`, and `ca.crt` in separate private regular files under a mode-0700 directory. Do not
-print or retain these values as ordinary operational evidence. Each file must be mode 0600. Keep
-the `DOCUMENT_RESOURCE_*` target inputs from the previous section exported: the migration checks
-them and the enrollment marker against the catalog before it opens the database tunnel. Export
-the file paths:
+For populated compatible storage without history, the same Job adopts it. It validates the complete
+table/column/constraint/index/owner, sequence shape/progress and history before Goose can write.
+Under the bounded Document advisory lock, adoption briefly holds a table lock against concurrent
+inserts for sequence safety validation. The migrator never calls nextval/setval on that sequence;
+it checks safety against existing IDs rather than computing a replacement position from them.
+Compatible data, duplicates, IDs, bytes and sequence progress are preserved; partial/foreign schema,
+unsafe/exhausted sequence and history drift fail the Job. On a migrated schema the Job is a no-op
+that restores the reader grants and reports `version=2`. Writer object grants remain owned by the
+immutable version-2 migration. Applied SQL is immutable; use forward migrations for later changes.
+No down/reset, reseeding or ownership transfer exists.
 
-```sh
-export DOCUMENT_MIGRATION_TARGET_FILE=/protected/document-migration/target.json
-export DOCUMENT_MIGRATION_URL_FILE=/protected/document-migration/database-url
-export DOCUMENT_MIGRATION_CA_FILE=/protected/document-migration/ca.crt
-export DOCUMENT_MIGRATION_OPERATION=status
-make -C services/document-service migration
-export DOCUMENT_MIGRATION_OPERATION=version
-make -C services/document-service migration
-```
+A refused Job changes nothing. A failed first migration may leave Goose's `pending` history, which
+the next attempt continues. A failed Job is retained and stops the deployment, so the previous Pod
+keeps serving. Read the retained Job's logs, fix the reported cause and redeploy; never repair
+history by hand. All three PostgreSQL Secrets and the enrollment must exist before a QA release
+merges.
 
-Status/version are genuinely read-only, including before Goose exists. Status distinguishes
-`uninitialized`, `unmanaged`, `pending`, `version=1` and `version=2`; version reports
-`uninitialized`, `0`, `1` or `2`.
-An unmanaged compatible schema has no recorded migration version yet. Neither command initializes
-history, advances a sequence, creates objects or repairs state. An incompatible schema is an error.
-
-For a fresh installation, infrastructure and resource ensure must already exist; Java is not
-needed to initialize the schema. The explicit operation creates the accepted nullable bytea/
-policy-number table and increment-1 Hibernate sequence as `document`, records Goose versions 1 and
-2, grants reader SELECT, and grants the separate writer INSERT plus sequence USAGE:
-
-```sh
-export DOCUMENT_MIGRATION_OPERATION=migrate
-export DOCUMENT_MIGRATION_CONFIRM="migrate-${DOCUMENT_RESOURCE_ENV}-document-schema"
-make -C services/document-service migration
-unset DOCUMENT_MIGRATION_CONFIRM
-export DOCUMENT_MIGRATION_OPERATION=status
-make -C services/document-service migration
-```
-
-For populated Java-owned storage, use the same command. It validates the complete table/column/
-constraint/index/owner, sequence shape/progress and history before Goose can write. Under the
-bounded Document advisory lock, adoption briefly holds a table lock against Java inserts for
-sequence safety validation. Java's unpooled increment-1 nextval may advance naturally; the migrator
-never calls nextval/setval on that sequence. It checks safety against existing IDs rather than
-computing a replacement position from them. Compatible data, duplicates, IDs, bytes and sequence
-progress are preserved; partial/foreign schema, unsafe/exhausted sequence and history drift fail.
-Reader grants can be restored by repeating the operation. Writer object grants remain owned by the
-immutable version-2 migration. A failed or uncertain command needs
-read-only status/catalog inspection before retry. Applied SQL is immutable; use forward migrations
-for later changes. No down/reset, reseeding, Java startup dependency or ownership transfer exists.
-
-The overall migration defaults to 120s (maximum 180s), advisory acquisition is bounded at 30s,
-connection setup at 5s and lock/session queries are bounded. Cleanup has a separate 5s budget.
-Private input validation happens before a connection. Errors expose safe classifications rather
-than credentials, SQL or raw dependency errors. Shared QA operations require their own scope and
-must not bypass Flux workload ownership; these commands do not deploy or change normal traffic.
+The Job passes the catalog's migration timeout (120s, at most 180s) under a 300 s deadline with
+`backoffLimit: 0`. Advisory acquisition is bounded at 30s, connection setup at 5s and lock/session
+queries are bounded. Cleanup has a separate 5s budget. Private input validation happens before a
+connection. Errors expose safe classifications rather than credentials, SQL or raw dependency
+errors.
 
 ### Verification and focused disposable smoke
 
-After explicit migration, verification accepts an empty metadata table and tests actual reader and
+Before the initialization Job, verification checks the logins and the owner-role assumption but
+not the tables. After it, verification accepts an empty metadata table and tests actual reader and
 writer logins, required grants, owner-role assumption and SQLSTATE 42501 denials. PostgreSQL forbidden-operation
 probes always roll back and never call nextval; unexpected privileges fail verification. MinIO
 verification authenticates the separate read identity, checks the exact policy and private bucket,

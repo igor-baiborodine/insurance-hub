@@ -147,8 +147,7 @@ Each mutation requires an exact value, checked before target selection and any c
 
 For example, `PAYMENT_RESOURCE_CONFIRM=ensure-qa-payment-resources` or
 `DASHBOARD_RESOURCE_CONFIRM=rotate-local-dev-dashboard-resources`. `require_resource_confirmation`
-implements the check, so a value for another operation or environment is rejected. A schema
-migration uses its own variable, `<SERVICE>_MIGRATION_CONFIRM=migrate-<environment>-<service>-schema`.
+implements the check, so a value for another operation or environment is rejected.
 
 ## Naming
 
@@ -285,15 +284,10 @@ binding or credential.
 ## Schema migration and seed data
 
 Schema migration and seed data run outside resource administration, after it has prepared the
-roles and Secrets:
-
-- **Document:** a service-local `migration` target. It runs the checkout's
-  migrator through an owned port-forward to the enrolled database, with
-  `<SERVICE>_MIGRATION_OPERATION` and, for `migrate`, `<SERVICE>_MIGRATION_CONFIRM`.
-- **Payment, Policy, Pricing and Product:** migration runs as the initialization Job of the service's
-  release, followed by the seed for Pricing and Product. The Job uses the enrollment and migrator
-  Secrets, and the seeder Secret where it seeds, that resource administration publishes.
-  `resource-inspect` reports the migration state read-only.
+roles and Secrets. For Document, Payment, Policy, Pricing and Product, migration runs as the
+initialization Job of the service's release, followed by the seed for Pricing and Product. The Job
+uses the enrollment and migrator Secrets, and the seeder Secret where it seeds, that resource
+administration publishes. `resource-inspect` reports the migration state read-only.
 
 ## Focused tests
 
