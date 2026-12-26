@@ -54,6 +54,12 @@ spec:
             - name: kafka-ca
               mountPath: /etc/document-service/kafka
               readOnly: true
+            - name: postgres-ca
+              mountPath: /etc/document-service/postgres
+              readOnly: true
+            - name: minio-ca
+              mountPath: /etc/document-service/minio
+              readOnly: true
       volumes:
         - name: postgres-ca
           secret:

@@ -23,12 +23,7 @@ configMapGenerator:
       - SERVICE_VERSION=${POLICY_SEARCH_SERVICE_VERSION}
       - ELASTICSEARCH_URL=https://qa-elasticsearch-es-http.qa-data.svc:9200
       - ELASTICSEARCH_CA_FILE=/etc/policy-search/elasticsearch/ca.crt
-      - EVENT_WORKERS_ENABLED=true
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
-      - KAFKA_GROUP=policy-search-service
-      - KAFKA_REGISTERED_TOPIC=policy-registered
-      - KAFKA_TERMINATED_TOPIC=policy-terminated
-      - KAFKA_CA_FILE=/etc/policy-search/kafka/ca.crt
 patches:
   - path: deployment-patch.yaml
     target:

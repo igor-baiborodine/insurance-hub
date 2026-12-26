@@ -39,4 +39,8 @@ configMapGenerator:
       - ELASTICSEARCH_INDEX=policy-views
       - ELASTICSEARCH_TIMEOUT=5s
       - STARTUP_TIMEOUT=10s
-      - EVENT_WORKERS_ENABLED=false
+      - EVENT_WORKERS_ENABLED=true
+      - KAFKA_GROUP=policy-search-service
+      - KAFKA_REGISTERED_TOPIC=policy-registered
+      - KAFKA_TERMINATED_TOPIC=policy-terminated
+      - KAFKA_CA_FILE=/etc/policy-search/kafka/ca.crt

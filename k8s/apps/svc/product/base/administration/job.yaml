@@ -47,13 +47,6 @@ spec:
             capabilities:
               drop:
                 - ALL
-          volumeMounts:
-            - name: target
-              mountPath: /etc/product-admin/target
-              readOnly: true
-            - name: migrator
-              mountPath: /etc/product-admin/migrator
-              readOnly: true
           resources:
             requests:
               cpu: 25m
@@ -80,13 +73,6 @@ spec:
             capabilities:
               drop:
                 - ALL
-          volumeMounts:
-            - name: target
-              mountPath: /etc/product-admin/target
-              readOnly: true
-            - name: seeder
-              mountPath: /etc/product-admin/seeder
-              readOnly: true
           resources:
             requests:
               cpu: 25m
@@ -94,26 +80,3 @@ spec:
             limits:
               cpu: 200m
               memory: 128Mi
-      volumes:
-        - name: target
-          secret:
-            secretName: product-postgres-admin-target
-            items:
-              - key: target.json
-                path: target.json
-        - name: migrator
-          secret:
-            secretName: product-postgres-migrator-creds
-            items:
-              - key: database-url
-                path: database-url
-              - key: ca.crt
-                path: ca.crt
-        - name: seeder
-          secret:
-            secretName: product-postgres-seeder-creds
-            items:
-              - key: database-url
-                path: database-url
-              - key: ca.crt
-                path: ca.crt

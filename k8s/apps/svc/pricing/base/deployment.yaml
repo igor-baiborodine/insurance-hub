@@ -59,11 +59,6 @@ spec:
               containerPort: 8081
               protocol: TCP
           env:
-            - name: PRICING_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: pricing-postgres-reader-creds
-                  key: database-url
             - name: SERVICE_INSTANCE_ID
               valueFrom:
                 fieldRef:
@@ -72,10 +67,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: pricing-config
-          volumeMounts:
-            - name: postgres-ca
-              mountPath: /etc/pricing-service/postgres
-              readOnly: true
           resources:
             requests:
               cpu: 50m
@@ -107,10 +98,3 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 2
-      volumes:
-        - name: postgres-ca
-          secret:
-            secretName: pricing-postgres-reader-creds
-            items:
-              - key: ca.crt
-                path: ca.crt

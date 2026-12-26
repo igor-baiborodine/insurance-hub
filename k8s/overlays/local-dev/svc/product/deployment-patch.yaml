@@ -17,6 +17,10 @@ spec:
                 secretKeyRef:
                   name: local-dev-product-postgres-reader-creds
                   key: database-url
+          volumeMounts:
+            - name: postgres-ca
+              mountPath: /etc/product-service/postgres
+              readOnly: true
       volumes:
         - name: postgres-ca
           secret:

@@ -231,7 +231,6 @@ class Kubernetes:
         self.cluster = target.coordinate("postgresCluster")
         self.ca_name = f"{self.cluster}-ca"
         self.hostname = target.coordinate("postgresHost")
-        self.kafka_cluster = target.coordinate("kafkaCluster")
         self.kafka_public_ca_secret = target.coordinate("kafkaPublicCASecret")
         self.kafka_ca_secret = target.trust_secret("kafka")
         self.target_secret = target.enrollment_secret()

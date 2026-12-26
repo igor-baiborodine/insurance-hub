@@ -39,5 +39,8 @@ configMapGenerator:
       - ELASTICSEARCH_INDEX=policy_stats
       - ELASTICSEARCH_TIMEOUT=5s
       - STARTUP_TIMEOUT=10s
-      - EVENT_WORKERS_ENABLED=false
+      - EVENT_WORKERS_ENABLED=true
+      - KAFKA_GROUP=dashboard-service
+      - KAFKA_REGISTERED_TOPIC=policy-registered
+      - KAFKA_CA_FILE=/etc/dashboard/kafka/ca.crt
       - SALES_TRENDS_TIME_ZONE=GMT

@@ -15,6 +15,13 @@ spec:
             - --database-url-file=/etc/product-admin/migrator/database-url
             - --ca-file=/etc/product-admin/migrator/ca.crt
             - --timeout=${MIGRATION_TIMEOUT}
+          volumeMounts:
+            - name: target
+              mountPath: /etc/product-admin/target
+              readOnly: true
+            - name: migrator
+              mountPath: /etc/product-admin/migrator
+              readOnly: true
       containers:
         - name: seed
           args:
@@ -24,13 +31,33 @@ spec:
             - --catalog-file=/usr/share/insurance-hub/product/catalogs/base.json
             - --database-url-file=/etc/product-admin/seeder/database-url
             - --ca-file=/etc/product-admin/seeder/ca.crt
+          volumeMounts:
+            - name: target
+              mountPath: /etc/product-admin/target
+              readOnly: true
+            - name: seeder
+              mountPath: /etc/product-admin/seeder
+              readOnly: true
       volumes:
         - name: target
           secret:
             secretName: qa-product-postgres-admin-target
+            items:
+              - key: target.json
+                path: target.json
         - name: migrator
           secret:
             secretName: qa-product-postgres-migrator-creds
+            items:
+              - key: database-url
+                path: database-url
+              - key: ca.crt
+                path: ca.crt
         - name: seeder
           secret:
             secretName: qa-product-postgres-seeder-creds
+            items:
+              - key: database-url
+                path: database-url
+              - key: ca.crt
+                path: ca.crt

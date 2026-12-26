@@ -47,4 +47,7 @@ configMapGenerator:
       - DOCUMENT_RESPONSE_MAX_BYTES=16777216
       - HTTP_RESPONSE_MAX_BYTES=25165824
       - DOCUMENT_MAX_CONCURRENT_LOOKUPS=2
-      - EVENT_WORKERS_ENABLED=false
+      - EVENT_WORKERS_ENABLED=true
+      - KAFKA_GROUP=document-service
+      - KAFKA_REGISTERED_TOPIC=policy-registered
+      - KAFKA_CA_FILE=/etc/document-service/kafka/ca.crt
