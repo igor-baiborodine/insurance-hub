@@ -39,7 +39,7 @@ Product and Pricing over private gRPC (see [Provider access](#provider-access)).
 | Target | Context | Namespace | Owner |
 | --- | --- | --- | --- |
 | local-dev | `kind-local-dev-insurance-hub` | `local-dev-all` | Guarded direct deployment into Kind cluster `local-dev-insurance-hub` |
-| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-policy-api` from the release bundle `k8s/flux/qa/releases/policy/release.yaml`, pinned to a full commit |
+| QA | `qa-insurance-hub` | `qa-svc` | `flux-system/qa-policy-api` from the release bundle `k8s/flux/qa/releases/policy/release.yaml`, pinned to a full commit, after its release-specific initialization succeeds |
 
 Use the companion [observability runbook](observability-runbook.md) for Policy monitoring assets,
 alerts and incident investigation, including delayed publication and stalled consumers.
@@ -56,8 +56,11 @@ make go-svc-deploy-render SVC_NAME=policy DEPLOY_ENV=qa
 
 The QA overlay commits `${POLICY_SERVICE_VERSION}` as its image tag and runtime version; the
 release bundle supplies the value with the published tag and digest. The check rejects a shared QA
-activation of Policy, a bundle without exactly one source and its API owner, and a placeholder or
-unpinned release. Local-dev requires an explicit, source-matched image to perform operations. For
+activation of Policy, an API owner that does not depend on its own release's initialization, and a
+placeholder or unpinned release. It also checks each `administration` overlay: one
+`<environment>-policy-init` Job that runs only `/policy-migrate` with the enrollment and migrator
+Secrets, and a NetworkPolicy that selects only the Job's Pods, admits no ingress and allows egress
+only to DNS and the environment's Policy CNPG Pods on port 5432. Local-dev requires an explicit, source-matched image to perform operations. For
 disposable qualification, build a local image as below, then run
 `make go-svc-deploy-smoke SVC_NAME=policy` with the selected image and source revision exported.
 The smoke scopes its writes to one labeled Kind namespace and removes that namespace afterward.
@@ -96,13 +99,23 @@ make go-svc-deploy-status SVC_NAME=policy
 make go-svc-deploy-verify SVC_NAME=policy
 ```
 
+`go-svc-deploy` initializes before it rolls the API. It runs `resource-verify`, then applies the
+Job and its egress policy under one `-<release>-a<attempt>` suffix and waits for the Job. The
+migration is a no-op on a migrated schema. `resource-verify` and `resource-inspect` must then
+report an enrolled, migrated target before the API Deployment is applied. A failed Job is retained
+and stops the deployment, so the previous Pod keeps serving.
+
 ## Flux-owned QA
 
 QA is owned by Policy's release bundle, `k8s/flux/qa/releases/policy/release.yaml`, which the
-`flux-system` Kustomization applies. The bundle holds one GitRepository pinned to a full commit and
-the stable `qa-policy-api` owner for `./k8s/overlays/qa/svc/policy`, with the image pinned as
-`<registry>:<version>@<digest>` and pull policy `IfNotPresent`. Merging a change to `main` does not
-change QA; only a new bundle does. Every bundle document records two revisions:
+`flux-system` Kustomization applies. Each release adds a GitRepository pinned to a full commit and
+an initialization owner `qa-policy-init-<identity>-a<attempt>` for
+`./k8s/overlays/qa/svc/policy/administration`. The owner runs the target-guarded migrator with
+`backoffLimit: 0` under the Job egress policy. The stable `qa-policy-api` owner for
+`./k8s/overlays/qa/svc/policy` depends on that exact attempt, and earlier sources and
+initialization owners stay in the bundle. Both owners pin the image as
+`<registry>:<version>@<digest>` with pull policy `IfNotPresent`. Merging a change to `main` does
+not change QA; only a new bundle does. Every bundle document records two revisions:
 
 - **Image source revision** (`insurance-hub.io/image-source-revision`, the image's OCI revision).
   It identifies the executable. `POLICY_SERVICE_VERSION`, and so `SERVICE_VERSION`, the version
@@ -164,13 +177,15 @@ carry the same digest, and require it to match the ready Pod image ID.
 The [manifest-only promotion](../../docs/go-implementation/kubernetes-deployment.md#manifest-only-promotion) section of the Kubernetes deployment guide explains when this path applies, its
 inputs, its stop conditions and its identity outcome. The commands below are this service's own.
 
-Use this when a reviewed change merged to `main` touches only Policy manifests, and the published
-image is still the intended executable. The promotion advances the configuration revision to the
+Use this when a reviewed change merged to `main` touches only Policy manifests or initialization
+configuration, and the published image is still the intended executable. The promotion advances the configuration revision to the
 later commit, and keeps the published version, digest and runtime version. No image is built.
 
 Start from a clean checkout at the canonical commit that owns the desired manifests. Take
 `images[0].newTag`, `images[0].digest` and `insurance-hub.io/image-source-revision` from
-`qa-policy-api` in `k8s/flux/qa/releases/policy/release.yaml`. Then run the stop checks:
+`qa-policy-api` in `k8s/flux/qa/releases/policy/release.yaml`. Its source GitRepository and
+initialization owner must carry the same `insurance-hub.io/image-digest`. Then run the stop
+checks:
 
 ```bash
 git fetch origin main
@@ -216,16 +231,21 @@ make go-svc-deploy-check SVC_NAME=policy
 
 Require all of the following before proposing the bundle:
 
-- the bundle holds exactly one GitRepository and `qa-policy-api`, with no `dependsOn`;
-- the GitRepository `spec.ref.commit` and every `insurance-hub.io/source-revision` equal
+- the new GitRepository `spec.ref.commit` and every new `insurance-hub.io/source-revision` equal
   `source_commit`;
-- every `insurance-hub.io/image-source-revision` equals `image_source`;
-- the image keeps `image_digest`, with `release_version` as its tag;
-- `POLICY_SERVICE_VERSION` is `git-<first 12 hex of image_source>`.
+- every new `insurance-hub.io/image-source-revision` equals `image_source`;
+- the initialization and API images keep `image_digest`, and the API image keeps
+  `release_version` as its tag;
+- the asset hash matches the migration at `source_commit`;
+- `POLICY_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
+- `qa-policy-api` depends on the new initialization owner;
+- earlier sources and initialization owners remain byte-equivalent.
 
 Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
-authorized QA activation. After Flux applies it, run [Observe QA](#observe-qa) with
-`DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
+authorized QA activation. After Flux applies it, the new initialization Job reruns against the
+existing QA database and reports `version=1` with no new migration. Then run
+[Observe QA](#observe-qa) with `DEPLOY_SOURCE_REVISION="$source_commit"` and
+`DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
 The digest and runtime version must be unchanged, and `qa-policy-api` must report `source_commit`
 as its `lastAppliedRevision`.
 
@@ -275,13 +295,21 @@ with the same coordinates and image selection scales only the Go Deployment to z
 Redeploy the approved previous Go image by selecting its full source revision and tag and
 rerunning the direct deployment steps.
 
-If a QA release or promotion fails, prepare a reviewed pull request that reverts
-`k8s/flux/qa/releases/policy/release.yaml` to the last verified bundle, and run
-`make go-svc-deploy-check SVC_NAME=policy` before publishing it. After Flux applies it, run
+In QA, never patch the workload or delete a Job:
+
+- **Failed initialization.** The Job is retained, `qa-policy-api` keeps waiting and the previous
+  Pod keeps serving. Inspect the Job's status and logs, correct the cause, increment the reviewed
+  release attempt and publish a new bundle. Never point the stable API owner at an incomplete
+  attempt.
+- **Failed API reconciliation after successful initialization, or a failed promotion.** Prepare a
+  reviewed pull request that restores `k8s/flux/qa/releases/policy/release.yaml` to the last
+  verified bundle, and run `make go-svc-deploy-check SVC_NAME=policy` before publishing it. After Flux applies it, run
 [Observe QA](#observe-qa) with that bundle's revisions and digest.
 
 ```bash
 kubectl --context qa-insurance-hub -n flux-system get kustomization qa-policy-api -o yaml
+kubectl --context qa-insurance-hub -n flux-system get kustomization | grep qa-policy-init
+kubectl --context qa-insurance-hub -n qa-svc get job -l app.kubernetes.io/name=policy-init
 kubectl --context qa-insurance-hub -n qa-svc get deployment qa-policy-api
 ```
 
@@ -320,9 +348,10 @@ Policy table, and the Pod logs `policy database ready` with `database_role=go_po
 `go-svc-deploy-verify` requires both.
 
 QA uses the same contract with Secret `qa-policy-postgres-writer-creds` in `qa-svc` and the
-`qa-postgres-policy` CNPG cluster in `qa-data`. A QA release carrying these settings starts only
-after that Secret exists and the schema is migrated, so run `resource-ensure`, migration `status`
-and `migrate`, then `resource-verify` with the QA coordinates before merging such a release.
+`qa-postgres-policy` CNPG cluster in `qa-data`. Each QA release migrates the schema through its
+initialization Job with `qa-policy-postgres-admin-target` and `qa-policy-postgres-migrator-creds`,
+so all three Secrets must exist before the release merges: run `resource-inspect`, and if anything
+is missing, `resource-ensure`, then `resource-verify` with the QA coordinates.
 
 ### Target selection
 
@@ -366,16 +395,13 @@ kubectl config use-context kind-local-dev-insurance-hub
    services/policy-service resource-ensure` publishes the enrollment, both database credential
    Secrets and the Policy Kafka CA Secret, creates the logins and marker, and runs
    `resource-verify`.
-4. `POLICY_MIGRATION_OPERATION=status make -C services/policy-service migration` reports
-   `uninitialized`. Then `POLICY_MIGRATION_OPERATION=migrate
-   POLICY_MIGRATION_CONFIRM=migrate-local-dev-policy-schema make -C services/policy-service
-   migration` returns `version=1`, and status confirms it. The command runs the checkout's migrator
-   through an owned port-forward to the primary. It writes the enrollment, CA and tunnel URL only
-   to a private temporary directory.
+4. `make -C services/policy-service resource-inspect` reports `"migrated": false`. Build, load
+   and deploy the source-matched image with the [direct local-dev](#direct-local-dev) commands,
+   using `DEPLOY_SVC_NS="$NS"`. The `local-dev-policy-init-<release>-a1` Job migrates the empty
+   schema to `version=1` before the API rolls, and `resource-inspect` then reports
+   `"migrated": true`.
 5. `make -C services/policy-service resource-verify` now also proves writer reads and SQLSTATE
    42501 denials for DDL, DELETE, migration history and enrollment.
-6. Build, load and deploy the source-matched image with the [direct local-dev](#direct-local-dev)
-   commands, using `DEPLOY_SVC_NS="$NS"`.
 
 ### Access contract
 
@@ -383,7 +409,7 @@ kubectl config use-context kind-local-dev-insurance-hub
 | --- | --- | --- |
 | `postgres` (CNPG superuser) | Enrollment schema `policy_admin` | Runs ensure/verify through `kubectl exec`; writes the marker once |
 | `policy` (CNPG owner) | Database and every Policy table | Owner privileges; DDL only through the migrator's `SET ROLE` |
-| `go_policy_migrator` | Secret `local-dev-policy-postgres-migrator-creds` (operator only) | `CONNECT`; `SET ROLE policy`; reads the enrollment marker |
+| `go_policy_migrator` | Secret `local-dev-policy-postgres-migrator-creds` (initialization Job only) | `CONNECT`; `SET ROLE policy`; reads the enrollment marker |
 | `go_policy_writer` | Secret `local-dev-policy-postgres-writer-creds` (workload) | `CONNECT`; `USAGE` on `public`; `SELECT, INSERT, UPDATE` on the six business tables and `policy_outbox` |
 
 `PUBLIC` has no database or `public` schema privileges. Migration reapplies the writer grants on
@@ -400,13 +426,14 @@ rollback under the writer login.
 
 ### Refusals and retry
 
-- Status and migrate refuse a mismatched enrollment, a partial or incompatible schema, or invalid
-  history in `public.policy_schema_version`. Migrate creates the schema, records its version and
-  applies the writer grants in one transaction, so a refused or failed run changes no schema, data
-  or history. Fix the reported cause and rerun; never repair history by hand.
+- The migrator refuses a mismatched enrollment, a partial or incompatible schema, or invalid
+  history in `public.policy_schema_version`. It creates the schema, records its version and
+  applies the writer grants in one transaction, so a refused or failed Job changes no schema, data
+  or history. The failed Job is retained; read its logs, fix the reported cause and redeploy.
+  Never repair history by hand.
 - An interrupted ensure has already published its Secrets. Rerun it: it reuses those credentials
   and refuses a role that exists without its Secret. Inspect before acting on any other drift.
-- If readiness stays false, run `resource-verify` and migration status, then check that the
+- If readiness stays false, run `resource-verify` and `resource-inspect`, then check that the
   writer Secret's CA equals `local-dev-postgres-policy-ca` and that the NetworkPolicy reaches the
   CNPG Pods.
 

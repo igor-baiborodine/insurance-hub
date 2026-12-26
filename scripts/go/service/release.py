@@ -645,6 +645,20 @@ def retained_release_documents(
     return [*retained, api]
 
 
+def initialized_bundle(existing: list[object], target: dict) -> bool:
+    """Whether a bundle already holds an initialization prerequisite of the target."""
+    pattern = re.compile(
+        rf"{re.escape(target['initialization']['jobName'])}-[0-9a-f]{{16}}-a[1-9][0-9]*"
+    )
+    return any(
+        isinstance(document, dict)
+        and document.get("kind") == "Kustomization"
+        and isinstance(document.get("metadata"), dict)
+        and pattern.fullmatch(str(document["metadata"].get("name", ""))) is not None
+        for document in existing
+    )
+
+
 def replaced_release_documents(
     existing: list[object], generated: list[dict], target: dict
 ) -> list[dict]:
@@ -733,7 +747,9 @@ def prepare_release(
         path = checkout_path(root, target["flux"]["bundle"])
         existing = list(yaml.safe_load_all(path.read_text())) if path.exists() else []
         generated = release_documents(release, record, target, repository, version)
-        if target.get("initialization") is None:
+        # A bundle prepared before the service declared initialization holds no prerequisite to
+        # retain, so its first initialized release replaces it.
+        if target.get("initialization") is None or not initialized_bundle(existing, target):
             documents = replaced_release_documents(existing, generated, target)
         else:
             documents = retained_release_documents(existing, generated, target)

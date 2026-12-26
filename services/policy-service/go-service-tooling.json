@@ -63,6 +63,12 @@
         "output": "/out/policy-service",
         "destination": "/policy-service",
         "mode": "0555"
+      },
+      {
+        "package": "./cmd/migrate",
+        "output": "/out/policy-migrate",
+        "destination": "/policy-migrate",
+        "mode": "0555"
       }
     ],
     "runtimeCopies": [],

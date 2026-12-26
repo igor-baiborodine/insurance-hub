@@ -433,44 +433,21 @@ def test_verify_requires_permission_denied_sqlstate(monkeypatch):
         resources.verify(target)
 
 
-@pytest.mark.parametrize(
-    ("operation", "confirmation", "message"),
-    [
-        ("drop", "", "must be migrate or status"),
-        ("migrate", "", "POLICY_MIGRATION_CONFIRM must equal migrate-local-dev-policy-schema"),
-        ("migrate", "migrate-qa-policy-schema", "POLICY_MIGRATION_CONFIRM"),
-    ],
-)
-def test_migration_requires_operation_and_confirmation_before_access(
-    monkeypatch, operation, confirmation, message
-):
-    # given
-    monkeypatch.setenv("POLICY_RESOURCE_ENV", "local-dev")
-    monkeypatch.setenv("POLICY_MIGRATION_OPERATION", operation)
-    monkeypatch.setenv("POLICY_MIGRATION_CONFIRM", confirmation)
-    monkeypatch.setattr(resources, "Kubernetes", lambda *_: pytest.fail("target accessed"))
-
-    # when / then
-    with pytest.raises(resources.ResourceError, match=message):
-        resources.main(["migration"])
-
-
-def test_tunnel_url_keeps_enrolled_host_and_only_adds_loopback(tmp_path):
-    # given
-    password = "A" * 64
-    canonical = resources.database_url(resources.MIGRATOR, password, FakeTarget.hostname)
+@pytest.mark.parametrize(("state", "migrated"), [("t", True), ("f", False)])
+def test_inspect_reports_the_migration_state_without_mutation(monkeypatch, state, migrated):
+    # given an enrolled target whose schema the initialization Job has or has not migrated
+    target = FakeTarget()
+    answers = {
+        resources.BOUNDARY_SQL: "t",
+        resources.ROLES_SQL: "",
+        resources.MARKER_PRESENT_SQL: "f",
+        resources.MIGRATED_SQL: state,
+    }
+    monkeypatch.setattr(target, "admin", lambda sql, **_: answers[sql], raising=False)
 
     # when
-    url = resources.tunnel_url(canonical, FakeTarget.hostname, 15432, tmp_path / "ca.crt")
+    report = resources.inspect(target)
 
     # then
-    parsed = resources.urlsplit(url)
-    query = dict(item.split("=", 1) for item in parsed.query.split("&"))
-    assert parsed.hostname == FakeTarget.hostname and parsed.port == 5432
-    assert parsed.username == resources.MIGRATOR and parsed.password == password
-    assert query == {
-        "sslmode": "verify-full",
-        "sslrootcert": resources.quote(str(tmp_path / "ca.crt"), safe=""),
-        "hostaddr": "127.0.0.1",
-        "port": "15432",
-    }
+    assert report["migrated"] is migrated
+    assert target.mutations == []

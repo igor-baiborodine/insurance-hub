@@ -312,13 +312,12 @@ help: ## Show the explicit setup and validation entry points without installing 
 		'  make run              Start the service with environment configuration' \
 		'  make build            Compile the server and migrator' \
 		'  make test-integration Run service composition and disposable PostgreSQL migration smoke tests' \
-		'  make migration        Run migrate/status through a tunnel to the enrolled target' \
 		'  make gen-sql          Regenerate sqlc queries; check-sql-drift verifies them' \
 		'  make resource-inspect Inspect Policy database and Kafka trust resources' \
 		'  make resource-ensure  Confirmed role, grant, enrollment and Secret setup' \
 		'  make resource-verify  Verify effective grants, Kafka trust and SQL denials'
 
-.PHONY: migration gen-sql check-sql-drift
+.PHONY: gen-sql check-sql-drift
 
 gen-sql: ## Regenerate sqlc Policy queries with the pinned sqlc
 	@test "$$($(SQLC) version)" = "$(SQLC_VERSION)"
@@ -338,12 +337,6 @@ check-sql-drift: verify-tools ## Verify sqlc output matches its schema and query
 		GENERATED_PATTERN="internal/postgres/dbgen/*.go" \
 		GENERATED_FILES="$(GENERATED_SQL_FILES)" \
 		"$(COMMON_GO_TOOLING_DIR)/check-generated-drift.sh"
-
-# The migrator runs from this checkout, never from the serving image or during startup. It reaches
-# the enrolled CNPG primary through an owned loopback port-forward with TLS name verification.
-migration: python-runtime-check ## Run POLICY_MIGRATION_OPERATION=migrate|status against the enrolled Policy target
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" GO="$(GO)" \
-		"$(PYTHON)" scripts/resource_administration.py migration
 
 .PHONY: resource-inspect resource-ensure resource-verify resource-test-fast
 

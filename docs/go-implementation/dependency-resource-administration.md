@@ -287,12 +287,13 @@ binding or credential.
 Schema migration and seed data run outside resource administration, after it has prepared the
 roles and Secrets:
 
-- **Document, Payment and Policy:** a service-local `migration` target. It runs the checkout's
+- **Document and Payment:** a service-local `migration` target. It runs the checkout's
   migrator through an owned port-forward to the enrolled database, with
   `<SERVICE>_MIGRATION_OPERATION` and, for `migrate`, `<SERVICE>_MIGRATION_CONFIRM`.
-- **Pricing and Product:** migration and seed run as the initialization Job of the service's QA
-  release bundle. The Job uses the migrator and seeder Secrets that resource administration
-  publishes.
+- **Policy, Pricing and Product:** migration runs as the initialization Job of the service's
+  release, followed by the seed for Pricing and Product. The Job uses the enrollment and migrator
+  Secrets, and the seeder Secret where it seeds, that resource administration publishes.
+  `resource-inspect` reports the migration state read-only.
 
 ## Focused tests
 

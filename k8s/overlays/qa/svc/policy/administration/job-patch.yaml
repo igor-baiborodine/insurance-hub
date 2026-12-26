@@ -1,0 +1,39 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: policy-init
+spec:
+  template:
+    spec:
+      containers:
+        - name: migrate
+          args:
+            - --operation=migrate
+            - --environment=qa
+            - --context=qa-insurance-hub
+            - --target-file=/etc/policy-admin/target/target.json
+            - --database-url-file=/etc/policy-admin/migrator/database-url
+            - --ca-file=/etc/policy-admin/migrator/ca.crt
+            - --timeout=${MIGRATION_TIMEOUT}
+          volumeMounts:
+            - name: target
+              mountPath: /etc/policy-admin/target
+              readOnly: true
+            - name: migrator
+              mountPath: /etc/policy-admin/migrator
+              readOnly: true
+      volumes:
+        - name: target
+          secret:
+            secretName: qa-policy-postgres-admin-target
+            items:
+              - key: target.json
+                path: target.json
+        - name: migrator
+          secret:
+            secretName: qa-policy-postgres-migrator-creds
+            items:
+              - key: database-url
+                path: database-url
+              - key: ca.crt
+                path: ca.crt

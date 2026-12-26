@@ -47,7 +47,7 @@ and recovery; the [service references](#service-references) link to them. The
 A catalog deployment target names its `mode` (`direct` for local-dev, `flux` for QA), Kubernetes
 `context`, service `namespace`, `dataNamespace` and `overlay`. A `flux` target also names its
 bundle, Flux source prefix, API owner, timeout and the bundle variable that carries the runtime
-version. Pricing and Product add an `initialization` block. A `resourceAdministration` block holds
+version. Policy, Pricing and Product add an `initialization` block. A `resourceAdministration` block holds
 the dependency coordinates for resource administration. The shared `make go-svc-*` targets
 dispatch to a service through the catalog: `make go-svc-deploy SVC_NAME=<service>`.
 
@@ -93,7 +93,7 @@ flowchart TB
     shared["Gateway, Auth, JSReport, web application"]
     bundle["Release bundle per Go service<br/>k8s/flux/qa/releases/{service}"]
     source["GitRepository pinned to the configuration revision"]
-    init["Initialization owner<br/>(Pricing and Product)"]
+    init["Initialization owner<br/>(Policy, Pricing and Product)"]
     api["qa-{service}-api Kustomization<br/>./k8s/overlays/qa/svc/{service}"]
     workload["Go service workload in qa-svc"]
 
@@ -124,7 +124,7 @@ A bundle holds these Flux objects in `flux-system`:
 | --- | --- | --- |
 | GitRepository | `qa-<service>-release-<16-hex identity>` | `spec.ref.commit`: the configuration revision |
 | API owner (Kustomization) | `qa-<service>-api` | `path: ./k8s/overlays/qa/svc/<service>`, `prune: true`, `wait: true`, the pinned image, and `postBuild.substitute.<SERVICE>_SERVICE_VERSION` |
-| Initialization owner (Pricing, Product) | `qa-<service>-init-<identity>-a<attempt>` | The overlay's `administration` Job, which runs the migrator and then the seeder. The API owner `dependsOn` it |
+| Initialization owner (Policy, Pricing, Product) | `qa-<service>-init-<identity>-a<attempt>` | The overlay's `administration` Job, which runs the migrator and, for Pricing and Product, then the seeder. The API owner `dependsOn` it |
 
 Every object carries the annotations `insurance-hub.io/release-identity`,
 `insurance-hub.io/source-revision`, `insurance-hub.io/image-source-revision` and
@@ -134,6 +134,8 @@ initialization assets and settings.
 
 A service with initialization keeps its earlier releases' GitRepositories and initialization owners
 in the bundle. Their Jobs are immutable evidence, and only the API owner moves to the new release.
+The first release after a service declares initialization replaces its earlier bundle, which holds
+no prerequisite to keep.
 An initialization attempt has `backoffLimit: 0`; a failed attempt is inspected and followed by an
 explicit next attempt, never retried automatically.
 
@@ -145,7 +147,9 @@ local-dev direct deployment checks the same render. Both reject the render unles
 with that budget, no `unconfigured` image or argument, and at most one NetworkPolicy. The policy
 must select the Job's Pods by their `app.kubernetes.io/name` label and admit no ingress. Each
 release applies the policy with its Job's `-<identity>-a<attempt>` suffix, so every attempt owns
-its own copy.
+its own copy. The `administration` kustomizations add their common labels with
+`includeSelectors: false` and `includeTemplates: true`, so the policy's egress peer selectors keep
+only their own labels.
 
 ## Promotion paths
 
@@ -265,7 +269,7 @@ each environment; a missing Secret blocks the rollout.
 | Dashboard | `dashboard-elasticsearch-reader-creds`, `dashboard-elasticsearch-writer-creds`, `dashboard-elasticsearch-ca` (QA), `dashboard-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-rotate`, `-test-fast` |
 | Document | `document-postgres-reader-creds`, `document-postgres-writer-creds`, `document-minio-reader-creds`, `document-minio-writer-creds`, `document-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast`, `-test-integration` |
 | Payment | `payment-postgres-writer-creds`, `payment-minio-reader-creds`, `payment-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |
-| Policy | `policy-postgres-writer-creds`, `policy-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |
+| Policy | `policy-postgres-writer-creds`, `policy-kafka-ca`; the initialization Job also mounts `policy-postgres-admin-target` and `policy-postgres-migrator-creds` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |
 | Policy Search | `policy-search-elasticsearch-reader-creds`, `policy-search-elasticsearch-writer-creds`, `policy-search-elasticsearch-ca` (QA), `policy-search-kafka-ca` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |
 | Pricing | `pricing-postgres-reader-creds`; the initialization Job also mounts `pricing-postgres-admin-target`, `pricing-postgres-migrator-creds` and `pricing-postgres-seeder-creds` | `resource-inspect`, `-ensure`, `-verify`, `-test-fast` |
 | Product | `product-postgres-reader-creds`; the initialization Job also mounts `product-postgres-admin-target`, `product-postgres-migrator-creds` and `product-postgres-seeder-creds` | `resource-inspect`, `-ensure`, `-verify`, `-rotate`, `-revoke`, `-test-fast`, `-test-integration` |
