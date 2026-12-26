@@ -626,11 +626,12 @@ def qa_release_ownership() -> None:
         ),
         "QA Policy initialization owners must apply the administration overlay of their source",
     )
-    # A bundle prepared before Policy declared initialization has no prerequisite to wait for.
+    # Only the one-source bundle prepared before Policy declared initialization may lack a
+    # prerequisite. The first initialized release replaces it, and the exception then goes.
     dependencies = api["spec"].get("dependsOn", [])
     prerequisite = owners.get(dependencies[0].get("name")) if len(dependencies) == 1 else None
     require(
-        (not owners and not dependencies)
+        (not owners and not dependencies and len(sources) == 1)
         or (
             prerequisite is not None
             and prerequisite["spec"].get("suspend") is not True

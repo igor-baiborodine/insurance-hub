@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -321,6 +322,45 @@ def test_qa_release_ownership_rejects_an_api_owner_waiting_for_an_absent_initial
     path.write_text(yaml.safe_dump_all(documents))
 
     # when / then
+    with pytest.raises(DeploymentError, match="own release initialization"):
+        policy.qa_release_ownership()
+
+
+def second_source(documents: list[dict]) -> None:
+    source = copy.deepcopy(documents[0])
+    source["metadata"]["name"] = "qa-policy-release-" + "0" * 16
+    documents.insert(0, source)
+
+
+def initialization_without_dependency(documents: list[dict]) -> None:
+    api = documents[-1]
+    documents.insert(
+        -1,
+        {
+            "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+            "kind": "Kustomization",
+            "metadata": {"name": "qa-policy-init-" + "0" * 16 + "-a1", "namespace": "flux-system"},
+            "spec": {"path": policy.QA_ADMINISTRATION_PATH, "sourceRef": api["spec"]["sourceRef"]},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [second_source, initialization_without_dependency],
+    ids=["uninitialized-retained-source", "initialized-api-without-dependency"],
+)
+def test_qa_release_ownership_accepts_no_other_bundle_without_a_prerequisite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect
+) -> None:
+    # given a bundle that is not the one-source bundle prepared before initialization
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/releases/policy/release.yaml"
+    documents = list(yaml.safe_load_all(path.read_text()))
+    defect(documents)
+    path.write_text(yaml.safe_dump_all(documents))
+
+    # when / then the API owner must wait for its own release initialization
     with pytest.raises(DeploymentError, match="own release initialization"):
         policy.qa_release_ownership()
 

@@ -57,10 +57,13 @@ make go-svc-deploy-render SVC_NAME=policy DEPLOY_ENV=qa
 The QA overlay commits `${POLICY_SERVICE_VERSION}` as its image tag and runtime version; the
 release bundle supplies the value with the published tag and digest. The check rejects a shared QA
 activation of Policy, an API owner that does not depend on its own release's initialization, and a
-placeholder or unpinned release. It also checks each `administration` overlay: one
+placeholder or unpinned release. The one exception is the bundle prepared before Policy declared
+initialization: one source and its API owner, with no prerequisite. The first initialized release
+replaces it. The check also verifies each `administration` overlay: one
 `<environment>-policy-init` Job that runs only `/policy-migrate` with the enrollment and migrator
 Secrets, and a NetworkPolicy that selects only the Job's Pods, admits no ingress and allows egress
-only to DNS and the environment's Policy CNPG Pods on port 5432. Local-dev requires an explicit, source-matched image to perform operations. For
+only to DNS and the environment's Policy CNPG Pods on port 5432. Local-dev requires an explicit,
+source-matched image to perform operations. For
 disposable qualification, build a local image as below, then run
 `make go-svc-deploy-smoke SVC_NAME=policy` with the selected image and source revision exported.
 The smoke scopes its writes to one labeled Kind namespace and removes that namespace afterward.
