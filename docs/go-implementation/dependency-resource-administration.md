@@ -123,7 +123,6 @@ Each service requires and validates its own keys. For example, Payment's QA targ
 "resourceAdministration": {
   "postgresCluster": "qa-postgres-payment",
   "postgresHost": "qa-postgres-payment-rw.qa-data.svc.cluster.local",
-  "kafkaCluster": "qa-kafka",
   "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert",
   "minioNamespace": "qa-minio-payment",
   "minioEndpoint": "https://minio.qa-minio-payment.svc.cluster.local:443"

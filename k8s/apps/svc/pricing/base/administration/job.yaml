@@ -47,13 +47,6 @@ spec:
             capabilities:
               drop:
                 - ALL
-          volumeMounts:
-            - name: target
-              mountPath: /etc/pricing-admin/target
-              readOnly: true
-            - name: migrator
-              mountPath: /etc/pricing-admin/migrator
-              readOnly: true
           resources:
             requests:
               cpu: 25m
@@ -79,13 +72,6 @@ spec:
             capabilities:
               drop:
                 - ALL
-          volumeMounts:
-            - name: target
-              mountPath: /etc/pricing-admin/target
-              readOnly: true
-            - name: seeder
-              mountPath: /etc/pricing-admin/seeder
-              readOnly: true
           resources:
             requests:
               cpu: 25m
@@ -93,26 +79,3 @@ spec:
             limits:
               cpu: 200m
               memory: 128Mi
-      volumes:
-        - name: target
-          secret:
-            secretName: pricing-postgres-admin-target
-            items:
-              - key: target.json
-                path: target.json
-        - name: migrator
-          secret:
-            secretName: pricing-postgres-migrator-creds
-            items:
-              - key: database-url
-                path: database-url
-              - key: ca.crt
-                path: ca.crt
-        - name: seeder
-          secret:
-            secretName: pricing-postgres-seeder-creds
-            items:
-              - key: database-url
-                path: database-url
-              - key: ca.crt
-                path: ca.crt

@@ -23,11 +23,7 @@ configMapGenerator:
       - SERVICE_VERSION=${DASHBOARD_SERVICE_VERSION}
       - ELASTICSEARCH_URL=https://qa-elasticsearch-es-http.qa-data.svc:9200
       - ELASTICSEARCH_CA_FILE=/etc/dashboard/elasticsearch/ca.crt
-      - EVENT_WORKERS_ENABLED=true
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
-      - KAFKA_GROUP=dashboard-service
-      - KAFKA_REGISTERED_TOPIC=policy-registered
-      - KAFKA_CA_FILE=/etc/dashboard/kafka/ca.crt
 patches:
   - path: deployment-patch.yaml
     target:

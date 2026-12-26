@@ -14,6 +14,10 @@ spec:
                 secretKeyRef:
                   name: local-dev-pricing-postgres-reader-creds
                   key: database-url
+          volumeMounts:
+            - name: postgres-ca
+              mountPath: /etc/pricing-service/postgres
+              readOnly: true
       volumes:
         - name: postgres-ca
           secret:

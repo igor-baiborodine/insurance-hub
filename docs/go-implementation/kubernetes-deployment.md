@@ -38,9 +38,9 @@ and recovery; the [service references](#service-references) link to them. The
 
 | Location | Holds |
 | --- | --- |
-| `k8s/apps/svc/<service>/base/` | The environment-neutral Deployment, Service, management Service and NetworkPolicy |
-| `k8s/overlays/local-dev/svc/<service>/` | The local-dev overlay: namespace `local-dev-all`, prefix `local-dev-`, ConfigMap literals, patches |
-| `k8s/overlays/qa/svc/<service>/` | The QA overlay: namespace `qa-svc`, prefix `qa-`, ConfigMap literals with `${<SERVICE>_SERVICE_VERSION}`, patches |
+| `k8s/apps/svc/<service>/base/` | The environment-neutral Deployment, Service, management Service and NetworkPolicy, and every ConfigMap setting whose value is the same in all environments |
+| `k8s/overlays/local-dev/svc/<service>/` | The local-dev overlay: namespace `local-dev-all`, prefix `local-dev-`, the environment-specific ConfigMap literals, and patches |
+| `k8s/overlays/qa/svc/<service>/` | The QA overlay: namespace `qa-svc`, prefix `qa-`, the environment-specific ConfigMap literals with `${<SERVICE>_SERVICE_VERSION}`, and patches |
 | `k8s/flux/qa/releases/<service>/release.yaml` | The service's QA release bundle |
 | [`scripts/go/service/catalog.json`](../../scripts/go/service/catalog.json) | Each service's module, local and registry image, overlays, capabilities, release targets and per-environment deployment target |
 
@@ -50,6 +50,11 @@ bundle, Flux source prefix, API owner, timeout and the bundle variable that carr
 version. Pricing and Product add an `initialization` block. A `resourceAdministration` block holds
 the dependency coordinates for resource administration. The shared `make go-svc-*` targets
 dispatch to a service through the catalog: `make go-svc-deploy SVC_NAME=<service>`.
+
+The overlays hold the values that differ between environments: the identity literals
+`DEPLOYMENT_ENVIRONMENT` and `SERVICE_VERSION`, dependency endpoints, and QA-only CA files. Secret
+names carry the environment prefix, so every Secret reference, with its volume and mount, is added
+by an overlay patch; a base contains none.
 
 Each service has its own ConfigMap, generated with a content hash in its name, so a changed value
 creates a new ConfigMap and rolls the Pod.

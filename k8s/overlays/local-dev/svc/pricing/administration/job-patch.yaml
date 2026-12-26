@@ -15,6 +15,13 @@ spec:
             - --database-url-file=/etc/pricing-admin/migrator/database-url
             - --ca-file=/etc/pricing-admin/migrator/ca.crt
             - --timeout=120s
+          volumeMounts:
+            - name: target
+              mountPath: /etc/pricing-admin/target
+              readOnly: true
+            - name: migrator
+              mountPath: /etc/pricing-admin/migrator
+              readOnly: true
       containers:
         - name: seed
           args:
@@ -23,13 +30,33 @@ spec:
             - --target-file=/etc/pricing-admin/target/target.json
             - --database-url-file=/etc/pricing-admin/seeder/database-url
             - --ca-file=/etc/pricing-admin/seeder/ca.crt
+          volumeMounts:
+            - name: target
+              mountPath: /etc/pricing-admin/target
+              readOnly: true
+            - name: seeder
+              mountPath: /etc/pricing-admin/seeder
+              readOnly: true
       volumes:
         - name: target
           secret:
             secretName: local-dev-pricing-postgres-admin-target
+            items:
+              - key: target.json
+                path: target.json
         - name: migrator
           secret:
             secretName: local-dev-pricing-postgres-migrator-creds
+            items:
+              - key: database-url
+                path: database-url
+              - key: ca.crt
+                path: ca.crt
         - name: seeder
           secret:
             secretName: local-dev-pricing-postgres-seeder-creds
+            items:
+              - key: database-url
+                path: database-url
+              - key: ca.crt
+                path: ca.crt

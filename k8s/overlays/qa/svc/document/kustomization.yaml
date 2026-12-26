@@ -22,11 +22,7 @@ configMapGenerator:
       - DEPLOYMENT_ENVIRONMENT=qa
       - SERVICE_VERSION=${DOCUMENT_SERVICE_VERSION}
       - MINIO_CA_FILE=/etc/document-service/minio/ca.crt
-      - EVENT_WORKERS_ENABLED=true
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
-      - KAFKA_GROUP=document-service
-      - KAFKA_REGISTERED_TOPIC=policy-registered
-      - KAFKA_CA_FILE=/etc/document-service/kafka/ca.crt
       - JSREPORT_URL=http://qa-jsreport.qa-svc.svc.cluster.local:5488
 patches:
   - path: deployment-patch.yaml

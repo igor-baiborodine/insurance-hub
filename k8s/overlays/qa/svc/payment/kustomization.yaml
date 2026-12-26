@@ -22,12 +22,8 @@ configMapGenerator:
       - DEPLOYMENT_ENVIRONMENT=qa
       - SERVICE_VERSION=${PAYMENT_SERVICE_VERSION}
       - MINIO_CA_FILE=/etc/payment-service/minio/ca.crt
-      - EVENT_WORKERS_ENABLED=true
-      - STATEMENT_IMPORTS_ENABLED=true
       - STATEMENT_IMPORT_INTERVAL=8h
       - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
-      - KAFKA_REGISTERED_TOPIC=policy-registered
-      - KAFKA_CA_FILE=/etc/payment-service/kafka/ca.crt
 patches:
   - path: deployment-patch.yaml
     target:
