@@ -383,21 +383,24 @@ registry state looks stale, apply the
 treating the failure as a Payment defect. In local-dev, `make go-svc-stop SVC_NAME=payment` with
 the same coordinates and image selection scales only the Go Deployment to zero.
 
-In QA, never patch the workload or delete a Job. A failed initialization Job is retained,
-`qa-payment-api` keeps waiting and the previous Pod keeps serving. Inspect the Job's status and
-logs, correct the cause, increment the reviewed release attempt and publish a new bundle; never
-point the stable API owner at an incomplete attempt.
+In QA, never patch the workload or delete a Job:
+
+- **Failed initialization.** The Job is retained, `qa-payment-api` keeps waiting and the previous
+  Pod keeps serving. Inspect the Job's status and logs, correct the cause, increment the reviewed
+  release attempt and publish a new bundle. Never point the stable API owner at an incomplete
+  attempt.
+- **Failed API reconciliation after successful initialization, or a failed promotion.** Prepare a
+  reviewed pull request that restores `k8s/flux/qa/releases/payment/release.yaml` to the last
+  verified bundle, and run `make go-svc-deploy-check SVC_NAME=payment` before publishing it. After
+  Flux applies it, run [Observe QA](#observe-qa) with that bundle's revisions and digest. Verify
+  the applied revision, the running image and runtime identity, health, and the intended worker
+  ownership before resuming traffic.
 
 ```bash
+kubectl --context qa-insurance-hub -n flux-system get kustomization qa-payment-api -o yaml
 kubectl --context qa-insurance-hub -n flux-system get kustomization | grep qa-payment-init
 kubectl --context qa-insurance-hub -n qa-svc get job -l app.kubernetes.io/name=payment-init
 ```
-
-If QA recovery is needed after a successful initialization, diagnose the exact applied
-configuration and release, then revert `k8s/flux/qa/releases/payment/release.yaml` to the last
-verified bundle through a reviewed pull request and Flux. Run [Observe QA](#observe-qa) with that bundle's revisions and digest. Do not
-patch or scale the Flux-owned Deployment directly. Verify the applied revision, the running image and runtime
-identity, health, and the intended worker ownership before resuming traffic.
 
 ## Dependency access
 
