@@ -1,0 +1,39 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: document-init
+spec:
+  template:
+    spec:
+      containers:
+        - name: migrate
+          args:
+            - --operation=migrate
+            - --environment=qa
+            - --context=qa-insurance-hub
+            - --target-file=/etc/document-admin/target/target.json
+            - --database-url-file=/etc/document-admin/migrator/database-url
+            - --ca-file=/etc/document-admin/migrator/ca.crt
+            - --timeout=${MIGRATION_TIMEOUT}
+          volumeMounts:
+            - name: target
+              mountPath: /etc/document-admin/target
+              readOnly: true
+            - name: migrator
+              mountPath: /etc/document-admin/migrator
+              readOnly: true
+      volumes:
+        - name: target
+          secret:
+            secretName: qa-document-postgres-admin-target
+            items:
+              - key: target.json
+                path: target.json
+        - name: migrator
+          secret:
+            secretName: qa-document-postgres-migrator-creds
+            items:
+              - key: database-url
+                path: database-url
+              - key: ca.crt
+                path: ca.crt

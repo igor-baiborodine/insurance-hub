@@ -126,8 +126,9 @@ returns 130 or 143 when invoked through `scripts/test-tooling.sh`. GNU Make repo
 the runner's numeric status. The runner disables pytest temporary-path retention, so its disposable
 tooling fixtures are removed after successful, failed, and interrupted sessions.
 
-The API startup never creates schema, roles, buckets or credentials. The explicit migrator and
-resource-administration targets own those operations; see the deployment runbook.
+The API startup never creates schema, roles, buckets or credentials. The release initialization
+Job runs the migrator before the API rolls, and the resource-administration targets own roles,
+buckets and credentials; see the deployment runbook.
 
 ### Go file selection
 
@@ -470,16 +471,16 @@ authorization.
 
 The standalone `cmd/migrate` uses `internal/service/administration.go` for command lifecycle,
 `internal/postgres/administration.go` for connections, and `internal/administration` for migration
-policy/SQL, following Product. These own explicit Document PostgreSQL setup/adoption and read-only
-status/version. They are not used by server startup or
-included as an administrative entrypoint in the API image. Service-local resource tooling owns
-protected PostgreSQL/MinIO reader and writer credentials plus exact-match-only jsreport template
-provisioning separately. See
+policy/SQL, following Product. These own Document PostgreSQL setup/adoption and read-only
+status/version. The image ships the migrator as `/document-migrate`, and the release
+initialization Job runs it before the API rolls; server startup never migrates. Service-local
+resource tooling owns protected PostgreSQL/MinIO reader and writer credentials plus
+exact-match-only jsreport template provisioning separately. See
 [explicit database, writer and template administration](deployment-runbook.md#explicit-database-writer-and-template-administration)
-for fresh Java-independent initialization, compatible adoption, target/confirmation requirements,
-credential recovery and focused `resource-test-fast`, `test-administration` and
-`resource-test-integration` commands. The runtime mounts only its separate reader/writer Secrets;
-migrator and administrative target credentials are never part of API startup or its image.
+for fresh initialization, compatible adoption, target requirements, credential recovery and
+focused `resource-test-fast`, `test-administration` and `resource-test-integration` commands. The
+runtime mounts only its separate reader/writer Secrets; the migrator and administrative target
+credentials are mounted only by the initialization Job.
 
 Both command entry points use the same service-local logger facade as Product, backed by published
 Servicekit logging. Administrative queries and session/lock/grant statements live in embedded

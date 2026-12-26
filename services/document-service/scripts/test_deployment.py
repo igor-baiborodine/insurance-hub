@@ -69,18 +69,50 @@ def test_unknown_operation_fails_before_target_selection() -> None:
         target.assert_not_called()
 
 
-def test_document_has_no_administration_or_initialization_owner() -> None:
-    # given
-    target = Mock()
+MIGRATED_STATE = {
+    "environment": "local-dev",
+    "jsreport": {"template": True},
+    "kafka": {"caSecret": True},
+    "minio": {"reader": {"bucket": True}, "writer": {"bucket": True}},
+    "postgres": {
+        "history": True,
+        "historyState": "version=2",
+        "memberships": [],
+        "roles": ["go_document_migrator", "go_document_reader", "go_document_writer"],
+        "table": True,
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"postgres": {**MIGRATED_STATE["postgres"], "historyState": "version=1"}},
+        {"postgres": {**MIGRATED_STATE["postgres"], "historyState": "invalid"}},
+        {"environment": "qa"},
+        {"unexpected": True},
+    ],
+    ids=["migrated", "unmigrated", "invalid-history", "foreign-environment", "unexpected-state"],
+)
+def test_initialization_completes_only_on_the_migrated_enrolled_target(change: dict) -> None:
+    # given the read-only resource actions after the Job
+    actions: list[str] = []
+
+    def resource_action(_target, action: str) -> str:
+        actions.append(action)
+        return json.dumps({**MIGRATED_STATE, **change}) if action == "inspect" else "verified"
+
+    target = SimpleNamespace(environment="local-dev")
 
     # when / then
-    for owner in (
-        checks.administration_snapshot,
-        checks.initialization_check,
-        checks.initialization_complete,
-    ):
-        with pytest.raises(checks.DeploymentError, match="no (administration|initialization)"):
-            owner(target)
+    with patch.object(checks, "resource_action", resource_action):
+        if change:
+            with pytest.raises(checks.DeploymentError):
+                checks.initialization_complete(target)
+        else:
+            checks.initialization_complete(target)
+    assert actions == ["verify", "inspect"]
 
 
 def test_secret_is_rejected_before_image_inspection() -> None:
@@ -337,8 +369,10 @@ def test_qa_release_ownership_requires_the_bundle_once(tmp_path, monkeypatch, co
         checks.qa_release_ownership()
 
 
-def test_qa_release_ownership_rejects_a_dependent_api_owner(tmp_path, monkeypatch) -> None:
-    # given a bundle whose API owner waits for an initialization Document does not have
+def test_qa_release_ownership_rejects_an_api_owner_waiting_for_an_absent_initialization(
+    tmp_path, monkeypatch
+) -> None:
+    # given a bundle whose API owner waits for an initialization owner the bundle does not hold
     copy_ownership_files(tmp_path, monkeypatch)
     path = tmp_path / "k8s/flux/qa/releases/document/release.yaml"
     documents = list(yaml.safe_load_all(path.read_text()))
@@ -346,8 +380,117 @@ def test_qa_release_ownership_rejects_a_dependent_api_owner(tmp_path, monkeypatc
     path.write_text(yaml.safe_dump_all(documents))
 
     # when / then
-    with pytest.raises(checks.DeploymentError, match="one source and its API owner"):
+    with pytest.raises(checks.DeploymentError, match="own release initialization"):
         checks.qa_release_ownership()
+
+
+def second_source(documents: list[dict]) -> None:
+    source = deepcopy(documents[0])
+    source["metadata"]["name"] = "qa-document-release-" + "0" * 16
+    documents.insert(0, source)
+
+
+def initialization_without_dependency(documents: list[dict]) -> None:
+    api = documents[-1]
+    documents.insert(
+        -1,
+        {
+            "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+            "kind": "Kustomization",
+            "metadata": {
+                "name": "qa-document-init-" + "0" * 16 + "-a1",
+                "namespace": "flux-system",
+            },
+            "spec": {"path": checks.QA_ADMINISTRATION_PATH, "sourceRef": api["spec"]["sourceRef"]},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [second_source, initialization_without_dependency],
+    ids=["uninitialized-retained-source", "initialized-api-without-dependency"],
+)
+def test_qa_release_ownership_accepts_no_other_bundle_without_a_prerequisite(
+    tmp_path, monkeypatch, defect
+) -> None:
+    # given a bundle that is not the one-source bundle prepared before initialization
+    copy_ownership_files(tmp_path, monkeypatch)
+    path = tmp_path / "k8s/flux/qa/releases/document/release.yaml"
+    documents = list(yaml.safe_load_all(path.read_text()))
+    defect(documents)
+    path.write_text(yaml.safe_dump_all(documents))
+
+    # when / then the API owner must wait for its own release initialization
+    with pytest.raises(checks.DeploymentError, match="own release initialization"):
+        checks.qa_release_ownership()
+
+
+@pytest.mark.parametrize("environment", ["local-dev", "qa"])
+def test_administration_render_migrates_under_its_egress_policy(environment: str) -> None:
+    # given
+    text = checks.render_administration(environment)
+
+    # when
+    job = checks.validate_administration(environment, text)
+
+    # then the Job runs only the migrator, and its policy allows only DNS and Document PostgreSQL
+    [migrate] = job["spec"]["template"]["spec"]["containers"]
+    assert migrate["command"] == ["/document-migrate"]
+    network = next(item for item in yaml.safe_load_all(text) if item.get("kind") == "NetworkPolicy")
+    peers = [rule["to"][0]["podSelector"]["matchLabels"] for rule in network["spec"]["egress"]]
+    assert peers == [
+        {"k8s-app": "kube-dns"},
+        {"cnpg.io/cluster": f"{environment}-postgres-document"},
+    ]
+
+
+def foreign_target(documents: list[dict]) -> None:
+    documents[0]["spec"]["template"]["spec"]["volumes"][0]["secret"]["secretName"] = (
+        "local-dev-product-postgres-admin-target"
+    )
+
+
+def foreign_database(documents: list[dict]) -> None:
+    documents[1]["spec"]["egress"][1]["to"][0]["podSelector"]["matchLabels"] = {
+        "cnpg.io/cluster": "local-dev-postgres-product"
+    }
+
+
+def broad_egress(documents: list[dict]) -> None:
+    documents[1]["spec"]["egress"].append({"to": [{"namespaceSelector": {}}]})
+
+
+def unconfigured_image(documents: list[dict]) -> None:
+    documents[0]["spec"]["template"]["spec"]["containers"][0]["image"] = (
+        "insurance-hub-document-api:unconfigured"
+    )
+
+
+def missing_policy(documents: list[dict]) -> None:
+    documents.pop()
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        (foreign_target, "Secret binding"),
+        (foreign_database, "only DNS and the Document PostgreSQL cluster"),
+        (broad_egress, "only DNS and the Document PostgreSQL cluster"),
+        (unconfigured_image, "unconfigured"),
+        (missing_policy, "only DNS and the Document PostgreSQL cluster"),
+    ],
+    ids=["foreign-target", "foreign-database", "broad-egress", "unconfigured", "no-policy"],
+)
+def test_administration_render_rejects_access_defects(defect, message: str) -> None:
+    # given
+    documents = list(yaml.safe_load_all(checks.render_administration("local-dev")))
+    assert [item["kind"] for item in documents] == ["Job", "NetworkPolicy"]
+    defect(documents)
+
+    # when / then
+    with pytest.raises(checks.DeploymentError, match=message):
+        checks.validate_administration("local-dev", yaml.safe_dump_all(documents))
 
 
 def test_qa_rendered_uses_the_pinned_release_configuration(monkeypatch) -> None:
@@ -681,6 +824,41 @@ def test_shared_lookup_rejects_malformed_or_foreign_results(payload: object) -> 
 
     # then
     assert not accepted
+
+
+def test_deployment_adapter_reports_a_failed_child_command(monkeypatch, capsys) -> None:
+    # given a resource action whose child command fails
+    def failed(_arguments=None):
+        raise checks.CommandError("Document resource verify failed with status 2")
+
+    monkeypatch.setattr(deployment, "main", failed)
+
+    # when
+    status = deployment.cli([])
+
+    # then the adapter reports one line instead of a traceback
+    assert status == 1
+    assert capsys.readouterr().err == (
+        "document-deployment: Document resource verify failed with status 2\n"
+    )
+
+
+def test_resource_actions_select_the_catalog_target_and_the_synthetic_probe() -> None:
+    # given
+    with patch.dict(os.environ, target_environment("local-dev"), clear=True):
+        target = checks.Target()
+
+    # when
+    values = checks.resource_environment(target)
+
+    # then
+    assert {name: values[name] for name in values if name.startswith("DOCUMENT_RESOURCE_")} == {
+        "DOCUMENT_RESOURCE_ENV": "local-dev",
+        "DOCUMENT_RESOURCE_CONTEXT": "kind-local-dev-insurance-hub",
+        "DOCUMENT_RESOURCE_DATA_NS": "local-dev-all",
+        "DOCUMENT_RESOURCE_SVC_NS": "local-dev-all",
+        "DOCUMENT_RESOURCE_PROBE_KEY": "2026/02/SYN-362.pdf",
+    }
 
 
 def test_deployment_adapter_maps_interrupt_to_shell_status(monkeypatch) -> None:

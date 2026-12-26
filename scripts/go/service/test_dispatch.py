@@ -155,7 +155,7 @@ def test_dashboard_supports_only_its_capabilities_and_target_data_coordinates() 
             resolve.resolve_service(root, script_dir / "catalog.json", "dashboard", unsupported)
 
 
-def test_document_supports_foundation_capabilities_without_administration() -> None:
+def test_document_supports_foundation_capabilities_with_migrate_only_initialization() -> None:
     # given
     script_dir = Path(resolve.__file__).resolve().parent
     root = script_dir.parents[2]
@@ -185,8 +185,8 @@ def test_document_supports_foundation_capabilities_without_administration() -> N
     record = catalog["services"]["document"]
     assert record["capabilities"] == expected
     assert record["releaseTargets"] == ["qa"]
-    assert "administration" not in record
-    assert all("initialization" not in target for target in record["deploymentTargets"].values())
+    assert "seedSeconds" not in record["administration"]
+    assert all("initialization" in target for target in record["deploymentTargets"].values())
     assert paths == ["services/document-service"] * len(expected)
     for unsupported in ("initialize", "resource-ensure"):
         with pytest.raises(resolve.DispatchError, match="does not support capability"):

@@ -21,6 +21,7 @@ ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from scripts.go.service import deployment as lifecycle  # noqa: E402
+from scripts.go.service import release  # noqa: E402
 from scripts.go.service.configuration import service_record, target_record  # noqa: E402
 from scripts.go.service.deployment import (  # noqa: E402
     DeploymentError as SharedDeploymentError,
@@ -57,6 +58,28 @@ QA_IMAGE = re.compile(re.escape(QA_REGISTRY) + r":1\.[0-9]+\.[0-9]+@sha256:[0-9a
 RELEASE_VERSION = "${DOCUMENT_SERVICE_VERSION}"
 LOCAL_IMAGE = re.compile(r"insurance-hub-document-api:1\.[0-9]+\.[0-9]+-local\.[0-9a-f]{12}")
 NETWORK_POLICY_CONVERGENCE_SECONDS = 4
+# The initialization Job migrates with the enrolled target and the migrator credential only.
+INIT_SELECTOR = {
+    "app.kubernetes.io/name": "document-init",
+    "app.kubernetes.io/component": "administration",
+}
+ADMIN_DIRECTORY = "/etc/document-admin"
+QA_ADMINISTRATION_PATH = "./k8s/overlays/qa/svc/document/administration"
+HISTORY_STATES = {"uninitialized", "pending", "version=1", "version=2"}
+# resource-verify reads this fixed synthetic object; the target must already hold it.
+RESOURCE_PROBE_KEY = "2026/02/SYN-362.pdf"
+DNS_EGRESS = {
+    "to": [
+        {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+        }
+    ],
+    "ports": [
+        {"port": 53, "protocol": "UDP"},
+        {"port": 53, "protocol": "TCP"},
+    ],
+}
 EXPECTED_SYNTHETIC_LOOKUP = sorted(
     [
         ("SYN-362", "JVBERi0zNjI="),
@@ -205,38 +228,30 @@ def expected_ingress(environment: str) -> list[dict[str, Any]]:
     ]
 
 
+def database_egress(environment: str) -> dict[str, Any]:
+    data_namespace = "local-dev-all" if environment == "local-dev" else "qa-data"
+    return {
+        "to": [
+            {
+                "namespaceSelector": {
+                    "matchLabels": {"kubernetes.io/metadata.name": data_namespace}
+                },
+                "podSelector": {
+                    "matchLabels": {"cnpg.io/cluster": f"{environment}-postgres-document"}
+                },
+            }
+        ],
+        "ports": [{"port": 5432, "protocol": "TCP"}],
+    }
+
+
 def expected_egress(environment: str) -> list[dict[str, Any]]:
     service_namespace = "local-dev-all" if environment == "local-dev" else "qa-svc"
     data_namespace = "local-dev-all" if environment == "local-dev" else "qa-data"
     minio_namespace = f"{environment}-minio-document"
     result = [
-        {
-            "to": [
-                {
-                    "namespaceSelector": {
-                        "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
-                    },
-                    "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
-                }
-            ],
-            "ports": [
-                {"port": 53, "protocol": "UDP"},
-                {"port": 53, "protocol": "TCP"},
-            ],
-        },
-        {
-            "to": [
-                {
-                    "namespaceSelector": {
-                        "matchLabels": {"kubernetes.io/metadata.name": data_namespace}
-                    },
-                    "podSelector": {
-                        "matchLabels": {"cnpg.io/cluster": f"{environment}-postgres-document"}
-                    },
-                }
-            ],
-            "ports": [{"port": 5432, "protocol": "TCP"}],
-        },
+        DNS_EGRESS,
+        database_egress(environment),
         {
             "to": [
                 {
@@ -300,6 +315,89 @@ def expected_egress(environment: str) -> list[dict[str, Any]]:
     )
     require(bool(service_namespace), "service namespace is unresolved")
     return result
+
+
+def expected_init_policy(environment: str) -> dict[str, Any]:
+    """The Job admits no ingress and reaches only DNS and its own PostgreSQL cluster."""
+    return {
+        "podSelector": {"matchLabels": INIT_SELECTOR},
+        "policyTypes": ["Ingress", "Egress"],
+        "ingress": [],
+        "egress": [DNS_EGRESS, database_egress(environment)],
+    }
+
+
+def render_administration(environment: str) -> str:
+    record = service_record(ROOT, SERVICE)
+    target = target_record(ROOT, record, environment)
+    return run(
+        [
+            os.environ.get("KUBECTL", "kubectl"),
+            "kustomize",
+            str(ROOT / target["initialization"]["overlay"]),
+        ]
+    )
+
+
+def validate_administration(environment: str, text: str) -> dict[str, Any]:
+    """Check the migrate-only initialization Job and the egress policy that confines it."""
+    record = service_record(ROOT, SERVICE)
+    target = target_record(ROOT, record, environment)
+    try:
+        job, network = release.administration_documents(text, record, target)
+    except release.ReleaseSelectionError as error:
+        raise DeploymentError(str(error)) from error
+    pod = job["spec"]["template"]["spec"]
+    require(
+        job["metadata"]["namespace"] == target["namespace"]
+        and pod.get("automountServiceAccountToken") is False
+        and pod.get("enableServiceLinks") is False
+        and pod.get("restartPolicy") == "Never"
+        and pod.get("securityContext", {}).get("runAsNonRoot") is True,
+        "Document administration Pod isolation differs",
+    )
+    [migrate] = pod["containers"]
+    expected_timeout = "${MIGRATION_TIMEOUT}" if environment == "qa" else "120s"
+    require(
+        migrate["command"] == ["/document-migrate"]
+        and migrate["args"]
+        == [
+            "--operation=migrate",
+            f"--environment={environment}",
+            f"--context={target['context']}",
+            f"--target-file={ADMIN_DIRECTORY}/target/target.json",
+            f"--database-url-file={ADMIN_DIRECTORY}/migrator/database-url",
+            f"--ca-file={ADMIN_DIRECTORY}/migrator/ca.crt",
+            f"--timeout={expected_timeout}",
+        ]
+        and migrate.get("securityContext", {}).get("readOnlyRootFilesystem") is True
+        and migrate.get("securityContext", {}).get("allowPrivilegeEscalation") is False,
+        "Document administration migrator command or arguments differ",
+    )
+    mounts = {
+        mount["name"]: (mount["mountPath"], mount.get("readOnly"))
+        for mount in migrate.get("volumeMounts", [])
+    }
+    secrets = {volume["name"]: volume["secret"]["secretName"] for volume in pod["volumes"]}
+    require(
+        mounts
+        == {
+            "target": (f"{ADMIN_DIRECTORY}/target", True),
+            "migrator": (f"{ADMIN_DIRECTORY}/migrator", True),
+        }
+        and secrets
+        == {
+            "target": f"{environment}-document-postgres-admin-target",
+            "migrator": f"{environment}-document-postgres-migrator-creds",
+        },
+        "Document administration Secret binding differs",
+    )
+    require(
+        network is not None
+        and {"ingress": [], "egress": [], **network["spec"]} == expected_init_policy(environment),
+        "Document initialization egress must allow only DNS and the Document PostgreSQL cluster",
+    )
+    return job
 
 
 def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
@@ -1003,6 +1101,7 @@ class Target:
 def check_render() -> None:
     environment = os.environ.get("DEPLOY_ENV", "")
     validate_render(environment, render(environment))
+    validate_administration(environment, render_administration(environment))
 
 
 def secret_and_image(target: Target, image: str) -> None:
@@ -1018,16 +1117,83 @@ def record_snapshot(stage: str, value: dict[str, Any]) -> None:
     print(f"document-deployment: {stage}: {json.dumps(value, sort_keys=True)}", file=sys.stderr)
 
 
-def administration_snapshot(_target: Target) -> dict[str, Any]:
-    raise DeploymentError("Document has no administration owner")
+def resource_environment(target: Target) -> dict[str, str]:
+    values = safe_environment()
+    values.update(
+        {
+            "DOCUMENT_RESOURCE_ENV": target.environment,
+            "DOCUMENT_RESOURCE_CONTEXT": target.context,
+            "DOCUMENT_RESOURCE_DATA_NS": target.data_namespace,
+            "DOCUMENT_RESOURCE_SVC_NS": target.namespace,
+            "DOCUMENT_RESOURCE_PROBE_KEY": RESOURCE_PROBE_KEY,
+            "PYTHONPATH": str(ROOT),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+    return values
 
 
-def initialization_check(_target: Target) -> None:
-    raise DeploymentError("Document has no initialization owner")
+def resource_action(target: Target, action: str) -> str:
+    require(action in {"inspect", "verify"}, "unsupported read-only resource action")
+    result = run_command(
+        [
+            os.environ.get("MAKE_COMMAND", "make"),
+            "--no-print-directory",
+            "-C",
+            str(ROOT / "services/document-service"),
+            f"resource-{action}",
+        ],
+        cwd=ROOT,
+        env=resource_environment(target),
+        timeout_seconds=180,
+        teardown_seconds=10,
+        activity=f"Document resource {action}",
+    )
+    return result.stdout.strip()
 
 
-def initialization_complete(_target: Target) -> None:
-    raise DeploymentError("Document has no initialization owner")
+def resource_snapshot(target: Target) -> dict[str, Any]:
+    try:
+        value = json.loads(resource_action(target, "inspect"))
+    except ValueError as error:
+        raise DeploymentError("resource inspection is malformed") from error
+    require(
+        isinstance(value, dict)
+        and set(value) == {"environment", "jsreport", "kafka", "minio", "postgres"}
+        and value["environment"] == target.environment
+        and isinstance(value["postgres"], dict)
+        and set(value["postgres"]) == {"history", "historyState", "memberships", "roles", "table"}
+        and isinstance(value["postgres"]["table"], bool)
+        and isinstance(value["postgres"]["history"], bool)
+        and value["postgres"]["historyState"] in HISTORY_STATES
+        and isinstance(value["postgres"]["roles"], list)
+        and isinstance(value["minio"], dict)
+        and isinstance(value["jsreport"], dict)
+        and isinstance(value["kafka"], dict),
+        "resource inspection has unexpected state",
+    )
+    return value
+
+
+def administration_snapshot(target: Target) -> dict[str, Any]:
+    return resource_snapshot(target)
+
+
+def role_snapshot(target: Target) -> dict[str, Any]:
+    return resource_snapshot(target)
+
+
+def initialization_check(target: Target) -> None:
+    resource_action(target, "verify")
+
+
+def initialization_complete(target: Target) -> None:
+    initialization_check(target)
+    state = resource_snapshot(target)["postgres"]
+    require(
+        state["table"] is True and state["historyState"] == "version=2",
+        "Document initialization is absent or differs from target enrollment",
+    )
 
 
 def rollout(target: Target) -> None:
@@ -1352,17 +1518,38 @@ def qa_release_ownership() -> None:
     bundle = list(
         yaml.safe_load_all((ROOT / "k8s/flux/qa/releases/document/release.yaml").read_text())
     )
-    owners = [item for item in bundle if item.get("kind") == "Kustomization"]
-    sources = [item for item in bundle if item.get("kind") == "GitRepository"]
+    sources = {item["metadata"]["name"] for item in bundle if item.get("kind") == "GitRepository"}
+    owners = {
+        item["metadata"]["name"]: item for item in bundle if item.get("kind") == "Kustomization"
+    }
+    api = owners.pop("qa-document-api", None)
     require(
-        len(bundle) == 2
-        and len(owners) == 1
-        and len(sources) == 1
-        and owners[0]["metadata"]["name"] == "qa-document-api"
-        and owners[0]["spec"]["sourceRef"]
-        == {"kind": "GitRepository", "name": sources[0]["metadata"]["name"]}
-        and not owners[0]["spec"].get("dependsOn"),
-        "QA Document release bundle must contain one source and its API owner",
+        api is not None
+        and len(sources) + len(owners) + 1 == len(bundle)
+        and api["spec"]["sourceRef"].get("kind") == "GitRepository"
+        and api["spec"]["sourceRef"].get("name") in sources,
+        "QA Document release bundle must contain its sources and one API owner",
+    )
+    require(
+        all(
+            item["spec"].get("path") == QA_ADMINISTRATION_PATH
+            and item["spec"].get("sourceRef", {}).get("name") in sources
+            for item in owners.values()
+        ),
+        "QA Document initialization owners must apply the administration overlay of their source",
+    )
+    # Only the one-source bundle prepared before Document declared initialization may lack a
+    # prerequisite. The first initialized release replaces it, and the exception then goes.
+    dependencies = api["spec"].get("dependsOn", [])
+    prerequisite = owners.get(dependencies[0].get("name")) if len(dependencies) == 1 else None
+    require(
+        (not owners and not dependencies and len(sources) == 1)
+        or (
+            prerequisite is not None
+            and prerequisite["spec"].get("suspend") is not True
+            and prerequisite["spec"]["sourceRef"] == api["spec"]["sourceRef"]
+        ),
+        "QA Document API must depend on its own release initialization",
     )
 
 
@@ -1488,14 +1675,16 @@ def main(argv: list[str] | None = None) -> int:
         validate_render(environment, text)
         if arguments[0] == "render":
             sys.stdout.write(text)
+        else:
+            validate_administration(environment, render_administration(environment))
     if arguments[0] == "check":
         qa_release_ownership()
         for environment in ("local-dev", "qa"):
             validate_legacy_identity(environment)
             validate_ordinary_gateway_route(environment)
         print(
-            "document-deployment-check: local-dev/QA renders, QA release ownership "
-            "and legacy separation passed"
+            "document-deployment-check: local-dev/QA renders, administration renders, "
+            "QA release ownership and legacy separation passed"
         )
     return 0
 
