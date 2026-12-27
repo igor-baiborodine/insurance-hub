@@ -71,6 +71,90 @@
       "value": 1
     },
     {
+      "name": "insurance_hub_payment_dependencies_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "postgresql", "insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "success"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "insurance_hub_payment_dependencies_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "postgresql", "insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "error"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_dependency_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "postgresql", "insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "success", "le": "0.05"},
+      "value": {"kind": "linear", "initial": 0, "step": 8}
+    },
+    {
+      "name": "insurance_hub_payment_dependency_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "postgresql", "insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "success", "le": "+Inf"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "insurance_hub_payment_dependencies_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "object_store", "insurance_hub_payment_operation": "read_statement", "insurance_hub_payment_outcome": "success"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "insurance_hub_payment_dependencies_total",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "object_store", "insurance_hub_payment_operation": "read_statement", "insurance_hub_payment_outcome": "error"},
+      "value": 0
+    },
+    {
+      "name": "insurance_hub_payment_dependency_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "object_store", "insurance_hub_payment_operation": "read_statement", "insurance_hub_payment_outcome": "success", "le": "0.05"},
+      "value": {"kind": "linear", "initial": 0, "step": 8}
+    },
+    {
+      "name": "insurance_hub_payment_dependency_duration_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"insurance_hub_payment_dependency": "object_store", "insurance_hub_payment_operation": "read_statement", "insurance_hub_payment_outcome": "success", "le": "+Inf"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "db_client_connection_wait_time_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"db_client_connection_pool_name": "payment-writer", "le": "0.01"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "db_client_connection_wait_time_seconds_bucket",
+      "use_common_labels": true,
+      "labels": {"db_client_connection_pool_name": "payment-writer", "le": "+Inf"},
+      "value": {"kind": "linear", "initial": 0, "step": 10}
+    },
+    {
+      "name": "db_client_connection_count",
+      "use_common_labels": true,
+      "labels": {"db_client_connection_pool_name": "payment-writer", "db_client_connection_state": "used"},
+      "value": 1
+    },
+    {
+      "name": "db_client_connection_count",
+      "use_common_labels": true,
+      "labels": {"db_client_connection_pool_name": "payment-writer", "db_client_connection_state": "idle"},
+      "value": 3
+    },
+    {
+      "name": "db_client_connection_max",
+      "use_common_labels": true,
+      "labels": {"db_client_connection_pool_name": "payment-writer"},
+      "value": 4
+    },
+    {
+      "name": "db_client_connection_timeouts_total",
+      "use_common_labels": true,
+      "labels": {"db_client_connection_pool_name": "payment-writer"},
+      "value": 0
+    },
+    {
       "name": "insurance_hub_payment_events_total",
       "use_common_labels": true,
       "labels": {"insurance_hub_payment_event_type": "registered", "insurance_hub_payment_outcome": "success"},

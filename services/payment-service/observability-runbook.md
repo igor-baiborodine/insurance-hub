@@ -60,6 +60,11 @@ writer pool signals plus Go runtime and process instruments:
   `db_client_connection_max`, `db_client_connection_wait_time_seconds` and
   `db_client_connection_timeouts_total`, labelled `db_client_connection_pool_name="payment-writer"`.
 
+The dashboard charts the calls in **PostgreSQL call outcomes**, **PostgreSQL and pool latency**,
+**Object-store call outcomes** and **Object-store call latency percentiles**, and the writer pool
+in **Database pool pressure**. A rising pool wait with used connections at the maximum, or any
+acquisition timeout, means the pool is saturated rather than the database slow.
+
 Both workers should report enabled for a serving workload.
 `enabled=0` means a worker is disabled, not that its telemetry is missing. A completed
 statement outcome `idle` is healthy. Missing worker samples, an absent runtime series and an
