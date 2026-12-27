@@ -49,7 +49,7 @@
     {
       "name": "insurance_hub_payment_dependency_ready",
       "use_common_labels": true,
-      "labels": {"insurance_hub_payment_dependency": "database"},
+      "labels": {"insurance_hub_payment_dependency": "postgresql"},
       "value": 1
     },
     {

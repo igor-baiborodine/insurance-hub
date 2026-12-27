@@ -56,9 +56,7 @@ make go-svc-deploy-render SVC_NAME=payment DEPLOY_ENV=qa
 The QA overlay commits `${PAYMENT_SERVICE_VERSION}` as its image tag and runtime version; the
 release bundle supplies the value with the published tag and digest. The check rejects a shared QA
 activation of Payment, an API owner that does not depend on its own release's initialization, and a
-placeholder or unpinned release. The one exception is the bundle prepared before Payment declared
-initialization: one source and its API owner, with no prerequisite. The first initialized release
-replaces it. The check also verifies each `administration` overlay: one
+placeholder or unpinned release. The check also verifies each `administration` overlay: one
 `<environment>-payment-init` Job that runs only `/payment-migrate` with the enrollment and migrator
 Secrets, and a NetworkPolicy that selects only the Job's Pods, admits no ingress and allows egress
 only to DNS and the environment's Payment CNPG Pods on port 5432.
@@ -149,7 +147,7 @@ startup check. Either condition stalls `qa-payment-api`.
 
 | Input | Where | Contents |
 | --- | --- | --- |
-| Login `go_payment_writer` | `qa-postgres-payment` in `qa-data` | `LOGIN`, `CONNECT` on `payment`; no ownership, membership or `CREATE` (see [PostgreSQL resources and schema](#postgresql-resources-and-schema)) |
+| Login `go_payment_writer` | `qa-postgres-payment` in `qa-data` | `LOGIN`, `CONNECT` on `payment`; role-level `statement_timeout = '2s'`; no ownership, membership or `CREATE` (see [PostgreSQL resources and schema](#postgresql-resources-and-schema)) |
 | Secret `qa-payment-postgres-writer-creds` | `qa-svc` | `database-url`, `ca.crt` from `qa-postgres-payment-ca` |
 | MinIO user and policy `payment-reader` | `qa-minio-payment` tenant | Get, put and delete objects plus list and location on `payments-import` only (see [MinIO reader](#minio-reader)) |
 | Secret `qa-payment-minio-reader-creds` | `qa-svc` | `endpoint`, `access-key`, `secret-key`, `ca.crt` from the tenant namespace `kube-root-ca.crt` |
@@ -450,10 +448,15 @@ reported cause and redeploy; never repair history by hand. All three Secrets mus
 QA release merges. `resource-verify` proves that the migrator can assume `payment` and that the writer reads every
 Payment table and is denied DDL, `DELETE`, history reads and the owner role with SQLSTATE `42501`.
 
+`resource-ensure` sets `statement_timeout = '2s'` on `go_payment_writer`. The value sits above
+`DB_QUERY_TIMEOUT` (`1s`), so the service's own bound fires first, and below `REQUEST_TIMEOUT`
+(`8s`). The migrator stays bounded by the Job deadline. `resource-inspect` reports the role value
+as `writerStatementTimeout`, and `resource-verify` requires it on the role and in a writer session,
+and requires the server to cancel a writer statement that outlasts it (SQLSTATE 57014). Rerun
+`resource-ensure` on an existing target to apply a changed value; it keeps the credentials.
+
 `go_payment_writer` connects to `payment` only: it owns no object, holds no role membership and
-cannot create schemas or objects. The database owner `payment` keeps all schema authority. QA's
-writer login and Secret were provisioned before these targets; `resource-ensure` refuses them
-rather than adopting them, so do not run it in QA without a separately authorized proposal.
+cannot create schemas or objects. The database owner `payment` keeps all schema authority.
 
 ### MinIO reader
 

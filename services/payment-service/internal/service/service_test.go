@@ -22,6 +22,7 @@ import (
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
@@ -42,6 +43,7 @@ import (
 	transport "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/grpc"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/importer"
 	paymentkafka "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/kafka"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/objectstore"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres"
 )
 
@@ -75,7 +77,7 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 		handlerStarted: handlerStarted,
 		releaseHandler: releaseHandler,
 	}
-	deps.newAccountReads = func(databasePool) (transport.AccountReads, error) { return reads, nil }
+	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) { return reads, nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
 	var logs bytes.Buffer
@@ -235,7 +237,7 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 		}
 		return nil
 	}
-	deps.newObjectStore = func(config.ObjectStore) (statementObjectStore, error) {
+	deps.newObjectStore = func(config.ObjectStore, objectstore.CallObserver) (statementObjectStore, error) {
 		return objectStore, nil
 	}
 	deps.newConnection = func(string, telemetryProvider, config.Config) (gatewayConnection, error) {
@@ -292,7 +294,7 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 			}
 			connection.setState(state)
 		}},
-		{name: "database", setAvailable: databaseAvailable.Store},
+		{name: "postgresql", setAvailable: databaseAvailable.Store},
 		{name: "object_store", setAvailable: objectStoreAvailable.Store},
 		{name: "registration", setAvailable: func(available bool) {
 			registrationWorker.unavailable.Store(!available)
@@ -509,7 +511,7 @@ func TestRun_StatementModeStartsAndStopsImporterBeforeSharedClients(t *testing.T
 	deps.openPool = func(context.Context, config.Database) (databasePool, error) {
 		return pool, nil
 	}
-	deps.newObjectStore = func(config.ObjectStore) (statementObjectStore, error) {
+	deps.newObjectStore = func(config.ObjectStore, objectstore.CallObserver) (statementObjectStore, error) {
 		return objects, nil
 	}
 	var workerSettings importer.Settings
@@ -631,7 +633,7 @@ func TestRun_ProductionCompositionRefusesUnverifiedDependenciesAndReleasesEarlie
 			deps.checkDatabase = func(context.Context, postgres.QueryRower, time.Duration) error {
 				return test.checkErr
 			}
-			deps.newObjectStore = func(config.ObjectStore) (statementObjectStore, error) {
+			deps.newObjectStore = func(config.ObjectStore, objectstore.CallObserver) (statementObjectStore, error) {
 				if test.objectStoreErr != nil {
 					return nil, test.objectStoreErr
 				}
@@ -910,7 +912,7 @@ func TestRun_PropagatesServiceDeadlineAndCallerCancellationThroughRPC(t *testing
 	}
 	started := make(chan string, 2)
 	finished := make(chan error, 2)
-	deps.newAccountReads = func(databasePool) (transport.AccountReads, error) {
+	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
 		return &fakeAccountReads{balanceFunc: func(
 			ctx context.Context,
 			accountNumber string,
@@ -1008,7 +1010,7 @@ func TestRun_EnforcesGatewayClientReceiveLimit(t *testing.T) {
 	settings := testConfig(t)
 	settings.MaxSendBytes = 1
 	deps := testDependencies()
-	deps.newAccountReads = func(databasePool) (transport.AccountReads, error) {
+	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
 		return &fakeAccountReads{accounts: []application.Account{{
 			PolicyAccountNumber: "payment-1",
 			PolicyNumber:        "policy-1",
@@ -1060,7 +1062,7 @@ func TestRun_HTTPToRPCFailureTelemetryExcludesPrivateMarker(t *testing.T) {
 	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
 		return provider, nil
 	}
-	deps.newAccountReads = func(databasePool) (transport.AccountReads, error) {
+	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
 		return &fakeAccountReads{err: errors.New(marker)}, nil
 	}
 	addresses := make(chan string, 3)
@@ -1129,7 +1131,7 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	}
 	started := make(chan struct{})
 	release := make(chan struct{})
-	deps.newAccountReads = func(databasePool) (transport.AccountReads, error) {
+	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
 		return &fakeAccountReads{balanceFunc: func(
 			context.Context,
 			string,
@@ -1259,6 +1261,7 @@ func testConfig(t *testing.T) config.Config {
 		Database: config.Database{
 			MaxConnections: 1,
 			ConnectTimeout: time.Second,
+			AcquireTimeout: 100 * time.Millisecond,
 			QueryTimeout:   100 * time.Millisecond,
 		},
 		ObjectStore: config.ObjectStore{
@@ -1286,7 +1289,7 @@ func testDependencies() dependencies {
 	deps.checkDatabase = func(context.Context, postgres.QueryRower, time.Duration) error {
 		return nil
 	}
-	deps.newObjectStore = func(config.ObjectStore) (statementObjectStore, error) {
+	deps.newObjectStore = func(config.ObjectStore, objectstore.CallObserver) (statementObjectStore, error) {
 		ready := &atomic.Bool{}
 		ready.Store(true)
 		return &fakeManagedDependency{ready: ready}, nil
@@ -1301,7 +1304,7 @@ func testDependencies() dependencies {
 	) (eventWorker, error) {
 		return &fakeEventWorker{}, nil
 	}
-	deps.newAccountReads = func(databasePool) (transport.AccountReads, error) {
+	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
 		return &fakeAccountReads{accounts: []application.Account{}}, nil
 	}
 	return deps
@@ -1358,7 +1361,8 @@ func (*fakePool) QueryRow(context.Context, string, ...any) pgx.Row { return nil 
 func (*fakePool) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
 	return nil, errors.New("fake pool does not serve account reads")
 }
-func (pool *fakePool) Close() { pool.closed.Store(true) }
+func (*fakePool) Stat() *pgxpool.Stat { return nil }
+func (pool *fakePool) Close()         { pool.closed.Store(true) }
 
 type fakeManagedDependency struct {
 	ready   *atomic.Bool

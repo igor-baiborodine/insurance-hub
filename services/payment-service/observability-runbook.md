@@ -42,8 +42,25 @@ following this runbook.
 
 ## Signal and safety boundary
 
-Payment exports bounded request, dependency-readiness, registration and statement signals plus Go
-runtime and process instruments. Both workers should report enabled for a serving workload.
+Payment exports bounded request, dependency-call, dependency-readiness, registration, statement and
+writer pool signals plus Go runtime and process instruments:
+
+- dependency call outcome and duration: `insurance_hub_payment_dependencies_total` and
+  `insurance_hub_payment_dependency_duration_seconds`, with `insurance_hub_payment_dependency` set
+  to `postgresql` (operations `list_accounts`, `read_account_balance`, `store_registration`,
+  `store_statement`, `resume_statement`, `list_posted_statements` and `archive_statement`) or
+  `object_store` (operations `list_statements`, `read_statement`, `read_processed_statement` and
+  `archive_statement`). Each call also emits a client span and a `dependency completed` log. A
+  missing account, a conflicting replay or a missing, oversized or changed statement object is a
+  `success`: the dependency answered;
+- one readiness gauge per dependency: `insurance_hub_payment_dependency_ready` with
+  `insurance_hub_payment_dependency` set to `gateway`, `postgresql`, `object_store`,
+  `registration` or `statement`;
+- writer pool state: `db_client_connection_count` by `db_client_connection_state`,
+  `db_client_connection_max`, `db_client_connection_wait_time_seconds` and
+  `db_client_connection_timeouts_total`, labelled `db_client_connection_pool_name="payment-writer"`.
+
+Both workers should report enabled for a serving workload.
 `enabled=0` means a worker is disabled, not that its telemetry is missing. A completed
 statement outcome `idle` is healthy. Missing worker samples, an absent runtime series and an
 enabled worker with increasing in-flight age are different states.
@@ -347,15 +364,17 @@ Compare `PaymentDatabaseNotReady` and `PaymentObjectStoreNotReady` with the read
 the affected Pods:
 
 ```promql
-insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency=~"database|object_store"}
+insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency=~"postgresql|object_store"}
+sum by (insurance_hub_payment_dependency, insurance_hub_payment_operation, insurance_hub_payment_outcome) (
+  increase(insurance_hub_payment_dependencies_total{service_name="payment-service",insurance_hub_payment_outcome!="success"}[15m]))
 ```
 
 A reached database check at 0 leads to [Database readiness](#database-readiness). A reached
 object-store check at 0 leads to [Object-store failures](#object-store-failures). A database
 failure can leave the object-store gauge stale. Even if both gauges are 1, a transient connection,
-database transaction or object operation can have failed during the tick. If neither check
-explains the alert, correlate the tick's bounded outcome with the database and object-store
-checks before assigning a cause. Stop and escalate if the cause remains unclear.
+database transaction or object operation can have failed during the tick; the second query names
+that call's dependency, operation and outcome. If neither explains the alert, correlate the tick's
+bounded outcome with the database and object-store checks before assigning a cause. Stop and escalate if the cause remains unclear.
 
 Each tick reports only its highest-priority outcome. A `dependency_failure` can mask a review
 or a durable posting awaiting archive from that same tick. After recovery, confirm both

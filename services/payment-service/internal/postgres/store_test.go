@@ -17,13 +17,22 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres/dbgen"
 )
 
-func TestNewStore_RequiresPool(t *testing.T) {
-	// when
-	store, err := NewStore(nil)
+// testBounds lets every fake operation finish; the bounds tests set their own.
+var testBounds = StoreSettings{AcquireTimeout: time.Second, QueryTimeout: time.Second}
 
-	// then
-	if store != nil || err == nil {
-		t.Fatalf("NewStore(nil) = (%v, %v), want error", store, err)
+func TestNewStore_RequiresPoolAndPositiveBounds(t *testing.T) {
+	for name, build := range map[string]func() (*Store, error){
+		"pool": func() (*Store, error) { return NewStore(nil, testBounds) },
+		"acquire bound": func() (*Store, error) {
+			return NewStore(&fakeTxBeginner{}, StoreSettings{QueryTimeout: time.Second})
+		},
+		"query bound": func() (*Store, error) {
+			return NewStore(&fakeTxBeginner{}, StoreSettings{AcquireTimeout: time.Second})
+		},
+	} {
+		if store, err := build(); store != nil || err == nil {
+			t.Errorf("without %s: (%v, %v), want error", name, store, err)
+		}
 	}
 }
 
@@ -31,18 +40,18 @@ func TestStoreReadOnly_UsesBoundedReadTransaction(t *testing.T) {
 	// given
 	tx := &fakeTx{rollbackErr: pgx.ErrTxClosed}
 	beginner := &fakeTxBeginner{tx: tx}
-	store, err := NewStore(beginner)
+	store, err := NewStore(beginner, testBounds)
 	if err != nil {
 		t.Fatal(err)
 	}
 	workCalls := 0
-	work := func(*dbgen.Queries) error {
+	work := func(context.Context, *dbgen.Queries) error {
 		workCalls++
 		return nil
 	}
 
 	// when
-	err = store.readOnly(t.Context(), work)
+	err = store.readOnly(t.Context(), "list_accounts", work)
 	// then
 	if err != nil {
 		t.Fatal(err)
@@ -65,18 +74,18 @@ func TestStoreWrite_UsesReadCommittedTransaction(t *testing.T) {
 	// given
 	tx := &fakeTx{rollbackErr: pgx.ErrTxClosed}
 	beginner := &fakeTxBeginner{tx: tx}
-	store, err := NewStore(beginner)
+	store, err := NewStore(beginner, testBounds)
 	if err != nil {
 		t.Fatal(err)
 	}
 	workCalls := 0
-	work := func(*dbgen.Queries) error {
+	work := func(context.Context, *dbgen.Queries) error {
 		workCalls++
 		return nil
 	}
 
 	// when
-	err = store.write(t.Context(), work)
+	err = store.write(t.Context(), "store_registration", work)
 	// then
 	if err != nil {
 		t.Fatal(err)
@@ -132,14 +141,14 @@ func TestStoreReadOnly_PreservesFailures(t *testing.T) {
 				rollbackErr: test.rollbackErr,
 			}
 			beginner := &fakeTxBeginner{tx: tx, err: test.beginErr}
-			store, err := NewStore(beginner)
+			store, err := NewStore(beginner, testBounds)
 			if err != nil {
 				t.Fatal(err)
 			}
-			work := func(*dbgen.Queries) error { return test.workErr }
+			work := func(context.Context, *dbgen.Queries) error { return test.workErr }
 
 			// when
-			err = store.readOnly(t.Context(), work)
+			err = store.readOnly(t.Context(), "list_accounts", work)
 
 			// then
 			if err == nil {
@@ -160,7 +169,7 @@ func TestStoreListAccounts_PreservesQueryFailure(t *testing.T) {
 	store, err := NewStore(&fakeTxBeginner{tx: &fakeTx{
 		queryErr:    queryErr,
 		rollbackErr: pgx.ErrTxClosed,
-	}})
+	}}, testBounds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +214,7 @@ func TestStoreReadAccountBalance_ValidatesDatabaseValues(t *testing.T) {
 			store, err := NewStore(&fakeTxBeginner{tx: &fakeTx{
 				row:         test.row,
 				rollbackErr: pgx.ErrTxClosed,
-			}})
+			}}, testBounds)
 			if err != nil {
 				t.Fatal(err)
 			}

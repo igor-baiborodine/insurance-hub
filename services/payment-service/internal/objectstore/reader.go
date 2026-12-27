@@ -46,6 +46,15 @@ type minioClient interface {
 
 type versionDelete func(context.Context, string, string) error
 
+// CallObserver starts one observed MinIO operation; the returned function records its outcome.
+type CallObserver interface {
+	Start(
+		ctx context.Context,
+		dependency string,
+		operation string,
+	) (context.Context, func(context.Context, string))
+}
+
 // Reader reads and reconciles statements in the fixed payments-import bucket.
 type Reader struct {
 	client                minioClient
@@ -54,10 +63,12 @@ type Reader struct {
 	maximumStatementBytes int
 	fetchTimeout          time.Duration
 	deleteAccepted        versionDelete
+	calls                 CallObserver
 }
 
-// NewReader constructs the verified bounded object-store adapter.
-func NewReader(settings config.ObjectStore) (*Reader, error) {
+// NewReader constructs the verified bounded object-store adapter. Calls is optional; without it
+// the reader records no telemetry.
+func NewReader(settings config.ObjectStore, calls CallObserver) (*Reader, error) {
 	if settings.Endpoint == nil || settings.Bucket == "" || settings.FetchTimeout <= 0 ||
 		settings.MaximumStatementBytes <= 0 {
 		return nil, errors.New(
@@ -96,6 +107,7 @@ func NewReader(settings config.ObjectStore) (*Reader, error) {
 		client: client, transport: transport, bucket: settings.Bucket,
 		maximumStatementBytes: settings.MaximumStatementBytes,
 		fetchTimeout:          settings.FetchTimeout,
+		calls:                 calls,
 	}
 	reader.deleteAccepted = newVersionDelete(
 		settings.Bucket,
@@ -145,10 +157,12 @@ func (reader *Reader) CheckReadAccess(ctx context.Context) error {
 func (reader *Reader) DiscoverStatements(
 	ctx context.Context,
 	businessDate time.Time,
-) ([]string, error) {
+) (result []string, resultErr error) {
 	if reader == nil || reader.client == nil {
 		return nil, application.ErrStatementUnavailable
 	}
+	ctx, finish := reader.observe(ctx, "list_statements")
+	defer func() { finish(ctx, callOutcome(resultErr)) }()
 	deadline := time.Date(
 		businessDate.UTC().Year(),
 		businessDate.UTC().Month(),
@@ -209,7 +223,10 @@ func (reader *Reader) ReadStatement(
 	if reader == nil || reader.client == nil || !application.ValidStatementSourceName(key) {
 		return application.StatementSnapshot{}, application.ErrStatementUnavailable
 	}
-	return reader.readObject(ctx, key, key)
+	ctx, finish := reader.observe(ctx, "read_statement")
+	snapshot, err := reader.readObject(ctx, key, key)
+	finish(ctx, callOutcome(err))
+	return snapshot, err
 }
 
 // ReadProcessedStatement reads accepted bytes only for durable-receipt recovery.
@@ -221,7 +238,10 @@ func (reader *Reader) ReadProcessedStatement(
 		!application.ValidStatementSourceName(sourceName) {
 		return application.StatementSnapshot{}, application.ErrStatementUnavailable
 	}
-	return reader.readObject(ctx, processedName(sourceName), sourceName)
+	ctx, finish := reader.observe(ctx, "read_processed_statement")
+	snapshot, err := reader.readObject(ctx, processedName(sourceName), sourceName)
+	finish(ctx, callOutcome(err))
+	return snapshot, err
 }
 
 func (reader *Reader) readObject(
@@ -241,15 +261,44 @@ func (reader *Reader) readObject(
 func (reader *Reader) ArchiveStatement(
 	ctx context.Context,
 	snapshot application.StatementSnapshot,
-) error {
+) (resultErr error) {
 	if reader == nil || reader.client == nil || reader.deleteAccepted == nil ||
 		!validSnapshot(snapshot) {
 		return application.ErrStatementInvalid
 	}
+	ctx, finish := reader.observe(ctx, "archive_statement")
+	defer func() { finish(ctx, callOutcome(resultErr)) }()
 	if err := reader.ensureProcessed(ctx, snapshot); err != nil {
 		return err
 	}
 	return reader.removeSource(ctx, snapshot)
+}
+
+func (reader *Reader) observe(
+	ctx context.Context,
+	operation string,
+) (context.Context, func(context.Context, string)) {
+	if reader.calls == nil {
+		return ctx, func(context.Context, string) {}
+	}
+	return reader.calls.Start(ctx, "object_store", operation)
+}
+
+// callOutcome reports the MinIO outcome of one operation. An answer decided from the stored
+// objects, such as a missing, oversized or changed statement, is a successful call.
+func callOutcome(err error) string {
+	switch {
+	case err == nil, errors.Is(err, application.ErrStatementNotFound),
+		errors.Is(err, application.ErrStatementLimit),
+		errors.Is(err, application.ErrStatementConflict):
+		return "success"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	default:
+		return "error"
+	}
 }
 
 func (reader *Reader) ensureProcessed(

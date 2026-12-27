@@ -148,7 +148,7 @@ tests:
   - name: Payment dependency readiness alerts fire independently and recover
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="database"}'
+      - series: 'insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="postgresql"}'
         values: '1x4 0x10 1x10'
       - series: 'insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="object_store"}'
         values: '1x14 0x10'

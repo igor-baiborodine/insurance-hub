@@ -617,39 +617,39 @@ def test_qa_release_ownership_rejects_an_api_owner_waiting_for_an_absent_initial
         payment.qa_release_ownership()
 
 
-def second_source(documents: list[dict]) -> None:
-    source = copy.deepcopy(documents[0])
-    source["metadata"]["name"] = "qa-payment-release-" + "0" * 16
-    documents.insert(0, source)
+def pre_initialization_bundle(documents: list[dict]) -> list[dict]:
+    """Return a synthetic one-source bundle whose API owner has no initialization prerequisite."""
+    [api] = [item for item in documents if item["metadata"]["name"] == "qa-payment-api"]
+    [source] = [
+        item
+        for item in documents
+        if item.get("kind") == "GitRepository"
+        and item["metadata"]["name"] == api["spec"]["sourceRef"]["name"]
+    ]
+    api = copy.deepcopy(api)
+    api["spec"].pop("dependsOn", None)
+    return [copy.deepcopy(source), api]
 
 
-def initialization_without_dependency(documents: list[dict]) -> None:
-    api = documents[-1]
-    documents.insert(
-        -1,
-        {
-            "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-            "kind": "Kustomization",
-            "metadata": {"name": "qa-payment-init-" + "0" * 16 + "-a1", "namespace": "flux-system"},
-            "spec": {"path": payment.QA_ADMINISTRATION_PATH, "sourceRef": api["spec"]["sourceRef"]},
-        },
-    )
+def api_without_dependency(documents: list[dict]) -> list[dict]:
+    for item in documents:
+        if item["metadata"]["name"] == "qa-payment-api":
+            item["spec"].pop("dependsOn", None)
+    return documents
 
 
 @pytest.mark.parametrize(
     "defect",
-    [second_source, initialization_without_dependency],
-    ids=["uninitialized-retained-source", "initialized-api-without-dependency"],
+    [pre_initialization_bundle, api_without_dependency],
+    ids=["pre-initialization-bundle", "initialized-api-without-dependency"],
 )
-def test_qa_release_ownership_accepts_no_other_bundle_without_a_prerequisite(
+def test_qa_release_ownership_rejects_an_api_owner_without_a_prerequisite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect
 ) -> None:
-    # given a bundle that is not the one-source bundle prepared before initialization
+    # given a bundle whose API owner does not wait for any initialization
     copy_ownership_files(tmp_path, monkeypatch)
     path = tmp_path / "k8s/flux/qa/releases/payment/release.yaml"
-    documents = list(yaml.safe_load_all(path.read_text()))
-    defect(documents)
-    path.write_text(yaml.safe_dump_all(documents))
+    path.write_text(yaml.safe_dump_all(defect(list(yaml.safe_load_all(path.read_text())))))
 
     # when / then the API owner must wait for its own release initialization
     with pytest.raises(DeploymentError, match="own release initialization"):
@@ -733,6 +733,7 @@ MIGRATED_STATE = {
     "minio": {"bucket": True, "readerSecret": "present"},
     "roles": ["go_payment_migrator", "go_payment_writer"],
     "targetSecret": "present",
+    "writerStatementTimeout": "2s",
 }
 
 

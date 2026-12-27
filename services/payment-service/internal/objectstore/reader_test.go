@@ -370,13 +370,73 @@ func TestReader_ArchiveStatement_StopsStalledOperation(t *testing.T) {
 	}
 }
 
+func TestReader_RecordsBoundedCallOutcomes(t *testing.T) {
+	// given a reachable bucket and one whose server is gone
+	fake := &fakeMinIO{
+		content: []byte("header\r\n"),
+		keys:    []string{"bankStatements_2018_8_2.csv"},
+	}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	calls := &recordingCalls{}
+	newObserved := func(endpoint string) *Reader {
+		reader, err := NewReader(settingsFor(t, endpoint, nil), calls)
+		if err != nil {
+			t.Fatalf("NewReader: %v", err)
+		}
+		t.Cleanup(reader.Close)
+		return reader
+	}
+	reachable, unreachable := newObserved(server.URL), newObserved(gone.URL)
+	const key = "bankStatements_2018_8_2.csv"
+
+	// when
+	_, listErr := reachable.DiscoverStatements(
+		t.Context(),
+		time.Date(2018, 8, 2, 0, 0, 0, 0, time.UTC),
+	)
+	_, readErr := reachable.ReadStatement(t.Context(), key)
+	_, failedErr := unreachable.ReadStatement(t.Context(), key)
+	_, invalidErr := reachable.ReadStatement(t.Context(), "not-a-statement")
+
+	// then
+	if listErr != nil || readErr != nil || failedErr == nil || invalidErr == nil {
+		t.Fatalf("errors = (%v, %v, %v, %v)", listErr, readErr, failedErr, invalidErr)
+	}
+	want := "[object_store list_statements success object_store read_statement success " +
+		"object_store read_statement error]"
+	if fmt.Sprint(calls.calls) != want {
+		t.Errorf("observed calls = %v; a rejected name makes no call", calls.calls)
+	}
+}
+
+// recordingCalls records each observed operation as "dependency operation outcome".
+type recordingCalls struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (calls *recordingCalls) Start(
+	ctx context.Context,
+	dependency string,
+	operation string,
+) (context.Context, func(context.Context, string)) {
+	return ctx, func(_ context.Context, outcome string) {
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		calls.calls = append(calls.calls, dependency+" "+operation+" "+outcome)
+	}
+}
+
 func TestNewReader_RejectsMissingTrust(t *testing.T) {
 	// given
 	settings := settingsFor(t, "https://127.0.0.1:9000", nil)
 	settings.CAFile = filepath.Join(t.TempDir(), "missing.crt")
 
 	// when
-	reader, err := NewReader(settings)
+	reader, err := NewReader(settings, nil)
 
 	// then
 	if err == nil {
@@ -598,7 +658,7 @@ func (fake *fakeMinIO) requests() []recordedRequest {
 
 func newTestReader(t *testing.T, settings config.ObjectStore) *Reader {
 	t.Helper()
-	reader, err := NewReader(settings)
+	reader, err := NewReader(settings, nil)
 	if err != nil {
 		t.Fatalf("NewReader: %v", err)
 	}

@@ -641,7 +641,7 @@ func TestLoad_DependencySettings(t *testing.T) {
 		t.Errorf("StartupTimeout = %v, want 10s", got.StartupTimeout)
 	}
 	if got.Database.MaxConnections != 4 || got.Database.ConnectTimeout != 3*time.Second ||
-		got.Database.QueryTimeout != time.Second {
+		got.Database.AcquireTimeout != time.Second || got.Database.QueryTimeout != time.Second {
 		t.Errorf("database limits = %+v", got.Database)
 	}
 	if got.ObjectStore.Endpoint.String() != "https://minio.payment.svc:9000" ||
@@ -858,6 +858,11 @@ func TestLoad_RejectsInvalidDependencySettingsWithoutExposingValues(t *testing.T
 			"missing Kafka CA",
 			map[string]string{kafkaCAFileSetting: ""},
 			kafkaCAFileSetting, "is required",
+		},
+		{
+			"zero acquire timeout",
+			map[string]string{databaseAcquireSetting: "0s"},
+			databaseAcquireSetting, "must be a positive duration",
 		},
 		{
 			"zero startup timeout",

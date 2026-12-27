@@ -9,7 +9,7 @@
     },
     "expression_markers": {
       "PaymentDatabaseNotReady": [
-        "insurance_hub_payment_dependency=\"database\"",
+        "insurance_hub_payment_dependency=\"postgresql\"",
         "< 1"
       ],
       "PaymentHighLatency": [

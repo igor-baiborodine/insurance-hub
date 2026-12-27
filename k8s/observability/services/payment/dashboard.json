@@ -44,7 +44,7 @@
       "gridPos": {"h": 7, "w": 12, "x": 0, "y": 8},
       "id": 4,
       "targets": [
-        {"expr": "min(insurance_hub_payment_dependency_ready{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"database\"})", "refId": "A"}
+        {"expr": "min(insurance_hub_payment_dependency_ready{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"})", "refId": "A"}
       ],
       "title": "Database readiness",
       "type": "timeseries"
