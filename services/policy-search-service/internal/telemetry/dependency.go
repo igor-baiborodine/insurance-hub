@@ -12,12 +12,22 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// DependencyObserver records bounded Elasticsearch signals without query or policy attributes.
+const (
+	DependencyElasticsearch = "elasticsearch"
+	ReadinessGateway        = "gateway"
+	ReadinessRegistration   = "registration"
+	ReadinessTermination    = "termination"
+)
+
+// DependencyObserver records bounded Elasticsearch signals without query or policy attributes,
+// and the latest readiness result of each required dependency so an operator can tell which
+// boundary withdrew readiness.
 type DependencyObserver struct {
 	logger   *slog.Logger
 	tracer   trace.Tracer
 	requests metric.Int64Counter
 	duration metric.Float64Histogram
+	ready    metric.Int64Gauge
 }
 
 func NewDependencyObserver(
@@ -45,10 +55,38 @@ func NewDependencyObserver(
 	if err != nil {
 		return nil, errors.New("create dependency duration")
 	}
+	ready, err := meter.Int64Gauge(
+		"insurance_hub.policy_search.dependency.ready",
+		metric.WithUnit("{dependency}"),
+	)
+	if err != nil {
+		return nil, errors.New("create dependency readiness gauge")
+	}
 	return &DependencyObserver{
 		logger: logger, tracer: tracerProvider.Tracer("insurance-hub/service"),
-		requests: requests, duration: duration,
+		requests: requests, duration: duration, ready: ready,
 	}, nil
+}
+
+// Record stores 1 when the dependency check passed and 0 otherwise, without error details.
+func (observer *DependencyObserver) Record(ctx context.Context, dependency string, err error) {
+	value := int64(1)
+	if err != nil {
+		value = 0
+	}
+	observer.ready.Record(ctx, value, metric.WithAttributes(attribute.String(
+		"insurance_hub.policy_search.dependency",
+		boundedReadinessDependency(dependency),
+	)))
+}
+
+func boundedReadinessDependency(dependency string) string {
+	switch dependency {
+	case ReadinessGateway, DependencyElasticsearch, ReadinessRegistration, ReadinessTermination:
+		return dependency
+	default:
+		return "unknown"
+	}
 }
 
 type DependencyRequest struct {
@@ -91,7 +129,7 @@ func (request *DependencyRequest) Finish(ctx context.Context, err error) {
 	}
 	elapsed := time.Since(request.started)
 	attrs := []attribute.KeyValue{
-		attribute.String("insurance_hub.policy_search.dependency", "elasticsearch"),
+		attribute.String("insurance_hub.policy_search.dependency", DependencyElasticsearch),
 		attribute.String("insurance_hub.policy_search.operation", request.operation),
 		attribute.String("insurance_hub.policy_search.outcome", outcome),
 	}
@@ -107,7 +145,7 @@ func (request *DependencyRequest) Finish(ctx context.Context, err error) {
 		ctx,
 		level,
 		"dependency completed",
-		slog.String("dependency", "elasticsearch"),
+		slog.String("dependency", DependencyElasticsearch),
 		slog.String("operation", request.operation),
 		slog.String("outcome", outcome),
 		slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),

@@ -32,8 +32,8 @@ identity enforcement, filtering, queues and delivery. Prometheus owns recording 
 Grafana owns the provisioned read-only view, and Loki and Tempo own retained logs and traces.
 
 Policy Search emits request count and duration; Elasticsearch search/replace count, duration and
-client spans; registered/terminated event count and duration; worker enabled and in-flight-age
-gauges; Go runtime metrics; safe completion logs; and transport/dependency/event traces. The
+client spans; per-check dependency readiness gauges; registered/terminated event count and
+duration; worker enabled and in-flight-age gauges; Go runtime metrics; safe completion logs; and transport/dependency/event traces. The
 Elasticsearch service remains the query and projection dependency. Kafka remains the event source
 when workers are enabled, but this monitoring contract does not expose topic, group or record
 identity.
@@ -224,7 +224,13 @@ rollout window requires it. Keep auto-refresh at 30 seconds; broad multi-day ran
 identity changes and create expensive backend queries.
 
 Start with request rate/error/latency and readiness. Compare Elasticsearch outcome and duration
-with request latency. Check event rate/duration plus both fixed worker-state series. Use the failed
+with request latency. Readiness is recorded per evaluated check as
+`insurance_hub_policy_search_dependency_ready` (1 or 0) with
+`insurance_hub_policy_search_dependency` set to `gateway`, `elasticsearch`, `registration` or
+`termination`; the **Elasticsearch readiness** panel and the `registration ready` and
+`termination ready` lines of **Event worker state** chart them. A failed earlier check leaves the
+later gauges at their last value, so read them in that order. Check event rate/duration plus both
+fixed worker-state series. Use the failed
 request/worker log panel to copy one safe `trace_id`, then open the matching Tempo trace and compare
 the gateway, RPC and Elasticsearch spans. Never paste query text, policy identifiers or raw event
 bodies into dashboard variables or evidence.
@@ -333,7 +339,10 @@ evidence before any rollback.
 
 For request error or latency alerts, verify the minimum 20-request gate, split outcome/transport,
 then follow a trace into Elasticsearch. For Elasticsearch failure or latency, check dependency
-readiness and the service deployment runbook before changing timeouts. Event failure requires at
+readiness and the service deployment runbook before changing timeouts. For
+`PolicySearchElasticsearchNotReady`, confirm `/readyz` is 503 while `/livez` stays 200, then
+inspect the Elasticsearch cluster, the reader and writer Secrets, the CA and the NetworkPolicy;
+the worker readiness gauges are stale until Elasticsearch recovers. Event failure requires at
 least ten completions; inspect safe worker logs, readiness, assignment and Elasticsearch writer
 health. For resource pressure, unavailable or restart alerts, correlate Pod events, previous state,
 limits and the exact rollout. For telemetry delivery failure/backlog, keep the service available

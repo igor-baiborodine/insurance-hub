@@ -127,6 +127,14 @@ func run(traceIDValue string) error {
 			)
 		}
 	}
+	for _, dependency := range []string{
+		telemetry.ReadinessGateway,
+		telemetry.DependencyElasticsearch,
+		telemetry.ReadinessRegistration,
+		telemetry.ReadinessTermination,
+	} {
+		dependencyObserver.Record(context.Background(), dependency, nil)
+	}
 
 	flushContext, cancel := context.WithTimeout(context.Background(), settings.ExporterTimeout)
 	defer cancel()

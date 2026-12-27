@@ -21,6 +21,10 @@
         "> 0.25",
         ">= 20"
       ],
+      "PolicySearchElasticsearchNotReady": [
+        "insurance_hub_policy_search_dependency=\"elasticsearch\"",
+        "< 1"
+      ],
       "PolicySearchEventFailure": [
         "insurance_hub_policy_search_event_worker_enabled",
         "> 0.1",
@@ -71,6 +75,7 @@
       "PolicySearchHighLatency": "5m",
       "PolicySearchElasticsearchFailure": "2m",
       "PolicySearchElasticsearchHighLatency": "5m",
+      "PolicySearchElasticsearchNotReady": "2m",
       "PolicySearchEventFailure": "2m",
       "PolicySearchEventStalled": "2m",
       "PolicySearchEventCommitFailure": null,
@@ -101,7 +106,8 @@
       "dependencies": {
         "elasticsearch": [
           "PolicySearchElasticsearchFailure",
-          "PolicySearchElasticsearchHighLatency"
+          "PolicySearchElasticsearchHighLatency",
+          "PolicySearchElasticsearchNotReady"
         ]
       },
       "workers": {
@@ -135,7 +141,7 @@
   "dashboard": {
     "application_selector": "service_name=\"policy-search-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 30,
+    "minimum_prometheus_targets": 33,
     "path": "dashboard.json",
     "refresh": "30s",
     "required_markers": [
@@ -175,7 +181,8 @@
       "dependencies": {
         "elasticsearch": [
           "Elasticsearch outcomes",
-          "Elasticsearch latency percentiles"
+          "Elasticsearch latency percentiles",
+          "Elasticsearch readiness"
         ]
       },
       "workers": {

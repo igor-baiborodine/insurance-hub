@@ -355,8 +355,12 @@ only after the actual gRPC server accepts the owned gateway connection, the exac
 index is visible, and all listeners are serving. The owned same-process connection disables
 grpc-go channel idleness so an inactive but
 healthy gateway cannot become permanently unready. Each readiness request rechecks that the
-connection remains `READY` and Elasticsearch can see the exact index within `PROBE_TIMEOUT`;
-liveness stays independent of those dependencies.
+connection remains `READY`, Elasticsearch can see the exact index through the query client and,
+when the workers are enabled, the writer, and each worker keeps its group assignment, within
+`PROBE_TIMEOUT`; liveness stays independent of those dependencies. Each evaluated check records
+`insurance_hub.policy_search.dependency.ready` (1 or 0) for `gateway`, `elasticsearch`,
+`registration` or `termination`, so a withdrawal names the failing boundary. A failed earlier
+check leaves the later gauges at their last value.
 
 An interrupt or `SIGTERM` withdraws readiness, stops new business HTTP admission and lets accepted
 HTTP handlers finish before closing the gateway connection. It then gracefully or forcibly stops

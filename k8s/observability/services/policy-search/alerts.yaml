@@ -54,6 +54,17 @@ groups:
         labels:
           service: policy-search-service
           severity: warning
+      - alert: PolicySearchElasticsearchNotReady
+        annotations:
+          description: The reached Elasticsearch readiness check remained unhealthy for two minutes.
+          runbook_action: Confirm /readyz is 503 while /livez stays 200, then inspect the Elasticsearch cluster, the reader and writer Secrets, the CA and the NetworkPolicy; worker readiness gauges are stale until Elasticsearch recovers.
+          summary: Policy Search cannot reach Elasticsearch
+        expr: >-
+          min(insurance_hub_policy_search_dependency_ready{service_name="policy-search-service",insurance_hub_policy_search_dependency="elasticsearch"}) < 1
+        for: 2m
+        labels:
+          service: policy-search-service
+          severity: warning
       - alert: PolicySearchEventFailure
         annotations:
           description: More than 10% of at least 10 completed events failed while event workers were enabled.
