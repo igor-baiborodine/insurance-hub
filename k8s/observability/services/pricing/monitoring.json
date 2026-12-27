@@ -1,6 +1,10 @@
 {
   "alerts": {
     "expression_markers": {
+      "PricingDatabaseNotReady": [
+        "insurance_hub_pricing_dependency=\"postgresql\"",
+        "< 1"
+      ],
       "PricingDatabasePoolPressure": [
         "db_client_connection_state=\"used\"",
         "> 0.8"
@@ -51,6 +55,7 @@
       ]
     },
     "for": {
+      "PricingDatabaseNotReady": "2m",
       "PricingDatabasePoolPressure": "5m",
       "PricingDatabasePoolTimeouts": null,
       "PricingHighLatency": "5m",
@@ -81,6 +86,7 @@
       ],
       "dependencies": {
         "postgresql": [
+          "PricingDatabaseNotReady",
           "PricingDatabasePoolPressure",
           "PricingDatabasePoolTimeouts"
         ]
@@ -108,16 +114,15 @@
   "dashboard": {
     "application_selector": "service_name=\"pricing-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 28,
+    "minimum_prometheus_targets": 31,
     "path": "dashboard.json",
     "refresh": "30s",
     "required_markers": [
       "\"type\": \"loki\"",
       "\"type\": \"tempo\"",
       "trace_id",
-      "SELECT tariff",
+      "postgresql get_tariff",
       "insurance_hub_pricing_transport=\\\"grpc\\\"",
-      "storage_unavailable",
       "Legitimate idle time",
       "missing telemetry",
       "pod!~\\\"qa-pricing-api-legacy-.*\\\""
@@ -149,9 +154,10 @@
       },
       "dependencies": {
         "postgresql": [
-          "Database outcomes",
-          "Database and pool latency",
-          "Database pool pressure"
+          "PostgreSQL call outcomes",
+          "PostgreSQL and pool latency",
+          "Database pool pressure",
+          "Database readiness"
         ]
       },
       "workers": {}
@@ -183,7 +189,7 @@
       ],
       "metrics": [
         "insurance_hub_pricing_requests_total",
-        "insurance_hub_pricing_database_operations_total"
+        "insurance_hub_pricing_dependencies_total"
       ],
       "traces": [
         "pricing-service"

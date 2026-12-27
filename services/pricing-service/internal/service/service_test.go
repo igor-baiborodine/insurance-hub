@@ -59,7 +59,7 @@ func TestRun_ProductionCompositionServesCompatibleQuotesAndSafeFailures(t *testi
 	settings := testConfig(t)
 	reader := newFixtureReader(t)
 	deps := productionDependencies()
-	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ postgres.CallObserver, _ *postgres.PoolObserver) (application.TariffReader, error) {
 		return reader, nil
 	}
 	addresses := make(chan string, 3)
@@ -274,7 +274,7 @@ func TestRun_LogsStartupAndDrainsInFlightHTTPRequest(t *testing.T) {
 		release: make(chan struct{}),
 	}
 	deps := productionDependencies()
-	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ postgres.CallObserver, _ *postgres.PoolObserver) (application.TariffReader, error) {
 		return reader, nil
 	}
 	addresses := make(chan string, 3)
@@ -357,7 +357,7 @@ func TestRun_ReportsServingFailureAndShutdownErrors(t *testing.T) {
 	settings := testConfig(t)
 	reader := newFixtureReader(t)
 	deps := productionDependencies()
-	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ postgres.CallObserver, _ *postgres.PoolObserver) (application.TariffReader, error) {
 		return reader, nil
 	}
 	business := newFailingServer(nil)
@@ -402,7 +402,7 @@ func TestRun_UnavailableRPCDependencyNeverBecomesReady(t *testing.T) {
 	unavailable := closed.Addr().String()
 	_ = closed.Close()
 	deps := productionDependencies()
-	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ postgres.CallObserver, _ *postgres.PoolObserver) (application.TariffReader, error) {
 		return newFixtureReader(t), nil
 	}
 	deps.newConnection = func(_ string, provider telemetryProvider, settings config.Config) (gatewayConnection, error) {
@@ -422,7 +422,7 @@ func TestRun_PartialBindFailureClosesEarlierListeners(t *testing.T) {
 	// given
 	settings := testConfig(t)
 	deps := productionDependencies()
-	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ *postgres.Observer) (application.TariffReader, error) {
+	deps.newReader = func(_ *pgxpool.Pool, _, _ time.Duration, _ postgres.CallObserver, _ *postgres.PoolObserver) (application.TariffReader, error) {
 		return newFixtureReader(t), nil
 	}
 	bindFailure := errors.New("management bind failed")

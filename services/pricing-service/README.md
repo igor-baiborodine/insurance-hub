@@ -231,6 +231,16 @@ Request paths, queries, payloads, raw errors, headers and instance IDs are not m
 same provider connects the HTTP server, gRPC client and gRPC server trace. Service identity stays on
 the resource.
 
+Each tariff read is one PostgreSQL call: a `postgresql get_tariff` client span, and
+`insurance_hub.pricing.dependencies` and `insurance_hub.pricing.dependency.duration` with a
+bounded `success`, `error`, `cancelled` or `deadline_exceeded` outcome. A missing tariff is a
+successful call. The reader pool reports `db.client.connection.count`, `.max`, `.wait_time` and
+`.timeouts` under `pricing-reader`. Each evaluated readiness check records
+`insurance_hub.pricing.dependency.ready` for `gateway` and `postgresql`, so a withdrawal names the
+failing boundary. The `go_pricing_reader` role also carries a server-side `statement_timeout` of
+`6s`, above `DB_QUERY_TIMEOUT` and below `REQUEST_TIMEOUT`, so it only catches a statement the
+service did not bound.
+
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
 type embeds `servicekit/identity.Identity` and applies the ServiceKit identity policy with the fixed

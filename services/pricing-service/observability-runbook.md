@@ -49,24 +49,27 @@ Pricing exports the following signals:
 - **Requests.** `insurance_hub_pricing_requests_total` and
   `insurance_hub_pricing_request_duration_seconds` for operation `calculate_price`, with transport
   `http` or `grpc`, an outcome, and the HTTP or RPC status code.
-- **Reader stages.** `insurance_hub_pricing_database_operations_total` by stage
-  (`acquire`, `query`, `decode`) and outcome (`success`, `storage_unavailable`, `deadline_exceeded`,
-  `cancelled`, `invalid_data`).
-- **PostgreSQL client.** `db_client_operation_duration_seconds`,
-  `db_client_connection_wait_time_seconds`, `db_client_connection_timeouts_total`,
+- **PostgreSQL calls.** Each tariff read is one call, recorded in
+  `insurance_hub_pricing_dependencies_total` and `insurance_hub_pricing_dependency_duration_seconds`
+  with dependency `postgresql`, operation `get_tariff` and outcome `success`, `error`,
+  `cancelled` or `deadline_exceeded`. A missing tariff is a successful call; an unusable or
+  ambiguous one is an `error`.
+- **Readiness.** `insurance_hub_pricing_dependency_ready` is 1 or 0 for `gateway` and
+  `postgresql`, from each evaluated readiness check.
+- **Reader pool.** `db_client_connection_wait_time_seconds`, `db_client_connection_timeouts_total`,
   `db_client_connection_count` (`used`/`idle`) and `db_client_connection_max` for pool
   `pricing-reader`.
 - **Go runtime.** Memory, GC, goroutine and processor series.
 - **Logs.** One structured JSON completion log per transport request.
-- **Traces.** W3C traces through HTTP server → gRPC client → gRPC server → `pricing.db.acquire` →
-  `SELECT tariff`.
+- **Traces.** W3C traces through HTTP server → gRPC client → gRPC server → the
+  `postgresql get_tariff` client span, which covers pool acquisition and the query.
 
 Each gateway quote is observed once on HTTP and once on the internal RPC, and direct gRPC callers
 reach the RPC as well. So the dashboard's `quotes` series counts the gRPC observations, which is
 each quote exactly once.
 
-Labels, log fields and span attributes are fixed, bounded values: operation, transport, stage,
-outcome, status, route template and database metadata. They must never contain:
+Labels, log fields and span attributes are fixed, bounded values: operation, transport,
+dependency, outcome, status and route template. They must never contain:
 
 - request or response payloads, customer inputs or answers;
 - requested dates, product or cover values, prices or tariff rules;
@@ -79,11 +82,11 @@ else.
 
 The client sees each failure as follows:
 
-| Client sees | Request outcome | Database outcome | Meaning |
+| Client sees | Request outcome | PostgreSQL call outcome | Meaning |
 | --- | --- | --- | --- |
-| HTTP 503 / gRPC `UNAVAILABLE`, message `service unavailable` | `internal_error` | `storage_unavailable` | PostgreSQL refused or failed the connection or read |
+| HTTP 503 / gRPC `UNAVAILABLE`, message `service unavailable` | `internal_error` | `error` | PostgreSQL refused or failed the connection or read |
 | HTTP 504 / gRPC `DEADLINE_EXCEEDED` | `deadline_exceeded` | `deadline_exceeded`, often with acquire timeouts | Hung database, network blackhole or pool exhaustion |
-| HTTP 500 / gRPC `INTERNAL` | `internal_error` | `invalid_data` | Stored tariff rows are unusable or ambiguous |
+| HTTP 500 / gRPC `INTERNAL` | `internal_error` | `error` | Stored tariff rows are unusable or ambiguous |
 | HTTP 4xx / gRPC `INVALID_ARGUMENT` | `invalid_request` | none | Caller error; excluded from the error alert |
 
 The pilot thresholds and windows are recorded in
@@ -109,7 +112,8 @@ make test-observability-backends OBSERVABILITY_SERVICE_DOMAIN=pricing
   requires healthy alerts to stay inactive.
 - **`test-observability-backends`** builds Pricing against a TLS PostgreSQL that it prepares with
   Pricing's own migrate and seed commands. It sends a healthy quote, stops the database for one
-  quote, restarts it and repeats the quote. It then proves request, database, pool, runtime, log
+  quote, restarts it and repeats the quote. It then proves request, PostgreSQL call, readiness,
+pool, runtime, log
   and trace delivery through disposable Alloy, Prometheus, Loki and Tempo, and confirms that a
   synthetic sentinel reaches no backend. Each run cleans up the resources it owns.
 
@@ -361,9 +365,10 @@ management Services and to the monitoring services. It requires and checks:
 - `OTEL_ENABLED=true` with the internal Alloy endpoint;
 - `/livez` and `/readyz`;
 - the TRI quote `{"totalPrice":78,"coversPrices":{"C1":26,"C2":52}}`;
-- the verified Pod's HTTP and gRPC request series and its `query` database series;
+- the verified Pod's HTTP and gRPC request series and its successful `postgresql get_tariff` call
+  series;
 - two correlated completion logs;
-- a Tempo trace containing `SELECT tariff`;
+- a Tempo trace containing the `postgresql get_tariff` client span;
 - zero firing Pricing alerts.
 
 It then removes its port-forwards. Record `MONITORING_SOURCE_REVISION` separately: it identifies
@@ -372,7 +377,7 @@ the applied assets, not the running release.
 Read back the effective Grafana dashboard by UID. Confirm that it is provisioned and
 `editable: false`, that the provider disables UI updates and deletion, and that every variable and
 query stays scoped to Pricing, QA and Go. Read back the active Prometheus group
-`insurance-hub-pricing-service`: its ten alert names, expressions and pending windows. Keep render,
+`insurance-hub-pricing-service`: its eleven alert names, expressions and pending windows. Keep render,
 admission, apply, API read-back and live-signal evidence distinct. For the effective UI check, use
 the owned foreground Grafana path:
 
@@ -388,7 +393,8 @@ Use a bounded absolute UTC range, normally 15 minutes, and work through the sign
 alert or unusual metric
   -> narrow the dashboard time range
   -> Request rate, Service error rate and Request latency percentiles
-  -> Database outcomes, Database and pool latency, Database pool pressure
+  -> PostgreSQL call outcomes, PostgreSQL and pool latency, Database pool pressure,
+     Database readiness
   -> Go runtime, Pod CPU and memory, Readiness and restarts, Telemetry delivery health
   -> matching completion logs -> copy trace_id -> Tempo trace
 ```
@@ -397,10 +403,9 @@ A successful quote trace contains:
 
 - the HTTP server span `POST /pricing/calculate`;
 - the gRPC client and server spans;
-- `pricing.db.acquire`;
-- the `SELECT tariff` client span.
+- the `postgresql get_tariff` client span.
 
-A failed read marks its stage span with `error.type`. Check the service, environment,
+A failed read marks the `postgresql get_tariff` span with its outcome and `error.type`. Check the service, environment,
 implementation, version and instance identity before comparing span durations.
 
 Canonical selectors:
@@ -415,10 +420,10 @@ sum by (insurance_hub_pricing_transport, insurance_hub_pricing_outcome) (
 ```
 
 ```promql
-sum by (insurance_hub_pricing_database_stage, insurance_hub_pricing_database_outcome) (
-  rate(insurance_hub_pricing_database_operations_total{
+sum by (insurance_hub_pricing_outcome) (
+  rate(insurance_hub_pricing_dependencies_total{
     service_name="pricing-service",deployment_environment_name="qa",
-    service_implementation="go"
+    service_implementation="go",insurance_hub_pricing_dependency="postgresql"
   }[5m])
 )
 ```
@@ -469,9 +474,10 @@ outages only in the disposable harness.
 
 ### Reader symptoms
 
-Narrow the cause with **Database outcomes** and the Pricing reader checks below:
+Narrow the cause with **PostgreSQL call outcomes**, **Database readiness** and the Pricing reader
+checks below:
 
-- **`storage_unavailable` (HTTP 503).** Check connectivity first:
+- **`error` with HTTP 503.** Check connectivity first:
   - `/readyz`, because readiness includes the read-access check;
   - the NetworkPolicy path to the selected PostgreSQL cluster on port 5432;
   - the reader Secret's `database-url` and the CA at `/etc/pricing-service/postgres/ca.crt`.
@@ -484,9 +490,10 @@ Narrow the cause with **Database outcomes** and the Pricing reader checks below:
   transactions. Startup also refuses any other role or an unverified TLS connection.
 - **`deadline_exceeded` (HTTP 504) with `PricingDatabasePoolTimeouts`.** The database or network
   path is hung, or the pool is exhausted. Compare **Database pool pressure** (used against the
-  maximum of 8) and pool wait p95 with query p95, then check PostgreSQL health and capacity. Do not
+  maximum of 8) and pool wait p95 with PostgreSQL call p95, then check PostgreSQL health and
+  capacity. Do not
   raise `DB_MAX_CONNS` or the timeouts without review.
-- **`invalid_data` (HTTP 500).** The stored tariff rows are unusable or ambiguous. Inspect the
+- **`error` with HTTP 500.** The stored tariff rows are unusable or ambiguous. Inspect the
   release's seed and migration evidence through the deployment runbook's administration
   procedure. Do not edit tariff data from this runbook.
 
@@ -500,8 +507,9 @@ either probe.
 
 | Alert | First checks |
 | --- | --- |
-| `PricingServiceErrorRate` | Split by transport and outcome, then database outcome and stage; correlate a failed trace; then follow the reader symptoms above. |
-| `PricingHighLatency` | Compare request p95 with query p95 and pool wait p95; inspect one slow trace's acquire and query spans. |
+| `PricingServiceErrorRate` | Split by transport and outcome, then by PostgreSQL call outcome; correlate a failed trace; then follow the reader symptoms above. |
+| `PricingHighLatency` | Compare request p95 with PostgreSQL call p95 and pool wait p95; inspect one slow trace's PostgreSQL span. |
+| `PricingDatabaseNotReady` | Confirm `/readyz` is `503` while `/livez` stays `200`, then inspect the Pricing PostgreSQL cluster, the reader Secret, its CA and the NetworkPolicy; quotes return HTTP 503 until it recovers. |
 | `PricingDatabasePoolPressure`, `PricingDatabasePoolTimeouts` | Pool utilization, wait, timeouts, query latency and PostgreSQL capacity; no pool change without review. |
 | `PricingResourcePressure` | Load, Go runtime memory and GC, CPU throttling, Pod events and the last rollout against the 200m/128Mi limits. |
 | `PricingUnavailable` | Release owner readiness, rollout, Pod events, image pull, configuration, reader Secret and database readiness. |

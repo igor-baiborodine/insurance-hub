@@ -656,7 +656,7 @@ def pricing_trace_batches(trace: Mapping[str, Any]) -> list[dict[str, Any]]:
                 if not span_kind(rpc_server, "server") or not calculate_rpc(rpc_server):
                     continue
                 if any(
-                    query.get("name") == "SELECT tariff" and span_kind(query, "client")
+                    query.get("name") == "postgresql get_tariff" and span_kind(query, "client")
                     for query in children(rpc_server)
                 ):
                     batches = trace.get("batches", [])
@@ -811,18 +811,20 @@ def verify_pricing_enabled_signals(
         and expected.traces == (assets.contract.service_name,),
         "Pricing expected signal inventory differs from its registered probe",
     )
-    common = (
+    identity = (
         f'service_name="{assets.contract.service_name}",'
         'deployment_environment_name="qa",service_implementation="go",'
-        f'service_instance_id="{pod_uid}",insurance_hub_pricing_operation="calculate_price"'
+        f'service_instance_id="{pod_uid}"'
     )
+    common = f'{identity},insurance_hub_pricing_operation="calculate_price"'
     queries = {
         "request_http": f'{expected.metrics[0]}{{{common},insurance_hub_pricing_transport="http"}}',
         "request_grpc": f'{expected.metrics[0]}{{{common},insurance_hub_pricing_transport="grpc"}}',
-        "database_query": (
-            f"{expected.metrics[1]}{{{common},"
-            'insurance_hub_pricing_database_stage="query",'
-            'insurance_hub_pricing_database_outcome="success"}'
+        "postgresql_call": (
+            f"{expected.metrics[1]}{{{identity},"
+            'insurance_hub_pricing_dependency="postgresql",'
+            'insurance_hub_pricing_operation="get_tariff",'
+            'insurance_hub_pricing_outcome="success"}'
         ),
     }
     metric_counts: dict[str, int] = {}

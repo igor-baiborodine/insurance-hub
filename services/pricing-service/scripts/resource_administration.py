@@ -54,6 +54,25 @@ SECRET_SUFFIX = {
     "go_pricing_migrator": "migrator-creds",
     "go_pricing_seeder": "seeder-creds",
 }
+# The runtime role's server-side bound sits above DB_QUERY_TIMEOUT (5s), so the application bound
+# fires first, and below REQUEST_TIMEOUT (8s). It only catches a statement the service missed;
+# the migrator and seeder stay bounded by the Job deadline.
+RUNTIME_ROLES = ("go_pricing_reader",)
+RUNTIME_STATEMENT_TIMEOUT = "6s"
+SERVER_CANCEL_SQL = (
+    "BEGIN; DO $$ DECLARE s text := '00000'; BEGIN BEGIN PERFORM pg_sleep(7); "
+    "EXCEPTION WHEN query_canceled THEN GET STACKED DIAGNOSTICS s=RETURNED_SQLSTATE; END; "
+    "IF s<>'57014' THEN RAISE EXCEPTION 'statement_timeout did not cancel the statement'; "
+    "END IF; END $$; ROLLBACK;"
+)
+
+
+def statement_timeout_sql(role: str) -> str:
+    return (
+        "SELECT coalesce((SELECT option_value FROM pg_options_to_table((SELECT setconfig "
+        "FROM pg_db_role_setting WHERE setdatabase = 0 AND setrole = (SELECT oid FROM pg_roles "
+        f"WHERE rolname = '{role}'))) WHERE option_name = 'statement_timeout'), 'missing');"
+    )
 
 
 def database_url(role: str, password: str, hostname: str) -> str:
@@ -312,6 +331,10 @@ def role_sql(passwords: dict[str, str], existing: set[str], target: dict[str, ob
                 f"{reader.sql_literal(passwords[role])}"
             )
     statements.extend(
+        f"ALTER ROLE {role} SET statement_timeout = '{RUNTIME_STATEMENT_TIMEOUT}'"
+        for role in RUNTIME_ROLES
+    )
+    statements.extend(
         [
             "REVOKE ALL ON DATABASE pricing FROM PUBLIC",
             "REVOKE ALL ON SCHEMA public FROM PUBLIC",
@@ -504,6 +527,10 @@ def verify(manager: AdministrationKubernetes) -> None:
         "Pricing administration Secrets are incomplete",
     )
     check_role_contract(role_inventory(manager), target)
+    reader.require(
+        statement_timeouts(manager) == dict.fromkeys(RUNTIME_ROLES, RUNTIME_STATEMENT_TIMEOUT),
+        "Pricing runtime statement_timeout differs",
+    )
     ca = manager.ca()
     migrated = (
         manager.admin("SELECT to_regclass('public.pricing_schema_version') IS NOT NULL;") == "t"
@@ -515,6 +542,8 @@ def verify(manager: AdministrationKubernetes) -> None:
                 connection("SELECT current_user;") == role,
                 "effective Pricing database role differs",
             )
+            if role in RUNTIME_ROLES:
+                verify_statement_timeout(connection)
             if role == MIGRATOR:
                 reader.require(
                     connection("SET ROLE pricing; SELECT current_user; RESET ROLE;") == "pricing",
@@ -541,6 +570,18 @@ def verify(manager: AdministrationKubernetes) -> None:
     print(f"pricing-resources: verified {manager.environment} roles, Secrets and SQL denials")
 
 
+def statement_timeouts(manager: AdministrationKubernetes) -> dict[str, str]:
+    return {role: manager.admin(statement_timeout_sql(role)) for role in RUNTIME_ROLES}
+
+
+def verify_statement_timeout(execute) -> None:
+    reader.require(
+        execute("SHOW statement_timeout;") == RUNTIME_STATEMENT_TIMEOUT,
+        "runtime session statement_timeout differs",
+    )
+    reader.require(not execute(SERVER_CANCEL_SQL), "unexpected statement_timeout probe output")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) != 1 or arguments[0] not in {"inspect", "ensure", "verify"}:
@@ -562,6 +603,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             for role, value in credentials.items()
         }
         state["markerMatchesEnrollment"] = state["target"] == marker_document(target)
+        state["statementTimeouts"] = statement_timeouts(manager)
         print(json.dumps(state, sort_keys=True))
     elif action == "ensure":
         ensure(manager)

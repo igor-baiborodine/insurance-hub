@@ -233,13 +233,104 @@ def test_verify_requires_workload_sqlstate(monkeypatch):
     monkeypatch.setattr(resources, "role_inventory", lambda _: {})
     monkeypatch.setattr(resources, "check_role_contract", lambda *_: None)
     monkeypatch.setattr(target, "admin", lambda _: "t")
+    monkeypatch.setattr(resources, "statement_timeouts", lambda _: {"go_pricing_reader": "6s"})
+
+    def respond(role: str, sql: str) -> str:
+        if sql == "SELECT current_user;":
+            return role
+        if sql == "SHOW statement_timeout;":
+            return "6s"
+        if sql == resources.SERVER_CANCEL_SQL:
+            return ""
+        return "reader-probe-state:00000"
 
     @contextmanager
     def role_connection(role, *_):
-        yield lambda sql: role if sql == "SELECT current_user;" else "reader-probe-state:00000"
+        yield lambda sql: respond(role, sql)
 
     monkeypatch.setattr(target, "role_connection", role_connection, raising=False)
 
     # when / then
     with pytest.raises(resources.reader.RoleError, match="SQLSTATE 42501"):
+        resources.verify(target)
+
+
+def test_role_sql_sets_the_runtime_statement_timeout() -> None:
+    # given
+    target = {
+        "environment": "local-dev",
+        "instanceID": "00000000-0000-4000-8000-000000000191",
+        "clusterUID": "test",
+        "seedAllowed": True,
+    }
+
+    # when
+    sql = resources.role_sql({role: "a" * 64 for role in resources.ROLES}, set(), target)
+
+    # then the bound sits between the service's DB_QUERY_TIMEOUT (5s) and REQUEST_TIMEOUT (8s)
+    assert "ALTER ROLE go_pricing_reader SET statement_timeout = '6s'" in sql
+    assert "ALTER ROLE go_pricing_migrator SET statement_timeout" not in sql
+    assert "ALTER ROLE go_pricing_seeder SET statement_timeout" not in sql
+    assert sql.index("CREATE ROLE go_pricing_reader") < sql.index(
+        "ALTER ROLE go_pricing_reader SET statement_timeout"
+    )
+
+
+@pytest.mark.parametrize(
+    ("session", "probe", "message"),
+    [
+        ("0", "", "session statement_timeout differs"),
+        ("6s", "NOTICE", "unexpected statement_timeout probe output"),
+    ],
+)
+def test_verify_statement_timeout_requires_the_session_bound_and_cancellation(
+    session: str, probe: str, message: str
+) -> None:
+    # given
+    def execute(sql: str) -> str:
+        return session if sql == "SHOW statement_timeout;" else probe
+
+    # when / then
+    with pytest.raises(resources.reader.RoleError, match=message):
+        resources.verify_statement_timeout(execute)
+
+
+def test_verify_statement_timeout_accepts_the_bounded_session() -> None:
+    # given
+    executed: list[str] = []
+
+    def execute(sql: str) -> str:
+        executed.append(sql)
+        return "6s" if sql == "SHOW statement_timeout;" else ""
+
+    # when
+    resources.verify_statement_timeout(execute)
+
+    # then
+    assert executed == ["SHOW statement_timeout;", resources.SERVER_CANCEL_SQL]
+
+
+def test_verify_rejects_a_missing_runtime_statement_timeout_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    target = FakeTarget()
+    secrets = {role: {"ca.crt": b"ca"} for role in resources.ROLES}
+    monkeypatch.setattr(target, "admin", lambda _: "t")
+    monkeypatch.setattr(resources, "read_or_create_inputs", lambda _manager: ({}, secrets, {}))
+    monkeypatch.setattr(resources, "role_inventory", lambda _manager: {})
+    monkeypatch.setattr(resources, "check_role_contract", lambda _state, _target: None)
+    monkeypatch.setattr(
+        resources, "statement_timeouts", lambda _manager: {"go_pricing_reader": "missing"}
+    )
+
+    def contacted(*_args):
+        raise AssertionError("verify contacted the database after the timeout check")
+
+    monkeypatch.setattr(target, "ca", contacted)
+
+    # when / then
+    with pytest.raises(
+        resources.reader.RoleError, match="Pricing runtime statement_timeout differs"
+    ):
         resources.verify(target)
