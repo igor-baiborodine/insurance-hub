@@ -145,9 +145,9 @@ without reference data declares no `seedSeconds`, and its Job runs only the `mig
 Release preparation renders each initialization overlay before it writes a bundle, and the
 local-dev direct deployment checks the same render. Both reject the render unless it holds one Job
 with that budget, no `unconfigured` image or argument, and at most one NetworkPolicy. The policy
-must select the Job's Pods by their `app.kubernetes.io/name` label and admit no ingress. Each
-release applies the policy with its Job's `-<identity>-a<attempt>` suffix, so every attempt owns
-its own copy. The `administration` kustomizations add their common labels with
+must select the Job's Pods by their `app.kubernetes.io/name` label and admit no ingress; its egress
+allows only DNS and the service's PostgreSQL cluster. Each release applies the policy with its
+Job's `-<identity>-a<attempt>` suffix, so every attempt owns its own copy. The `administration` kustomizations add their common labels with
 `includeSelectors: false` and `includeTemplates: true`, so the policy's egress peer selectors keep
 only their own labels.
 
@@ -253,7 +253,8 @@ the Pod.
     `insurance-hub.io/<service>-business-client: "true"` reach HTTP on Dashboard, Document,
     Payment, Policy, Policy Search and Product. The web application reaches Chat. Policy reaches
     Pricing and Product on gRPC.
-  - Egress allows DNS, the OTLP collector in QA, and each dependency's exact port and Pods.
+  - Egress allows DNS, the OTLP collector in QA, and each dependency's exact port and Pods. The
+    [dependency access guide](dependency-access.md#network-egress) lists them per service.
 
 ## Service-owned prerequisites
 

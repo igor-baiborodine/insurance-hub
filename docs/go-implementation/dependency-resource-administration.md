@@ -255,6 +255,13 @@ than shell command strings, a minimal environment, command deadlines, bounded ou
 cleanup for port-forwards and child process groups. Error messages may name the failed resource or
 input but never include Secret values, authorization headers or sensitive response bodies.
 
+For PostgreSQL, the managed role definition includes a `statement_timeout` on every API runtime
+role, above the service's `DB_QUERY_TIMEOUT` and below its `REQUEST_TIMEOUT`. `resource-ensure`
+applies it, and `resource-inspect` reports it (`statementTimeouts`, or `writerStatementTimeout` for
+Policy's and Payment's single writer). `resource-verify` checks it on the role and in a session,
+and checks that the server cancels a statement that outlasts it. The
+[dependency access guide](dependency-access.md#server-side-statement-timeout) lists the values.
+
 `resource-ensure` never deletes or resets indexes, tables, topics, documents, objects or messages.
 It never replaces a compatible mapping or rotates an existing usable credential. If existing state
 cannot be proved compatible and owned, it stops before the first mutation and reports the
@@ -287,7 +294,10 @@ Schema migration and seed data run outside resource administration, after it has
 roles and Secrets. For Document, Payment, Policy, Pricing and Product, migration runs as the
 initialization Job of the service's release, followed by the seed for Pricing and Product. The Job
 uses the enrollment and migrator Secrets, and the seeder Secret where it seeds, that resource
-administration publishes. `resource-inspect` reports the migration state read-only.
+administration publishes. `resource-inspect` reports the migration state read-only, from the
+service's history table: `goose_db_version` for Product and Document, `<service>_schema_version`
+for Pricing, Policy and Payment (see
+[dependency access](dependency-access.md#schema-migration-and-seed-data)).
 
 ## Focused tests
 

@@ -100,6 +100,7 @@ These cross-service guides describe how the Go services implement a shared capab
 
 | Guide | Covers |
 | --- | --- |
+| [Dependency access](docs/go-implementation/dependency-access.md) | How the services reach PostgreSQL, Elasticsearch, MinIO, the PDF renderer and upstream gRPC: configuration and trust, bounds, readiness, failure mapping, telemetry, egress and the schema model. |
 | [Kafka messaging](docs/go-implementation/kafka-messaging.md) | The policy event topics, the Policy producer and the four consumers, and how they handle failures, replays and data loss. |
 | [Kubernetes deployment](docs/go-implementation/kubernetes-deployment.md) | The manifest layout, local-dev direct deployment, QA release bundles and both promotion paths, the release identity, workload conventions and the Secrets each service needs. |
 | [Dependency resource administration](docs/go-implementation/dependency-resource-administration.md) | The shared `resource-*` interface for database, search and storage identities, workload Secrets and trust, with its naming and safety rules. |
