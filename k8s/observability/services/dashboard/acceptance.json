@@ -104,6 +104,15 @@
       "recovery": "The five-minute dependency p95 returns to 250ms or lower.",
       "response": "Split Dashboard read latency by operation, inspect Elasticsearch health and correlate a slow trace."
     },
+    "DashboardElasticsearchNotReady": {
+      "threshold": 1,
+      "comparison": "<",
+      "for": "2m",
+      "severity": "warning",
+      "suppression": "Elasticsearch readiness stays 1.",
+      "recovery": "Elasticsearch readiness returns to 1.",
+      "response": "Check the Elasticsearch cluster, the reader and writer credentials and TLS; worker readiness is stale until recovery."
+    },
     "DashboardEventFailure": {
       "threshold": 0.1,
       "comparison": ">",

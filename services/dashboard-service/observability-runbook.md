@@ -28,8 +28,8 @@ assets while following this procedure.
 
 ## Signal and decision boundary
 
-Dashboard exports fixed request, Elasticsearch and registration outcome/duration signals; Go
-runtime signals; one `registered` worker enabled/in-flight-age pair; and registration offset-commit
+Dashboard exports fixed request, Elasticsearch and registration outcome/duration signals;
+per-check dependency readiness gauges; Go runtime signals; one `registered` worker enabled/in-flight-age pair; and registration offset-commit
 failures. The dashboard adds Pod availability/resource/restart views and shared Alloy delivery
 health. Labels are bounded by operation, transport, outcome, dependency and the fixed event type.
 They never contain dates, periods, agent logins, product codes, amounts, policy/customer values,
@@ -244,8 +244,12 @@ make -C k8s grafana-ui
 
 Use a bounded absolute UTC range, normally 15 minutes. Start with the dashboard's request rate,
 error ratio and p95 panels, then split Elasticsearch outcomes and duration by the fixed operation.
-For worker symptoms, compare completed registration outcomes, commit failures, enabled state and
-in-flight age. Copy a safe `trace_id` from a completion log into Tempo; do not add trace IDs or
+Readiness is recorded per evaluated check as `insurance_hub_dashboard_dependency_ready` (1 or 0)
+with `insurance_hub_dashboard_dependency` set to `gateway`, `elasticsearch` or `registration`; the
+**Elasticsearch readiness** panel and the `registration ready` line of **Event worker state** chart
+them. A failed earlier check leaves the later gauges at their last value, so read them in that
+order. For worker symptoms, compare completed registration outcomes, commit failures, enabled state
+and in-flight age. Copy a safe `trace_id` from a completion log into Tempo; do not add trace IDs or
 business values as metric labels.
 
 Representative Prometheus queries are:
@@ -300,7 +304,10 @@ sum(increase(insurance_hub_dashboard_event_commit_failures_total{
 ```
 
 For request errors or latency, verify the minimum 20-request gate, then correlate transport status
-and Elasticsearch duration. Elasticsearch alerts require at least 20 operations. Event-failure
+and Elasticsearch duration. Elasticsearch alerts require at least 20 operations. For
+`DashboardElasticsearchNotReady`, confirm `/readyz` is 503 while `/livez` stays 200, then inspect
+the Elasticsearch cluster, the reader and writer Secrets, the CA and the NetworkPolicy; the
+registration readiness gauge is stale until Elasticsearch recovers. Event-failure
 alerts require ten completions and an enabled worker; stall requires enabled state and in-flight
 age above 30 seconds for two minutes. Commit failure fires on any five-minute increase; the
 counter starts at zero for `registered`, so the alert sees the first failure. A failed projection

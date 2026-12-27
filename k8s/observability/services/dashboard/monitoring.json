@@ -21,6 +21,10 @@
         "> 0.25",
         ">= 20"
       ],
+      "DashboardElasticsearchNotReady": [
+        "insurance_hub_dashboard_dependency=\"elasticsearch\"",
+        "< 1"
+      ],
       "DashboardEventFailure": [
         "insurance_hub_dashboard_event_worker_enabled",
         "> 0.1",
@@ -71,6 +75,7 @@
       "DashboardHighLatency": "5m",
       "DashboardElasticsearchFailure": "2m",
       "DashboardElasticsearchHighLatency": "5m",
+      "DashboardElasticsearchNotReady": "2m",
       "DashboardEventFailure": "2m",
       "DashboardEventStalled": "2m",
       "DashboardEventCommitFailure": null,
@@ -101,7 +106,8 @@
       "dependencies": {
         "elasticsearch": [
           "DashboardElasticsearchFailure",
-          "DashboardElasticsearchHighLatency"
+          "DashboardElasticsearchHighLatency",
+          "DashboardElasticsearchNotReady"
         ]
       },
       "workers": {
@@ -135,7 +141,7 @@
   "dashboard": {
     "application_selector": "service_name=\"dashboard-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 31,
+    "minimum_prometheus_targets": 33,
     "path": "dashboard.json",
     "refresh": "30s",
     "required_markers": [
@@ -179,7 +185,8 @@
       "dependencies": {
         "elasticsearch": [
           "Elasticsearch outcomes",
-          "Elasticsearch latency percentiles"
+          "Elasticsearch latency percentiles",
+          "Elasticsearch readiness"
         ]
       },
       "workers": {

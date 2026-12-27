@@ -652,6 +652,30 @@
       "name": "insurance_hub_dashboard_event_commit_failures_total",
       "use_common_labels": true,
       "value": 0
+    },
+    {
+      "labels": {
+        "insurance_hub_dashboard_dependency": "gateway"
+      },
+      "name": "insurance_hub_dashboard_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_dashboard_dependency": "elasticsearch"
+      },
+      "name": "insurance_hub_dashboard_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_dashboard_dependency": "registration"
+      },
+      "name": "insurance_hub_dashboard_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
     }
   ]
 }

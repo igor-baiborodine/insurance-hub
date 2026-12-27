@@ -383,14 +383,29 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: dependency not ready: %w", err))
 	}
+	// Readiness includes Elasticsearch and, when enabled, the projection writer and the event
+	// worker. Each evaluated dependency records its result so a withdrawal names the failing
+	// boundary.
 	state, err := health.NewState(settings.ProbeTimeout, func(ctx context.Context) error {
+		var gatewayErr error
 		if runtime.connection.GetState() != connectivity.Ready {
-			return errors.New("gateway connection is not ready")
+			gatewayErr = errors.New("gateway connection is not ready")
 		}
-		if err := runtime.search.Check(ctx); err != nil {
-			return err
+		dependencyObserver.Record(ctx, telemetry.ReadinessGateway, gatewayErr)
+		if gatewayErr != nil {
+			return gatewayErr
 		}
-		return runtime.checkWorker(ctx)
+		elasticsearchErr := runtime.checkElasticsearch(ctx)
+		dependencyObserver.Record(ctx, telemetry.DependencyElasticsearch, elasticsearchErr)
+		if elasticsearchErr != nil {
+			return elasticsearchErr
+		}
+		if runtime.worker == nil {
+			return nil
+		}
+		workerErr := runtime.checkWorker(ctx)
+		dependencyObserver.Record(ctx, telemetry.ReadinessRegistration, workerErr)
+		return workerErr
 	})
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
@@ -495,15 +510,26 @@ func (runtime *runningService) configureWorker(
 	return err
 }
 
-func (runtime *runningService) checkWorker(ctx context.Context) error {
+// checkElasticsearch checks the query client and, when the worker is enabled, the projection
+// writer, so both Elasticsearch clients report under one readiness name.
+func (runtime *runningService) checkElasticsearch(ctx context.Context) error {
+	if err := runtime.search.Check(ctx); err != nil {
+		return err
+	}
 	if runtime.worker == nil {
 		return nil
 	}
 	if runtime.projection == nil {
 		return errors.New("projection is unavailable")
 	}
-	if err := runtime.projection.Check(ctx); err != nil {
-		return err
+	return runtime.projection.Check(ctx)
+}
+
+// checkWorker waits for the worker's group assignment. Startup checks the projection writer
+// before it, and readiness checks it through checkElasticsearch.
+func (runtime *runningService) checkWorker(ctx context.Context) error {
+	if runtime.worker == nil {
+		return nil
 	}
 	return runtime.worker.Check(ctx)
 }

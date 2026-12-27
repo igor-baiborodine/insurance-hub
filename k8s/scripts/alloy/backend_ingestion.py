@@ -1424,6 +1424,15 @@ def validate_dashboard_metrics(prometheus_port: int) -> None:
         service_name,
         dependency_dimensions,
     )
+    # The probe runs without the event worker, so readiness evaluates the gateway and Elasticsearch.
+    readiness = metric_series(
+        prometheus_port,
+        f"{prefix}dependency_ready",
+        service_name,
+        [{f"{prefix}dependency": dependency} for dependency in ("gateway", "elasticsearch")],
+    )
+    if any(float(result["value"][1]) != 1 for result in readiness):
+        raise HarnessError("Dashboard dependency readiness gauges are not one")
     validate_runtime_metrics("dashboard", prometheus_port)
 
 
