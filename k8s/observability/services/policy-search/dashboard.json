@@ -325,6 +325,11 @@
           "expr": "max by (insurance_hub_policy_search_event_type) (insurance_hub_policy_search_event_worker_in_flight_age_seconds{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})",
           "legendFormat": "{{insurance_hub_policy_search_event_type}} in-flight age",
           "refId": "B"
+        },
+        {
+          "expr": "min by (insurance_hub_policy_search_dependency) (insurance_hub_policy_search_dependency_ready{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_search_dependency=~\"registration|termination\"})",
+          "legendFormat": "{{insurance_hub_policy_search_dependency}} ready",
+          "refId": "C"
         }
       ],
       "title": "Event worker state",
@@ -527,6 +532,41 @@
     },
     {
       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "id": 16,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "expr": "min(insurance_hub_policy_search_dependency_ready{service_name=\"policy-search-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_search_dependency=\"elasticsearch\"})",
+          "legendFormat": "elasticsearch",
+          "refId": "A"
+        }
+      ],
+      "title": "Elasticsearch readiness",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
         "type": "loki",
         "uid": "loki"
       },
@@ -534,7 +574,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 32
+        "y": 40
       },
       "id": 13,
       "options": {
@@ -565,7 +605,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 32
+        "y": 40
       },
       "id": 14,
       "targets": [
@@ -583,7 +623,7 @@
         "h": 6,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 50
       },
       "id": 15,
       "options": {

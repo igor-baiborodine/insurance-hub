@@ -74,6 +74,12 @@ type eventWorker interface {
 	Shutdown(context.Context) error
 }
 
+// readinessWorker names an event worker in the readiness telemetry.
+type readinessWorker struct {
+	eventWorker
+	readiness string
+}
+
 type dependencies struct {
 	listen         func(string, string) (net.Listener, error)
 	newTelemetry   func(context.Context, string, config.Telemetry) (telemetryProvider, error)
@@ -160,7 +166,7 @@ type runningService struct {
 	managementListener net.Listener
 	tracker            *lifecycle.HandlerTracker
 	projection         projectionRuntime
-	workers            []eventWorker
+	workers            []readinessWorker
 	workerPreflight    policykafka.Settings
 	workerTopics       []string
 	workerCancel       context.CancelFunc
@@ -325,16 +331,41 @@ func run(
 	if len(runtime.workers) > 0 {
 		logger.InfoContext(ctx, "event workers ready")
 	}
+	// Readiness includes Elasticsearch and, when enabled, the projection writer and both event
+	// workers. Each evaluated dependency records its result so a withdrawal names the failing
+	// boundary.
 	state, err := health.NewState(
 		settings.ProbeTimeout,
 		func(checkContext context.Context) error {
+			var gatewayErr error
 			if runtime.connection.GetState() != connectivity.Ready {
-				return errors.New("gateway connection is not ready")
+				gatewayErr = errors.New("gateway connection is not ready")
 			}
-			if err := runtime.query.Check(checkContext); err != nil {
-				return err
+			dependencyObserver.Record(
+				checkContext,
+				telemetry.ReadinessGateway,
+				gatewayErr,
+			)
+			if gatewayErr != nil {
+				return gatewayErr
 			}
-			return runtime.checkWorkers(checkContext)
+			elasticsearchErr := runtime.checkElasticsearch(checkContext)
+			dependencyObserver.Record(
+				checkContext,
+				telemetry.DependencyElasticsearch,
+				elasticsearchErr,
+			)
+			if elasticsearchErr != nil {
+				return elasticsearchErr
+			}
+			for _, worker := range runtime.workers {
+				workerErr := worker.Check(checkContext)
+				dependencyObserver.Record(checkContext, worker.readiness, workerErr)
+				if workerErr != nil {
+					return workerErr
+				}
+			}
+			return nil
 		},
 	)
 	if err != nil {
@@ -432,10 +463,14 @@ func (runtime *runningService) configureWorkers(
 		CACert:   caCertificate,
 	}
 	runtime.workerTopics = []string{settings.RegisteredTopic, settings.TerminatedTopic}
-	for _, workerSettings := range []policykafka.Settings{
-		{Brokers: settings.Brokers, Group: settings.Group, Topic: settings.RegisteredTopic, ClientID: "policy-registered-listener", CACert: caCertificate, EventType: "registered"},
-		{Brokers: settings.Brokers, Group: settings.Group, Topic: settings.TerminatedTopic, ClientID: "policy-terminated-listener", CACert: caCertificate, EventType: "terminated"},
+	for _, item := range []struct {
+		readiness string
+		settings  policykafka.Settings
+	}{
+		{telemetry.ReadinessRegistration, policykafka.Settings{Brokers: settings.Brokers, Group: settings.Group, Topic: settings.RegisteredTopic, ClientID: "policy-registered-listener", CACert: caCertificate, EventType: "registered"}},
+		{telemetry.ReadinessTermination, policykafka.Settings{Brokers: settings.Brokers, Group: settings.Group, Topic: settings.TerminatedTopic, ClientID: "policy-terminated-listener", CACert: caCertificate, EventType: "terminated"}},
 	} {
+		workerSettings := item.settings
 		workerSettings.Propagator = propagator
 		workerSettings.CommitFailure = eventObserver.RecordCommitFailure
 		workerSettings.Observe = func(ctx context.Context, eventType string) (context.Context, func(context.Context, string, error)) {
@@ -446,7 +481,10 @@ func (runtime *runningService) configureWorkers(
 		if workerErr != nil {
 			return workerErr
 		}
-		runtime.workers = append(runtime.workers, worker)
+		runtime.workers = append(
+			runtime.workers,
+			readinessWorker{eventWorker: worker, readiness: item.readiness},
+		)
 	}
 	return nil
 }
@@ -476,16 +514,24 @@ func (runtime *runningService) connectWorkers(
 	return nil
 }
 
-func (runtime *runningService) checkWorkers(ctx context.Context) error {
+// checkElasticsearch checks the query client and, when the workers are enabled, the projection
+// writer, so both Elasticsearch clients report under one readiness name.
+func (runtime *runningService) checkElasticsearch(ctx context.Context) error {
+	if err := runtime.query.Check(ctx); err != nil {
+		return err
+	}
 	if len(runtime.workers) == 0 {
 		return nil
 	}
 	if runtime.projection == nil {
 		return errors.New("projection is unavailable")
 	}
-	if err := runtime.projection.Check(ctx); err != nil {
-		return err
-	}
+	return runtime.projection.Check(ctx)
+}
+
+// checkWorkers waits for each worker's group assignment. Startup checks the projection writer
+// before it, and readiness checks it through checkElasticsearch.
+func (runtime *runningService) checkWorkers(ctx context.Context) error {
 	for _, worker := range runtime.workers {
 		if err := worker.Check(ctx); err != nil {
 			return err

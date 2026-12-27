@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -404,6 +405,81 @@ func TestRun_EnabledWorkersStartReadinessAndBoundedShutdown(t *testing.T) {
 	}
 }
 
+func TestRun_RecordsDependencyReadiness(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = meterProvider.Shutdown(context.Background()) })
+	settings := testConfig(t)
+	settings.Events = config.Events{
+		Enabled:         true,
+		Brokers:         []string{"kafka.example:9093"},
+		Group:           "policy-search-service",
+		RegisteredTopic: "policy-registered-service-test",
+		TerminatedTopic: "policy-terminated-service-test",
+		CAFile:          writeTestCA(t),
+		Writer:          settings.Elasticsearch,
+	}
+	deps, addresses := testDependencies(&fakeQuery{})
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return &workerMetricTelemetryProvider{
+			meterProvider:  meterProvider,
+			tracerProvider: tracenoop.NewTracerProvider(),
+		}, nil
+	}
+	projection := &fakeProjectionRuntime{}
+	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+		return projection, nil
+	}
+	workers := []*fakeEventWorker{{}, {}}
+	created := 0
+	deps.newWorker = func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+		created++
+		return workers[created-1], nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- run(ctx, settings, discardLogger(), deps) }()
+	_ = receiveString(t, addresses)
+	_ = receiveString(t, addresses)
+	healthAddress := receiveString(t, addresses)
+	waitForHTTPStatus(t, "http://"+healthAddress+"/readyz", http.StatusOK)
+	healthy := dependencyReadiness(t, reader)
+
+	// when the projection writer withdraws, then recovers and the termination worker withdraws
+	projection.setCheckError(errors.New("private writer diagnostic"))
+	waitForHTTPStatus(t, "http://"+healthAddress+"/readyz", http.StatusServiceUnavailable)
+	writerWithdrawn := dependencyReadiness(t, reader)
+	projection.setCheckError(nil)
+	workers[1].setCheckError(errors.New("private worker diagnostic"))
+	waitForHTTPStatus(t, "http://"+healthAddress+"/readyz", http.StatusServiceUnavailable)
+	workerWithdrawn := dependencyReadiness(t, reader)
+	cancel()
+	if err := receiveError(t, result); err != nil {
+		t.Fatal(err)
+	}
+
+	// then each withdrawal names its boundary; later checks keep their last value
+	for _, test := range []struct {
+		name string
+		got  map[string]int64
+		want string
+	}{
+		{"healthy", healthy, "map[elasticsearch:1 gateway:1 registration:1 termination:1]"},
+		{"writer withdrawn", writerWithdrawn, "map[elasticsearch:0 gateway:1 registration:1 termination:1]"},
+		{"worker withdrawn", workerWithdrawn, "map[elasticsearch:1 gateway:1 registration:1 termination:0]"},
+	} {
+		if fmt.Sprint(test.got) != test.want {
+			t.Errorf(
+				"%s dependency readiness = %v, want %s",
+				test.name,
+				test.got,
+				test.want,
+			)
+		}
+	}
+}
+
 func TestRun_FailedGroupPreflightRefusesStartupBeforeAnyWorkerConnects(t *testing.T) {
 	// given
 	settings := testConfig(t)
@@ -688,6 +764,12 @@ func (projection *fakeProjectionRuntime) Check(context.Context) error {
 	return projection.checkErr
 }
 
+func (projection *fakeProjectionRuntime) setCheckError(err error) {
+	projection.mu.Lock()
+	projection.checkErr = err
+	projection.mu.Unlock()
+}
+
 func (projection *fakeProjectionRuntime) CloseIdleConnections() {
 	projection.mu.Lock()
 	projection.closed = true
@@ -699,6 +781,7 @@ type fakeEventWorker struct {
 	connected bool
 	started   bool
 	stopped   bool
+	checkErr  error
 }
 
 func (worker *fakeEventWorker) Connect() error {
@@ -714,7 +797,18 @@ func (worker *fakeEventWorker) isConnected() bool {
 	return worker.connected
 }
 
-func (*fakeEventWorker) Check(context.Context) error { return nil }
+func (worker *fakeEventWorker) Check(context.Context) error {
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	return worker.checkErr
+}
+
+func (worker *fakeEventWorker) setCheckError(err error) {
+	worker.mu.Lock()
+	worker.checkErr = err
+	worker.mu.Unlock()
+}
+
 func (worker *fakeEventWorker) Run(ctx context.Context) error {
 	worker.mu.Lock()
 	worker.started = true
@@ -856,6 +950,31 @@ func (*workerMetricTelemetryProvider) GRPCPropagator() propagation.TextMapPropag
 }
 
 func (*workerMetricTelemetryProvider) Shutdown(context.Context) error { return nil }
+
+// dependencyReadiness returns the latest readiness gauge value per dependency name.
+func dependencyReadiness(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	readiness := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			gauge, ok := recorded.Data.(metricdata.Gauge[int64])
+			if recorded.Name != "insurance_hub.policy_search.dependency.ready" || !ok {
+				continue
+			}
+			for _, point := range gauge.DataPoints {
+				dependency, _ := point.Attributes.Value(
+					"insurance_hub.policy_search.dependency",
+				)
+				readiness[dependency.AsString()] = point.Value
+			}
+		}
+	}
+	return readiness
+}
 
 func assertWorkerEnabledMetrics(
 	t *testing.T,

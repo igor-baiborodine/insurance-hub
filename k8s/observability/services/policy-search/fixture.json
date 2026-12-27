@@ -733,6 +733,38 @@
       "name": "otelcol_exporter_queue_capacity",
       "use_common_labels": false,
       "value": 2048
+    },
+    {
+      "labels": {
+        "insurance_hub_policy_search_dependency": "gateway"
+      },
+      "name": "insurance_hub_policy_search_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_policy_search_dependency": "elasticsearch"
+      },
+      "name": "insurance_hub_policy_search_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_policy_search_dependency": "registration"
+      },
+      "name": "insurance_hub_policy_search_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_policy_search_dependency": "termination"
+      },
+      "name": "insurance_hub_policy_search_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
     }
   ]
 }

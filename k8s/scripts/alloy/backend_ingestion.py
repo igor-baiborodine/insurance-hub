@@ -1202,6 +1202,17 @@ def validate_policy_search_metrics(prometheus_port: int) -> None:
         raise HarnessError("Policy Search event worker enabled gauges are not one")
     if any(float(result["value"][1]) != 0 for result in ages):
         raise HarnessError("Policy Search event worker age gauges did not return to zero")
+    readiness = metric_series(
+        prometheus_port,
+        f"{prefix}dependency_ready",
+        service_name,
+        [
+            {f"{prefix}dependency": dependency}
+            for dependency in ("gateway", "elasticsearch", "registration", "termination")
+        ],
+    )
+    if any(float(result["value"][1]) != 1 for result in readiness):
+        raise HarnessError("Policy Search dependency readiness gauges are not one")
     validate_runtime_metrics("policy-search", prometheus_port)
 
 
