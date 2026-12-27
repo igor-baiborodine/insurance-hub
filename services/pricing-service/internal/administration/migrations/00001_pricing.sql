@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE public.tariff (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     code varchar(255)
@@ -18,9 +19,4 @@ CREATE TABLE public.discount_markup_rule (
     param_value numeric(19, 2),
     position integer NOT NULL CHECK (position > 0),
     UNIQUE (tariff_id, position)
-);
-
-CREATE TABLE public.pricing_schema_version (
-    version_id bigint PRIMARY KEY,
-    applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

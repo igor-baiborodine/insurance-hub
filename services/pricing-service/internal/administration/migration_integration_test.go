@@ -186,8 +186,8 @@ func TestRun_PostgreSQLMigrationAndSeed(t *testing.T) {
 		execSQL(t, ctx, admin, setupUnmanagedTariffQuery)
 		call(t, "status", "unmanaged")
 
-		// The failed first migration must roll back its schema and history together.
-		checkRefusal(t, "apply Pricing schema version 1 (SQLSTATE 42P07)")
+		// The refusal comes before Goose creates its history, so nothing is left behind.
+		checkRefusal(t, "refuse unmanaged Pricing tariff schema")
 	})
 
 	// when

@@ -97,7 +97,7 @@ func verifyOrderedSeed(
 		// then
 		if queryString(t, ctx, admin, inspectIdentityCatalogQuery) != "true" {
 			t.Fatal(
-				"expected exactly the two bigint identity sequences in the fresh public schema",
+				"expected exactly the two bigint tariff identity sequences beside the history sequence",
 			)
 		}
 		assertOrderedTariffs(t, ctx, admin, want)

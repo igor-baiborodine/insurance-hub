@@ -363,7 +363,7 @@ def role_sql(passwords: dict[str, str], existing: set[str], target: dict[str, ob
         -1,
         """DO $existing$
 BEGIN
-    IF to_regclass('public.pricing_schema_version') IS NOT NULL
+    IF to_regclass('public.goose_db_version') IS NOT NULL
        AND to_regclass('public.tariff') IS NOT NULL
        AND to_regclass('public.base_price_rules') IS NOT NULL
        AND to_regclass('public.discount_markup_rule') IS NOT NULL THEN
@@ -441,7 +441,7 @@ SELECT current_database() = 'pricing'
       SELECT FROM pg_class WHERE oid IN (to_regclass('public.tariff'),
           to_regclass('public.base_price_rules'), to_regclass('public.discount_markup_rule'),
           to_regclass('public.tariff_id_seq'), to_regclass('public.discount_markup_rule_id_seq'),
-          to_regclass('public.pricing_schema_version'))
+          to_regclass('public.goose_db_version'))
       AND relowner <> 'pricing'::regrole
   );
 """
@@ -532,9 +532,7 @@ def verify(manager: AdministrationKubernetes) -> None:
         "Pricing runtime statement_timeout differs",
     )
     ca = manager.ca()
-    migrated = (
-        manager.admin("SELECT to_regclass('public.pricing_schema_version') IS NOT NULL;") == "t"
-    )
+    migrated = manager.admin("SELECT to_regclass('public.goose_db_version') IS NOT NULL;") == "t"
     for role, value in existing_secrets.items():
         reader.require(value["ca.crt"] == ca, f"{role} Secret CA differs from CNPG CA")
         with manager.role_connection(role, passwords[role], ca) as connection:
@@ -566,7 +564,7 @@ def verify(manager: AdministrationKubernetes) -> None:
                 if role == READER:
                     deny(connection, "INSERT INTO public.tariff (code) SELECT '' WHERE false")
                 else:
-                    connection("SELECT count(*) FROM public.pricing_schema_version;")
+                    connection("SELECT count(*) FROM public.goose_db_version;")
     print(f"pricing-resources: verified {manager.environment} roles, Secrets and SQL denials")
 
 

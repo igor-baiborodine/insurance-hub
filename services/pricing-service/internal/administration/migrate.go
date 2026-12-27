@@ -3,73 +3,146 @@ package administration
 import (
 	"context"
 	"database/sql"
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 const (
 	schemaVersion = 1
 	// AppliedStatus is the status reported for the reviewed schema version.
 	AppliedStatus = "version=1"
-	// The seeder uses the same transaction lock as the migrator.
+	// The migrator's session lock and the seeder's transaction lock share this key.
 	administrationLockID int64 = 190002
+	cleanupBudget              = 5 * time.Second
 )
 
-//go:embed migrations/00001_pricing.sql
-var schemaSQL string
+//go:embed migrations/*.sql
+var migrationSQL embed.FS
 
-// Migrate applies the Pricing schema and records its version in one transaction.
+// Migrate verifies the protected target and schema under the same session lock Goose uses for
+// history setup and version-1 execution, then applies the tariff grants. Replays validate even
+// when version 1 is already applied.
 func Migrate(ctx context.Context, db *sql.DB, target Target) error {
-	migration := goose.NewGoMigration(schemaVersion, &goose.GoFunc{
-		RunTx: func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := tx.ExecContext(
-				ctx,
-				acquireAdministrationLockQuery,
-				administrationLockID,
-			); err != nil {
-				return databaseError("acquire Pricing administration lock", err)
-			}
-			status, err := inspect(ctx, tx, target)
-			if err != nil || status == AppliedStatus {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
-				return databaseError("apply Pricing schema version 1", err)
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				recordMigrationVersionQuery,
-				schemaVersion,
-			); err != nil {
-				return databaseError("record Pricing schema version", err)
-			}
-			if _, err := tx.ExecContext(ctx, grantTariffAccessQuery); err != nil {
-				return databaseError("grant Pricing tariff access", err)
-			}
-			return nil
-		},
-	}, nil)
-	// Goose owns the transaction. Pricing creates and records its history inside that transaction
-	// so a failed first migration cannot leave an initialized history table behind.
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, nil,
-		goose.WithGoMigrations(migration), goose.WithDisableGlobalRegistry(true),
-		goose.WithDisableVersioning(true),
+	source, err := fs.Sub(migrationSQL, "migrations")
+	if err != nil {
+		return &operationError{"load Pricing migrations failed"}
+	}
+	sessionLocker, err := lock.NewPostgresSessionLocker(
+		lock.WithLockID(administrationLockID), lock.WithLockTimeout(1, 30),
+		lock.WithUnlockTimeout(1, 5),
 	)
 	if err != nil {
-		return errors.New("cannot configure Pricing Goose migration")
+		return &operationError{"configure Pricing migration lock failed"}
 	}
-	if _, err := provider.ApplyVersion(ctx, schemaVersion, true); err != nil {
+	provider, err := goose.NewProvider(
+		goose.DialectPostgres,
+		db,
+		source,
+		goose.WithDisableGlobalRegistry(true),
+		// The administration connection's search_path is pg_catalog, so the history is qualified.
+		goose.WithTableName("public.goose_db_version"),
+		goose.WithSessionLocker(
+			validatingLocker{SessionLocker: sessionLocker, target: target},
+		),
+	)
+	if err != nil {
+		return &operationError{"configure Pricing migration failed"}
+	}
+	if _, err := provider.ApplyVersion(ctx, schemaVersion, true); err != nil &&
+		!isOnlyAlreadyApplied(err) {
 		var safe *operationError
 		if errors.As(err, &safe) {
 			return safe
 		}
-		return databaseError("run Pricing migration", err)
+		return databaseError("apply Pricing migration", err)
+	}
+	return applyGrants(ctx, db, target)
+}
+
+// applyGrants also runs on replay, so an interrupted grant phase needs no special repair command.
+func applyGrants(ctx context.Context, db *sql.DB, target Target) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return databaseError("begin Pricing grants", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(
+		ctx,
+		acquireAdministrationLockQuery,
+		administrationLockID,
+	); err != nil {
+		return databaseError("acquire Pricing administration lock", err)
+	}
+	status, err := inspect(ctx, tx, target)
+	if err != nil {
+		return err
+	}
+	if status != AppliedStatus {
+		return &operationError{"Pricing migration did not reach version 1"}
+	}
+	if _, err := tx.ExecContext(ctx, grantTariffAccessQuery); err != nil {
+		return databaseError("grant Pricing tariff access", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return databaseError("commit Pricing grants; inspect and retry safely", err)
 	}
 	return nil
+}
+
+func isOnlyAlreadyApplied(err error) bool {
+	if !errors.Is(err, goose.ErrAlreadyApplied) {
+		return false
+	}
+	var combined interface{ Unwrap() []error }
+	if !errors.As(err, &combined) {
+		return true
+	}
+	causes := combined.Unwrap()
+	if len(causes) == 0 {
+		return false
+	}
+	for _, cause := range causes {
+		if !isOnlyAlreadyApplied(cause) {
+			return false
+		}
+	}
+	return true
+}
+
+// validatingLocker checks the target and schema after taking the session lock and before Goose
+// creates its history, so a refused run leaves no history or schema behind.
+type validatingLocker struct {
+	lock.SessionLocker
+	target Target
+}
+
+func (l validatingLocker) SessionLock(ctx context.Context, conn *sql.Conn) error {
+	if err := l.SessionLocker.SessionLock(ctx, conn); err != nil {
+		return err
+	}
+	status, err := inspect(ctx, conn, l.target)
+	if err == nil && status == "unmanaged" {
+		err = &operationError{"refuse unmanaged Pricing tariff schema"}
+	}
+	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
+		defer cancel()
+		return errors.Join(err, l.SessionLocker.SessionUnlock(cleanup, conn))
+	}
+	return nil
+}
+
+func (l validatingLocker) SessionUnlock(ctx context.Context, conn *sql.Conn) error {
+	cleanup, cancel := context.WithTimeout(ctx, cleanupBudget)
+	defer cancel()
+	return l.SessionLocker.SessionUnlock(cleanup, conn)
 }
 
 // operationError carries diagnostics safe to report without PostgreSQL messages or DSNs.

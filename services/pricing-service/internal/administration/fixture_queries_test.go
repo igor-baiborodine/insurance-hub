@@ -16,7 +16,7 @@ var revokeMigratorQuery string
 //go:embed testdata/sql/grant-migrator.sql
 var grantMigratorQuery string
 
-//go:embed testdata/sql/read-pricing-schema-version-timestamp.sql
+//go:embed testdata/sql/read-goose-history-timestamp.sql
 var readMigrationTimestampQuery string
 
 //go:embed testdata/sql/truncate-tariff-tables.sql
@@ -46,10 +46,10 @@ var snapshotSeedStateQuery string
 //go:embed testdata/sql/update-target-identity-seed-policy.sql
 var setSeedMarkerQuery string
 
-//go:embed testdata/sql/drop-pricing-schema-version-timestamp-required.sql
+//go:embed testdata/sql/drop-goose-history-timestamp-required.sql
 var dropHistoryTimestampRequiredQuery string
 
-//go:embed testdata/sql/restore-pricing-schema-version-timestamp-required.sql
+//go:embed testdata/sql/restore-goose-history-timestamp-required.sql
 var restoreHistoryTimestampRequiredQuery string
 
 //go:embed testdata/sql/read-tariff-codes.sql
