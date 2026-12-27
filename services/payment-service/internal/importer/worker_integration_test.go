@@ -44,11 +44,13 @@ INSERT INTO public.policy_account (
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store, err := postgres.NewStore(pool)
+	store, err := postgres.NewStore(pool, postgres.StoreSettings{
+		AcquireTimeout: 5 * time.Second, QueryTimeout: 5 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := objectstore.NewReader(settings.ObjectStore)
+	reader, err := objectstore.NewReader(settings.ObjectStore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

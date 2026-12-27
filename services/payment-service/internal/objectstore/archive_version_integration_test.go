@@ -106,7 +106,7 @@ func newVersionIntegrationReader(
 	if err != nil {
 		t.Fatal("load version integration settings:", err)
 	}
-	reader, err := NewReader(settings.ObjectStore)
+	reader, err := NewReader(settings.ObjectStore, nil)
 	if err != nil {
 		t.Fatal("create version integration reader:", err)
 	}

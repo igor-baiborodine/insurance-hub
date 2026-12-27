@@ -48,7 +48,10 @@ func TestRun_PaymentAccountReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store, err := postgres.NewStore(pool)
+	calls := &recordingCalls{}
+	store, err := postgres.NewStore(pool, postgres.StoreSettings{
+		AcquireTimeout: 5 * time.Second, QueryTimeout: 5 * time.Second, Calls: calls,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +147,24 @@ func TestRun_PaymentAccountReads(t *testing.T) {
 		assertAccountListHTTP(t, list)
 		assertAccountDetailHTTP(t, detail)
 		assertMissingAccountHTTP(t, missing)
+	})
+
+	t.Run("observed database calls", func(t *testing.T) {
+		// then every read, including the missing account, is a successful database call
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		observed := strings.Join(calls.calls, "\n")
+		for _, want := range []string{
+			"postgresql list_accounts success",
+			"postgresql read_account_balance success",
+		} {
+			if !strings.Contains(observed, want) {
+				t.Errorf("observed calls lack %q:\n%s", want, observed)
+			}
+		}
+		if strings.Contains(observed, " error") || strings.Contains(observed, "unknown") {
+			t.Errorf("observed calls include a failure:\n%s", observed)
+		}
 	})
 
 	// when
@@ -283,6 +304,41 @@ func assertMissingAccountHTTP(t *testing.T, recorder *httptest.ResponseRecorder)
 	}
 	if _, ok := body["_links"].(map[string]any); !ok {
 		t.Fatalf("missing links = %T", body["_links"])
+	}
+}
+
+func TestRun_PaymentWriterReadiness(t *testing.T) {
+	// given
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	fixture := postgresfixture.New(t, ctx)
+	pool, err := postgres.OpenPool(ctx, writerSettings(t, fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	// when
+	unmigrated := postgres.CheckReadiness(ctx, pool, time.Second)
+	fixture.Call(t, ctx, "migrate", "version=1")
+	migrated := postgres.CheckReadiness(ctx, pool, time.Second)
+	fixture.Exec(t, ctx, "REVOKE SELECT ON public.statement_receipt FROM go_payment_writer")
+	revoked := postgres.CheckReadiness(ctx, pool, time.Second)
+	fixture.Exec(t, ctx, "GRANT SELECT ON public.statement_receipt TO go_payment_writer")
+	restored := postgres.CheckReadiness(ctx, pool, time.Second)
+
+	// then
+	if unmigrated == nil {
+		t.Fatal("readiness passed without the required Payment tables")
+	}
+	if migrated != nil {
+		t.Fatalf("readiness after migration: %v", migrated)
+	}
+	if revoked == nil {
+		t.Fatal("readiness passed while the writer could not read statement receipts")
+	}
+	if restored != nil {
+		t.Fatalf("readiness after the grant was restored: %v", restored)
 	}
 }
 

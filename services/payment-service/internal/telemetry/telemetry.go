@@ -28,6 +28,8 @@ var requestBuckets = []float64{
 	10,
 }
 
+var databaseBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10}
+
 // Provider exposes Payment's gRPC-facing interface while the library owns SDK resources.
 type Provider struct{ *kittelemetry.Provider }
 
@@ -57,12 +59,16 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 }
 
 // metricViews gives seconds-scale buckets to Payment's duration histograms; the SDK default
-// boundaries start at 5 and cannot resolve subsecond requests, event handling or statement
-// imports.
+// boundaries start at 5 and cannot resolve subsecond requests, dependency calls, event handling,
+// statement imports or pool waits.
 func metricViews() []sdkmetric.View {
 	return []sdkmetric.View{
 		kittelemetry.HistogramView(
 			"insurance_hub.payment.request.duration",
+			requestBuckets,
+		),
+		kittelemetry.HistogramView(
+			"insurance_hub.payment.dependency.duration",
 			requestBuckets,
 		),
 		kittelemetry.HistogramView(
@@ -73,5 +79,6 @@ func metricViews() []sdkmetric.View {
 			"insurance_hub.payment.statement.import.duration",
 			requestBuckets,
 		),
+		kittelemetry.HistogramView("db.client.connection.wait_time", databaseBuckets),
 	}
 }

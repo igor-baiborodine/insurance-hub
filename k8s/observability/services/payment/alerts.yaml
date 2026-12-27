@@ -110,7 +110,7 @@ groups:
           description: The reached database readiness check remained unhealthy for two minutes.
           runbook_action: services/payment-service/observability-runbook.md#database-readiness
         expr: |-
-          min(insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="database"}) < 1
+          min(insurance_hub_payment_dependency_ready{service_name="payment-service",insurance_hub_payment_dependency="postgresql"}) < 1
         for: 2m
         labels:
           service: payment-service

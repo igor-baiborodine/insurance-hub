@@ -1290,6 +1290,31 @@ def validate_policy_metrics(prometheus_port: int) -> None:
 def validate_payment_metrics(prometheus_port: int) -> None:
     service_name = "payment-service"
     prefix = "insurance_hub_payment_"
+    dependency_dimensions = [
+        {
+            f"{prefix}dependency": dependency,
+            f"{prefix}operation": operation,
+            f"{prefix}outcome": "success",
+        }
+        for dependency, operation in (
+            ("postgresql", "list_accounts"),
+            ("object_store", "read_statement"),
+        )
+    ]
+    dependencies = metric_series(
+        prometheus_port,
+        f"{prefix}dependencies_total",
+        service_name,
+        dependency_dimensions,
+    )
+    if any(float(result["value"][1]) != 1 for result in dependencies):
+        raise HarnessError("Payment dependency counters are not exactly one each")
+    validate_histogram_inventory(
+        prometheus_port,
+        f"{prefix}dependency_duration_seconds",
+        service_name,
+        dependency_dimensions,
+    )
     event_dimensions = [
         {
             f"{prefix}event_type": "registered",
@@ -1365,7 +1390,7 @@ def validate_payment_metrics(prometheus_port: int) -> None:
             {f"{prefix}dependency": dependency}
             for dependency in (
                 "gateway",
-                "database",
+                "postgresql",
                 "object_store",
                 "registration",
                 "statement",

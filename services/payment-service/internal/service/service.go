@@ -76,6 +76,7 @@ type gatewayConnection interface {
 type databasePool interface {
 	postgres.QueryRower
 	postgres.TxBeginner
+	postgres.PoolStatter
 	Close()
 }
 
@@ -104,7 +105,7 @@ type kafkaDependency interface {
 type dependencies struct {
 	openPool              func(context.Context, config.Database) (databasePool, error)
 	checkDatabase         func(context.Context, postgres.QueryRower, time.Duration) error
-	newObjectStore        func(config.ObjectStore) (statementObjectStore, error)
+	newObjectStore        func(config.ObjectStore, objectstore.CallObserver) (statementObjectStore, error)
 	newWorker             func(paymentkafka.Settings) (kafkaDependency, error)
 	newRegistrationWorker func(
 		paymentkafka.RegistrationSettings,
@@ -117,7 +118,7 @@ type dependencies struct {
 		importer.PostedSourceReader,
 		importer.StatementImporter,
 	) (eventWorker, error)
-	newAccountReads func(databasePool) (transport.AccountReads, error)
+	newAccountReads func(*postgres.Store) (transport.AccountReads, error)
 	listen          func(string, string) (net.Listener, error)
 	newTelemetry    func(context.Context, string, config.Telemetry) (telemetryProvider, error)
 	newGRPCServer   func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.AccountReads) (grpcServer, error)
@@ -134,8 +135,11 @@ func productionDependencies() dependencies {
 			return postgres.OpenPool(ctx, settings)
 		},
 		checkDatabase: postgres.CheckReadiness,
-		newObjectStore: func(settings config.ObjectStore) (statementObjectStore, error) {
-			return objectstore.NewReader(settings)
+		newObjectStore: func(
+			settings config.ObjectStore,
+			calls objectstore.CallObserver,
+		) (statementObjectStore, error) {
+			return objectstore.NewReader(settings, calls)
 		},
 		newWorker: func(settings paymentkafka.Settings) (kafkaDependency, error) {
 			return paymentkafka.NewWorker(settings)
@@ -155,11 +159,7 @@ func productionDependencies() dependencies {
 		) (eventWorker, error) {
 			return importer.NewWorker(settings, catalog, posted, imports)
 		},
-		newAccountReads: func(pool databasePool) (transport.AccountReads, error) {
-			store, err := postgres.NewStore(pool)
-			if err != nil {
-				return nil, err
-			}
+		newAccountReads: func(store *postgres.Store) (transport.AccountReads, error) {
 			return application.NewAccountReads(store, time.Now)
 		},
 		listen: net.Listen,
@@ -227,6 +227,8 @@ func newGatewayConnection(
 
 type runningService struct {
 	pool                  databasePool
+	poolObserver          *postgres.PoolObserver
+	store                 *postgres.Store
 	objectStore           statementObjectStore
 	kafka                 kafkaDependency
 	worker                eventWorker
@@ -282,6 +284,12 @@ func run(
 	checkDatabase := func(ctx context.Context) error {
 		return deps.checkDatabase(ctx, runtime.pool, settings.Database.QueryTimeout)
 	}
+	dependencyObserver, err := telemetry.NewDependencyObserver(
+		logger, provider.MeterProvider(), provider.TracerProvider(),
+	)
+	if err != nil {
+		return fail(err)
+	}
 	pool, err := deps.openPool(startupCtx, settings.Database)
 	if err != nil {
 		return fail(fmt.Errorf("run service: open PostgreSQL: %w", err))
@@ -290,9 +298,16 @@ func run(
 	if err := checkDatabase(startupCtx); err != nil {
 		return fail(fmt.Errorf("run service: verify PostgreSQL: %w", err))
 	}
+	if err := runtime.composeStore(
+		settings.Database,
+		provider,
+		dependencyObserver,
+	); err != nil {
+		return fail(fmt.Errorf("run service: %w", err))
+	}
 	logger.InfoContext(ctx, "payment database ready",
 		slog.String("database_role", postgres.WriterRole))
-	runtime.objectStore, err = deps.newObjectStore(settings.ObjectStore)
+	runtime.objectStore, err = deps.newObjectStore(settings.ObjectStore, dependencyObserver)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize MinIO: %w", err))
 	}
@@ -314,11 +329,7 @@ func run(
 	if err != nil {
 		return fail(err)
 	}
-	dependencyObserver, err := telemetry.NewDependencyObserver(provider.MeterProvider())
-	if err != nil {
-		return fail(err)
-	}
-	accountReads, err := deps.newAccountReads(runtime.pool)
+	accountReads, err := deps.newAccountReads(runtime.store)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize account reads: %w", err))
 	}
@@ -410,12 +421,12 @@ func run(
 			return gatewayErr
 		}
 		databaseErr := checkDatabase(probeCtx)
-		dependencyObserver.Record(probeCtx, "database", databaseErr)
+		dependencyObserver.Record(probeCtx, telemetry.DependencyPostgreSQL, databaseErr)
 		if databaseErr != nil {
 			return databaseErr
 		}
 		objectStoreErr := runtime.objectStore.Check(probeCtx)
-		dependencyObserver.Record(probeCtx, "object_store", objectStoreErr)
+		dependencyObserver.Record(probeCtx, telemetry.DependencyObjectStore, objectStoreErr)
 		if objectStoreErr != nil {
 			return objectStoreErr
 		}
@@ -524,10 +535,7 @@ func (runtime *runningService) configureStatementWorker(
 	if err != nil || !settings.Enabled {
 		return err
 	}
-	store, err := postgres.NewStore(runtime.pool)
-	if err != nil {
-		return err
-	}
+	store := runtime.store
 	postings, err := application.NewStatementPostings(store, time.Now)
 	if err != nil {
 		return err
@@ -579,11 +587,7 @@ func (runtime *runningService) configureWorker(
 		runtime.kafka, err = deps.newWorker(trusted)
 		return err
 	}
-	store, err := postgres.NewStore(runtime.pool)
-	if err != nil {
-		return err
-	}
-	registrations, err := application.NewPolicyRegistrations(store, time.Now)
+	registrations, err := application.NewPolicyRegistrations(runtime.store, time.Now)
 	if err != nil {
 		return err
 	}
@@ -601,6 +605,27 @@ func (runtime *runningService) configureWorker(
 	if err == nil {
 		runtime.kafka = runtime.worker
 	}
+	return err
+}
+
+// composeStore builds the one store the account API and both workers share, with its pool and
+// call telemetry.
+func (runtime *runningService) composeStore(
+	settings config.Database,
+	provider telemetryProvider,
+	calls postgres.CallObserver,
+) error {
+	poolObserver, err := postgres.NewPoolObserver(runtime.pool, provider.MeterProvider())
+	if err != nil {
+		return fmt.Errorf("observe Payment PostgreSQL pool: %w", err)
+	}
+	runtime.poolObserver = poolObserver
+	runtime.store, err = postgres.NewStore(runtime.pool, postgres.StoreSettings{
+		AcquireTimeout: settings.AcquireTimeout,
+		QueryTimeout:   settings.QueryTimeout,
+		Calls:          calls,
+		Pool:           poolObserver,
+	})
 	return err
 }
 
@@ -764,6 +789,12 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 	}
 	if runtime.objectStore != nil {
 		runtime.objectStore.Close()
+	}
+	if err := runtime.poolObserver.Close(); err != nil {
+		shutdownErrors = append(
+			shutdownErrors,
+			fmt.Errorf("close PostgreSQL pool observer: %w", err),
+		)
 	}
 	if runtime.pool != nil {
 		runtime.pool.Close()

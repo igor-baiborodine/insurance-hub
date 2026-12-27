@@ -18,6 +18,7 @@ const (
 	databaseURLSetting       = "PAYMENT_DATABASE_URL"
 	databaseMaxConnsSetting  = "DB_MAX_CONNS"
 	databaseConnectSetting   = "DB_CONNECT_TIMEOUT"
+	databaseAcquireSetting   = "DB_ACQUIRE_TIMEOUT"
 	databaseQuerySetting     = "DB_QUERY_TIMEOUT"
 	startupTimeoutSetting    = "STARTUP_TIMEOUT"
 	objectEndpointSetting    = "MINIO_ENDPOINT"
@@ -45,6 +46,7 @@ type Database struct {
 	URL            DatabaseURL
 	MaxConnections int32
 	ConnectTimeout time.Duration
+	AcquireTimeout time.Duration
 	QueryTimeout   time.Duration
 }
 
@@ -402,6 +404,10 @@ func loadDatabase(lookup lookupEnv) (Database, error) {
 	if err != nil {
 		return Database{}, err
 	}
+	acquireTimeout, err := kitconfig.LoadPositiveDuration(lookup, databaseAcquireSetting, "1s")
+	if err != nil {
+		return Database{}, err
+	}
 	queryTimeout, err := kitconfig.LoadPositiveDuration(lookup, databaseQuerySetting, "1s")
 	if err != nil {
 		return Database{}, err
@@ -410,6 +416,7 @@ func loadDatabase(lookup lookupEnv) (Database, error) {
 		URL:            databaseURL,
 		MaxConnections: int32(maxConnections),
 		ConnectTimeout: connectTimeout,
+		AcquireTimeout: acquireTimeout,
 		QueryTimeout:   queryTimeout,
 	}, nil
 }

@@ -55,7 +55,9 @@ func run(traceIDValue string) error {
 	if err != nil {
 		return errors.Join(err, shutdown())
 	}
-	dependencyObserver, err := telemetry.NewDependencyObserver(provider.MeterProvider())
+	dependencyObserver, err := telemetry.NewDependencyObserver(
+		log, provider.MeterProvider(), provider.TracerProvider(),
+	)
 	if err != nil {
 		return errors.Join(err, shutdown())
 	}
@@ -110,6 +112,10 @@ func run(traceIDValue string) error {
 		),
 	)
 	grpcRequest := requestObserver.StartGRPCOperation(serverContext, "list_accounts")
+	databaseContext, finishDatabase := dependencyObserver.Start(
+		serverContext, telemetry.DependencyPostgreSQL, "list_accounts",
+	)
+	finishDatabase(databaseContext, "success")
 	grpcRequest.Finish(serverContext, "OK")
 	serverSpan.End()
 	clientSpan.End()
@@ -117,7 +123,7 @@ func run(traceIDValue string) error {
 	httpSpan.End()
 
 	for _, dependency := range []string{
-		"gateway", "database", "object_store", "registration", "statement",
+		"gateway", "postgresql", "object_store", "registration", "statement",
 	} {
 		dependencyObserver.Record(ctx, dependency, nil)
 	}
@@ -130,6 +136,10 @@ func run(traceIDValue string) error {
 		statementContext, finishStatement := statementObserver.Start(ctx)
 		finishStatement(statementContext, outcome, nil)
 	}
+	objectContext, finishObject := dependencyObserver.Start(
+		ctx, telemetry.DependencyObjectStore, "read_statement",
+	)
+	finishObject(objectContext, "success")
 
 	flushContext, cancel := context.WithTimeout(context.Background(), settings.ExporterTimeout)
 	defer cancel()

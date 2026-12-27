@@ -44,7 +44,7 @@
       "gridPos": {"h": 7, "w": 12, "x": 0, "y": 8},
       "id": 4,
       "targets": [
-        {"expr": "min(insurance_hub_payment_dependency_ready{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"database\"})", "refId": "A"}
+        {"expr": "min(insurance_hub_payment_dependency_ready{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"})", "refId": "A"}
       ],
       "title": "Database readiness",
       "type": "timeseries"
@@ -62,6 +62,64 @@
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 15},
+      "id": 19,
+      "targets": [
+        {"expr": "sum by (insurance_hub_payment_operation, insurance_hub_payment_outcome) (rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"}[$__rate_interval]))", "refId": "A"},
+        {"expr": "(sum(rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\",insurance_hub_payment_outcome=~\"error|deadline_exceeded\"}[$__rate_interval])) or 0 * sum(rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"}[$__rate_interval]))) / clamp_min(sum(rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"}[$__rate_interval])), 0.000001)", "refId": "B"}
+      ],
+      "title": "PostgreSQL call outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 15},
+      "id": 20,
+      "targets": [
+        {"expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_payment_dependency_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"}[$__rate_interval])))", "refId": "A"},
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_payment_dependency_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"}[$__rate_interval])))", "refId": "B"},
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\"}[$__rate_interval])))", "refId": "C"}
+      ],
+      "title": "PostgreSQL and pool latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 15},
+      "id": 21,
+      "targets": [
+        {"expr": "sum(db_client_connection_count{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\",db_client_connection_state=\"used\"})", "refId": "A"},
+        {"expr": "sum(db_client_connection_count{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\",db_client_connection_state=\"idle\"})", "refId": "B"},
+        {"expr": "sum(db_client_connection_max{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\"})", "refId": "C"},
+        {"expr": "sum(increase(db_client_connection_timeouts_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\"}[$__rate_interval]))", "refId": "D"}
+      ],
+      "title": "Database pool pressure",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 23},
+      "id": 22,
+      "targets": [
+        {"expr": "sum by (insurance_hub_payment_operation, insurance_hub_payment_outcome) (rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"object_store\"}[$__rate_interval]))", "refId": "A"},
+        {"expr": "(sum(rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"object_store\",insurance_hub_payment_outcome=~\"error|deadline_exceeded\"}[$__rate_interval])) or 0 * sum(rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"object_store\"}[$__rate_interval]))) / clamp_min(sum(rate(insurance_hub_payment_dependencies_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"object_store\"}[$__rate_interval])), 0.000001)", "refId": "B"}
+      ],
+      "title": "Object-store call outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 23},
+      "id": 23,
+      "targets": [
+        {"expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_payment_dependency_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"object_store\"}[$__rate_interval])))", "refId": "A"},
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_payment_dependency_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"object_store\"}[$__rate_interval])))", "refId": "B"}
+      ],
+      "title": "Object-store call latency percentiles",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 31},
       "id": 6,
       "targets": [
         {"expr": "sum by (insurance_hub_payment_event_type, insurance_hub_payment_outcome) (rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "A"},
@@ -73,7 +131,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 15},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 31},
       "id": 7,
       "targets": [
         {"expr": "histogram_quantile(0.50, sum by (le, insurance_hub_payment_event_type) (rate(insurance_hub_payment_event_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))", "refId": "A"},
@@ -84,7 +142,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 15},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 31},
       "id": 8,
       "targets": [
         {"expr": "max(insurance_hub_payment_event_worker_enabled{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "A"},
@@ -95,7 +153,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 23},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 39},
       "id": 9,
       "targets": [
         {"expr": "sum by (insurance_hub_payment_statement_outcome) (rate(insurance_hub_payment_statement_imports_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "A"},
@@ -106,7 +164,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 23},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 39},
       "id": 10,
       "targets": [
         {"expr": "histogram_quantile(0.50, sum by (le, insurance_hub_payment_statement_outcome) (rate(insurance_hub_payment_statement_import_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))", "refId": "A"},
@@ -117,7 +175,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 23},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 39},
       "id": 11,
       "targets": [
         {"expr": "max(insurance_hub_payment_statement_worker_enabled{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "A"},
@@ -128,7 +186,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 31},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 47},
       "id": 12,
       "targets": [
         {"expr": "sum(go_goroutine_count{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "A"},
@@ -140,7 +198,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 31},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 47},
       "id": 13,
       "targets": [
         {"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",pod!~\"qa-payment-api-legacy-.*\",container=\"payment-api\"}[$__rate_interval]))", "refId": "A"},
@@ -151,7 +209,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 31},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 47},
       "id": 14,
       "targets": [
         {"expr": "sum(kube_deployment_spec_replicas{namespace=\"qa-svc\",deployment=\"qa-payment-api\"})", "refId": "A"},
@@ -165,7 +223,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 39},
+      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 55},
       "id": 15,
       "targets": [
         {"expr": "sum(increase(loki_write_dropped_entries_total{job=~\".*alloy.*\"}[$__rate_interval]))", "refId": "A"},
@@ -180,7 +238,7 @@
     },
     {
       "datasource": {"type": "loki", "uid": "loki"},
-      "gridPos": {"h": 10, "w": 12, "x": 0, "y": 48},
+      "gridPos": {"h": 10, "w": 12, "x": 0, "y": 64},
       "id": 16,
       "targets": [
         {"expr": "{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|error|review|posted_awaiting_archive|dependency_failure\"", "queryType": "range", "refId": "A"}
@@ -190,7 +248,7 @@
     },
     {
       "datasource": {"type": "tempo", "uid": "tempo"},
-      "gridPos": {"h": 10, "w": 12, "x": 12, "y": 48},
+      "gridPos": {"h": 10, "w": 12, "x": 12, "y": 64},
       "id": 17,
       "targets": [
         {"query": "{ resource.service.name = \"payment-service\" && resource.deployment.environment.name =~ \"$environment\" && resource.insurance_hub.service.implementation =~ \"$implementation\" }", "queryType": "traceql", "refId": "A"}
@@ -199,7 +257,7 @@
       "type": "traces"
     },
     {
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 58},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 74},
       "id": 18,
       "options": {
         "content": "Use `trace_id` from a Payment completion log to open the connected HTTP-to-gRPC trace. Request panels count only `insurance_hub_payment_transport=\"http\"`. Database and object-store readiness identify reached dependency checks; a short-circuited readiness pass can leave later values stale, so confirm the probe and bounded dependency query before acting. A registration `error` holds the record without a commit, and a commit failure, counted separately, requires read-only broker/database comparison. Statement `review`, `posted_awaiting_archive` and `dependency_failure` require distinct runbook actions. Disabled workers report zero and must not page. A completed `idle` tick is healthy. An available deployment without Go runtime samples is missing telemetry. Delivery failures belong to the shared Alloy pipeline rather than Payment. Labels and annotations remain bounded and omit account identifiers, amounts, rows, object keys, payloads and credentials.",

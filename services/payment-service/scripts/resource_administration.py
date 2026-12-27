@@ -122,6 +122,28 @@ ROLES_SQL = (
     "WHERE rolname IN ('go_payment_migrator', 'go_payment_writer');"
 )
 MIGRATED_SQL = "SELECT to_regclass('public.statement_receipt') IS NOT NULL;"
+# The writer's server-side bound sits above DB_QUERY_TIMEOUT (1s), so the application bound
+# fires first, and below REQUEST_TIMEOUT (8s). It only catches a statement the service missed.
+WRITER_STATEMENT_TIMEOUT = "2s"
+STATEMENT_TIMEOUT_SQL = (
+    "SELECT coalesce((SELECT option_value FROM pg_options_to_table((SELECT setconfig "
+    "FROM pg_db_role_setting WHERE setdatabase = 0 AND setrole = (SELECT oid FROM pg_roles "
+    f"WHERE rolname = '{WRITER}'))) WHERE option_name = 'statement_timeout'), 'missing');"
+)
+SERVER_CANCEL_SQL = """
+BEGIN;
+DO $probe$
+DECLARE observed text := '00000';
+BEGIN
+  BEGIN
+    PERFORM pg_sleep(3);
+  EXCEPTION WHEN query_canceled THEN
+    GET STACKED DIAGNOSTICS observed = RETURNED_SQLSTATE;
+  END;
+  RAISE NOTICE 'payment-probe-state:%', observed;
+END $probe$;
+ROLLBACK;
+"""
 
 
 class ResourceError(Exception):
@@ -556,6 +578,7 @@ def role_sql(passwords: dict[str, str], existing: set[str], target: dict[str, ob
             statements.append(
                 f"CREATE ROLE {role} {attributes} PASSWORD {sql_literal(passwords[role])}"
             )
+    statements.append(f"ALTER ROLE {WRITER} SET statement_timeout = '{WRITER_STATEMENT_TIMEOUT}'")
     statements += [
         f"SET LOCAL payment.environment = {sql_literal(str(target['environment']))}",
         f"SET LOCAL payment.instance_id = {sql_literal(str(target['instanceID']))}",
@@ -636,6 +659,10 @@ def verify(manager: Kubernetes) -> None:
         "database enrollment marker differs from the protected target",
     )
     require(manager.admin(INSPECT_ACCESS_SQL.read_text()) == "t", "Payment grants differ")
+    require(
+        manager.admin(STATEMENT_TIMEOUT_SQL) == WRITER_STATEMENT_TIMEOUT,
+        "Payment writer statement_timeout differs",
+    )
     ca = manager.ca()
     kafka_ca = manager.kafka_ca()
     require(
@@ -653,6 +680,15 @@ def verify(manager: Kubernetes) -> None:
                     "migrator cannot assume the Payment owner role",
                 )
                 continue
+            require(
+                connection("SHOW statement_timeout;")[0] == WRITER_STATEMENT_TIMEOUT,
+                "Payment writer session statement_timeout differs",
+            )
+            cancelled = PROBE_STATE.search(connection(SERVER_CANCEL_SQL)[1])
+            require(
+                cancelled is not None and cancelled.group(1) == "57014",
+                "Payment writer statement outlasting statement_timeout was not cancelled",
+            )
             deny(connection, "CREATE TABLE public.denied_payment (value integer)")
             deny(connection, "SET ROLE payment")
             deny(connection, "SELECT count(*) FROM payment_admin.target_identity")
@@ -691,6 +727,7 @@ def inspect(manager: Kubernetes) -> dict[str, object]:
         if target_stored and marker == marker_document(target)
         else "differs",
         "migrated": manager.admin(MIGRATED_SQL) == "t",
+        "writerStatementTimeout": manager.admin(STATEMENT_TIMEOUT_SQL),
         "kafkaCA": "missing"
         if stored_kafka_ca is None
         else "matches"

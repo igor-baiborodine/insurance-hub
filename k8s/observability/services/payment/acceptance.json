@@ -25,7 +25,7 @@
     },
     "dependency_readiness": {
       "dependencies": [
-        "database",
+        "postgresql",
         "object_store"
       ],
       "threshold": 1,

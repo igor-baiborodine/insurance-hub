@@ -9,7 +9,7 @@
     },
     "expression_markers": {
       "PaymentDatabaseNotReady": [
-        "insurance_hub_payment_dependency=\"database\"",
+        "insurance_hub_payment_dependency=\"postgresql\"",
         "< 1"
       ],
       "PaymentHighLatency": [
@@ -187,7 +187,7 @@
   "dashboard": {
     "application_selector": "service_name=\"payment-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 34,
+    "minimum_prometheus_targets": 47,
     "outcomes": {
       "common": {
         "availability": [
@@ -215,10 +215,15 @@
       },
       "dependencies": {
         "object_store": [
-          "Object-store readiness"
+          "Object-store readiness",
+          "Object-store call outcomes",
+          "Object-store call latency percentiles"
         ],
         "postgresql": [
-          "Database readiness"
+          "Database readiness",
+          "PostgreSQL call outcomes",
+          "PostgreSQL and pool latency",
+          "Database pool pressure"
         ]
       },
       "workers": {

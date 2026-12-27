@@ -53,13 +53,17 @@ type QueryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// CheckReadiness runs one bounded SELECT 1 through the writer pool without reading tables.
+// CheckReadiness proves, in one bounded query, that the pool connects as the writer and can read
+// every table the service requires.
 func CheckReadiness(ctx context.Context, database QueryRower, timeout time.Duration) error {
 	queryCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var result int
-	if err := database.QueryRow(queryCtx, "SELECT 1").Scan(&result); err != nil || result != 1 {
-		return errors.New("writer connection to Payment PostgreSQL is unavailable")
+	var ready bool
+	if err := database.QueryRow(queryCtx, inspectWriterReadinessQuery, WriterRole).
+		Scan(&ready); err != nil || !ready {
+		return errors.New(
+			"writer identity or table access in Payment PostgreSQL is unavailable",
+		)
 	}
 	return nil
 }

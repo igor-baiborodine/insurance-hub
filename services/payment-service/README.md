@@ -244,7 +244,8 @@ do not repeat its supplied value.
 | `PAYMENT_DATABASE_URL` | required | A `postgres`/`postgresql` URL for database `payment` with a password and exactly `sslmode=verify-full` and `sslrootcert`; retained in a redacting value. The pool accepts only login `go_payment_writer`. |
 | `DB_MAX_CONNS` | `4` | Integer from 1 through 16; writer pool size. |
 | `DB_CONNECT_TIMEOUT` | `3s` | Positive duration bounding each connection attempt and the startup ping. |
-| `DB_QUERY_TIMEOUT` | `1s` | Positive duration bounding the `SELECT 1` readiness query. |
+| `DB_ACQUIRE_TIMEOUT` | `1s` | Positive duration bounding the wait for a pooled connection, on the account API, the registration consumer and the statement importer alike. |
+| `DB_QUERY_TIMEOUT` | `1s` | Positive duration bounding the readiness query and each store operation with its commit. Statement posting adds 2 ms per credit, for its account lookups and credit inserts. |
 | `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | required | Fixed HTTP(S) origin and redacted credentials. |
 | `MINIO_BUCKET` | `payments-import` | Must select the fixed `payments-import` bucket. |
 | `MINIO_CA_FILE` | required for HTTPS | CA bundle used with hostname verification; insecure TLS is unavailable. |
@@ -342,6 +343,9 @@ HTTP_ADDR=127.0.0.1:0 GRPC_ADDR=127.0.0.1:0 HEALTH_ADDR=127.0.0.1:0 make run
 
 Startup also requires the PostgreSQL, MinIO and Kafka settings above and reachable dependencies.
 A failed check stops startup before readiness with an error that names PostgreSQL, MinIO or Kafka.
+The `go_payment_writer` role also carries a server-side `statement_timeout` of `2s`, above
+`DB_QUERY_TIMEOUT` and below `REQUEST_TIMEOUT`, so it only catches a statement the service did not
+bound.
 The deployed default remains metadata-only. Explicit consuming mode first verifies the topic and
 that the group has no active member, constructs the registration use case and starts its worker
 before readiness. Without a committed position, with one below the log start, or with one beyond
@@ -355,7 +359,8 @@ Offsets advance only after a record is handled, so no record is skipped.
 The business HTTP, gRPC and management defaults are `127.0.0.1:8080`, `127.0.0.1:9090` and
 `127.0.0.1:8081`. Management exposes only `GET /livez` and `GET /readyz`. Startup marks readiness
 only after the actual gRPC server is accepting the owned gateway connection and all listeners are
-serving and one bounded PostgreSQL query, MinIO list and Kafka check succeed. In consuming mode,
+serving and one bounded PostgreSQL query, MinIO list and Kafka check succeed. The PostgreSQL query
+proves the `go_payment_writer` identity and read access to every Payment table. In consuming mode,
 the check includes the worker's ready/running state, a broker ping that logs the fixed
 `kafka_unavailable` reason when it fails, and a group assignment that has held for 250 ms; the first assignment wait uses `STARTUP_TIMEOUT`, and a revoked or lost assignment
 withdraws readiness until it is stable again. A failed account operation or offset commit is

@@ -87,8 +87,12 @@ func TestCheckReadiness(t *testing.T) {
 		database *fakeDatabase
 		wantErr  bool
 	}{
-		{"select one succeeds", &fakeDatabase{row: fakeRow{value: 1}}, false},
-		{"unexpected value fails", &fakeDatabase{row: fakeRow{value: 2}}, true},
+		{
+			"writer with table access succeeds",
+			&fakeDatabase{row: fakeRow{ready: true}},
+			false,
+		},
+		{"other identity or missing access fails", &fakeDatabase{row: fakeRow{}}, true},
 		{
 			"query error fails",
 			&fakeDatabase{row: fakeRow{err: errors.New("password " + sensitiveMarker)}},
@@ -106,14 +110,18 @@ func TestCheckReadiness(t *testing.T) {
 			)
 
 			// then
-			if test.database.sql != "SELECT 1" {
-				t.Errorf("SQL = %q, want SELECT 1", test.database.sql)
+			if test.database.sql != inspectWriterReadinessQuery ||
+				len(
+					test.database.args,
+				) != 1 || test.database.args[0] != WriterRole {
+				t.Errorf("query = (%q, %v), want the writer readiness query",
+					test.database.sql, test.database.args)
 			}
 			if !test.wantErr && err != nil {
 				t.Fatalf("CheckReadiness() error = %v", err)
 			}
-			if test.wantErr && (err == nil ||
-				err.Error() != "writer connection to Payment PostgreSQL is unavailable") {
+			if test.wantErr && (err == nil || err.Error() !=
+				"writer identity or table access in Payment PostgreSQL is unavailable") {
 				t.Errorf("CheckReadiness() error = %v, want the safe failure", err)
 			}
 		})
@@ -124,10 +132,12 @@ type fakeDatabase struct {
 	row   fakeRow
 	block bool
 	sql   string
+	args  []any
 }
 
-func (database *fakeDatabase) QueryRow(ctx context.Context, sql string, _ ...any) pgx.Row {
+func (database *fakeDatabase) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	database.sql = sql
+	database.args = args
 	if database.block {
 		<-ctx.Done()
 		return fakeRow{err: ctx.Err()}
@@ -136,7 +146,7 @@ func (database *fakeDatabase) QueryRow(ctx context.Context, sql string, _ ...any
 }
 
 type fakeRow struct {
-	value int
+	ready bool
 	err   error
 }
 
@@ -144,7 +154,7 @@ func (row fakeRow) Scan(dest ...any) error {
 	if row.err != nil {
 		return row.err
 	}
-	*dest[0].(*int) = row.value
+	*dest[0].(*bool) = row.ready
 	return nil
 }
 
