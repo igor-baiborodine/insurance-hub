@@ -57,9 +57,7 @@ make go-svc-deploy-render SVC_NAME=policy DEPLOY_ENV=qa
 The QA overlay commits `${POLICY_SERVICE_VERSION}` as its image tag and runtime version; the
 release bundle supplies the value with the published tag and digest. The check rejects a shared QA
 activation of Policy, an API owner that does not depend on its own release's initialization, and a
-placeholder or unpinned release. The one exception is the bundle prepared before Policy declared
-initialization: one source and its API owner, with no prerequisite. The first initialized release
-replaces it. The check also verifies each `administration` overlay: one
+placeholder or unpinned release. The check also verifies each `administration` overlay: one
 `<environment>-policy-init` Job that runs only `/policy-migrate` with the enrollment and migrator
 Secrets, and a NetworkPolicy that selects only the Job's Pods, admits no ingress and allows egress
 only to DNS and the environment's Policy CNPG Pods on port 5432. Local-dev requires an explicit,
@@ -406,6 +404,13 @@ kubectl config use-context kind-local-dev-insurance-hub
 5. `make -C services/policy-service resource-verify` now also proves writer reads and SQLSTATE
    42501 denials for DDL, DELETE, migration history and enrollment.
 
+`resource-ensure` sets `statement_timeout = '2s'` on `go_policy_writer`. The value sits above
+`DB_QUERY_TIMEOUT` (`1s`), so the service's own bound fires first, and below `REQUEST_TIMEOUT`
+(`8s`). The migrator stays bounded by the Job deadline. `resource-inspect` reports the role value
+as `writerStatementTimeout`, and `resource-verify` requires it on the role and in a writer session,
+and requires the server to cancel a writer statement that outlasts it (SQLSTATE 57014). Rerun
+`resource-ensure` on an existing target to apply a changed value; it keeps the credentials.
+
 ### Access contract
 
 | Principal | Holds | Allowed |
@@ -413,7 +418,7 @@ kubectl config use-context kind-local-dev-insurance-hub
 | `postgres` (CNPG superuser) | Enrollment schema `policy_admin` | Runs ensure/verify through `kubectl exec`; writes the marker once |
 | `policy` (CNPG owner) | Database and every Policy table | Owner privileges; DDL only through the migrator's `SET ROLE` |
 | `go_policy_migrator` | Secret `local-dev-policy-postgres-migrator-creds` (initialization Job only) | `CONNECT`; `SET ROLE policy`; reads the enrollment marker |
-| `go_policy_writer` | Secret `local-dev-policy-postgres-writer-creds` (workload) | `CONNECT`; `USAGE` on `public`; `SELECT, INSERT, UPDATE` on the six business tables and `policy_outbox` |
+| `go_policy_writer` | Secret `local-dev-policy-postgres-writer-creds` (workload) | `CONNECT`; `USAGE` on `public`; `SELECT, INSERT, UPDATE` on the six business tables and `policy_outbox`; role-level `statement_timeout = '2s'` |
 
 `PUBLIC` has no database or `public` schema privileges. Migration reapplies the writer grants on
 every run, so a replay converges on the same access. Credentials stay in their

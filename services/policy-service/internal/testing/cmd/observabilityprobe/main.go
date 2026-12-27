@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
 	"go.opentelemetry.io/otel/trace"
@@ -54,7 +53,9 @@ func run(traceIDValue string) error {
 	if err != nil {
 		return errors.Join(err, shutdown())
 	}
-	dependencyObserver, err := telemetry.NewDependencyObserver(provider.MeterProvider())
+	dependencyObserver, err := telemetry.NewDependencyObserver(
+		log, provider.MeterProvider(), provider.TracerProvider(),
+	)
 	if err != nil {
 		return errors.Join(err, shutdown())
 	}
@@ -73,27 +74,24 @@ func run(traceIDValue string) error {
 	})
 	ctx := trace.ContextWithRemoteSpanContext(context.Background(), spanContext)
 
-	for _, dependency := range []string{"gateway", "database", "kafka"} {
+	for _, dependency := range []string{"gateway", "postgresql", "kafka"} {
 		dependencyObserver.Record(ctx, dependency, nil)
 	}
 	requestContext, span := provider.TracerProvider().
 		Tracer("insurance-hub/observabilityprobe").
 		Start(ctx, "POST /offers", trace.WithSpanKind(trace.SpanKindServer))
 	request := requestObserver.StartHTTP(requestContext, "POST /offers")
-	dependencyObserver.ObserveCall(
-		requestContext,
-		"product",
-		"get_product",
-		20*time.Millisecond,
-		"success",
-	)
-	dependencyObserver.ObserveCall(
-		requestContext,
-		"pricing",
-		"calculate_price",
-		30*time.Millisecond,
-		"success",
-	)
+	for _, call := range []struct{ dependency, operation string }{
+		{telemetry.DependencyPostgreSQL, "read_offer"},
+		{telemetry.DependencyProduct, "get_product"},
+		{telemetry.DependencyPricing, "calculate_price"},
+		{telemetry.DependencyPostgreSQL, "create_offer"},
+	} {
+		callContext, finish := dependencyObserver.Start(
+			requestContext, call.dependency, call.operation,
+		)
+		finish(callContext, "success")
+	}
 	request.FinishHTTP(requestContext, 200)
 	span.End()
 

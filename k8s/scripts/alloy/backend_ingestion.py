@@ -1227,7 +1227,12 @@ def validate_policy_metrics(prometheus_port: int) -> None:
             f"{prefix}operation": operation,
             f"{prefix}outcome": "success",
         }
-        for dependency, operation in (("product", "get_product"), ("pricing", "calculate_price"))
+        for dependency, operation in (
+            ("postgresql", "read_offer"),
+            ("product", "get_product"),
+            ("pricing", "calculate_price"),
+            ("postgresql", "create_offer"),
+        )
     ]
     dependencies = metric_series(
         prometheus_port,
@@ -1275,7 +1280,7 @@ def validate_policy_metrics(prometheus_port: int) -> None:
         prometheus_port,
         f"{prefix}dependency_ready",
         service_name,
-        [{f"{prefix}dependency": dependency} for dependency in ("gateway", "database", "kafka")],
+        [{f"{prefix}dependency": dependency} for dependency in ("gateway", "postgresql", "kafka")],
     )
     if any(float(result["value"][1]) != 1 for result in readiness):
         raise HarnessError("Policy dependency readiness gauges are not one")

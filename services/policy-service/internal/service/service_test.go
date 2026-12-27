@@ -22,6 +22,7 @@ import (
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
@@ -971,6 +972,7 @@ func testConfig(t *testing.T) config.Config {
 		HTTPMaxHeaderBytes: 1024,
 		HTTPMaxBodyBytes:   4096,
 		BusinessTimeZone:   time.UTC,
+		StartupTimeout:     5 * time.Second,
 	}
 }
 
@@ -1235,7 +1237,8 @@ func (*fakePool) QueryRow(context.Context, string, ...any) pgx.Row { return nil 
 func (*fakePool) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
 	return nil, errors.New("fake pool has no transactions")
 }
-func (pool *fakePool) Close() { pool.closed.Store(true) }
+func (*fakePool) Stat() *pgxpool.Stat { return nil }
+func (pool *fakePool) Close()         { pool.closed.Store(true) }
 
 func databaseConfig(t *testing.T) config.Config {
 	t.Helper()
@@ -1311,13 +1314,13 @@ func TestRun_DatabaseJoinsReadinessButNotLiveness(t *testing.T) {
 	// then
 	waitForHTTPStatus(t, client, health+"/readyz", http.StatusServiceUnavailable)
 	waitForHTTPStatus(t, client, health+"/livez", http.StatusOK)
-	if got := dependencyReadiness(t, reader); got["gateway"] != 1 || got["database"] != 0 {
+	if got := dependencyReadiness(t, reader); got["gateway"] != 1 || got["postgresql"] != 0 {
 		t.Errorf("dependency readiness during loss = %v", got)
 	}
 	available.Store(true)
 	waitForHTTPStatus(t, client, health+"/readyz", http.StatusOK)
 	waitForHTTPStatus(t, client, health+"/livez", http.StatusOK)
-	if got := dependencyReadiness(t, reader); got["database"] != 1 {
+	if got := dependencyReadiness(t, reader); got["postgresql"] != 1 {
 		t.Errorf("dependency readiness after recovery = %v", got)
 	}
 	if opened.MaxConnections != settings.Database.MaxConnections ||
@@ -1429,7 +1432,7 @@ func TestRun_EventPublisherJoinsReadinessAndBoundedShutdown(t *testing.T) {
 	// then
 	waitForHTTPStatus(t, client, health+"/readyz", http.StatusServiceUnavailable)
 	waitForHTTPStatus(t, client, health+"/livez", http.StatusOK)
-	if got := dependencyReadiness(t, reader); got["database"] != 1 || got["kafka"] != 0 {
+	if got := dependencyReadiness(t, reader); got["postgresql"] != 1 || got["kafka"] != 0 {
 		t.Errorf("dependency readiness during Kafka loss = %v", got)
 	}
 	publisher.available.Store(true)
@@ -1453,8 +1456,8 @@ func TestRun_RefusesToStartWithoutAVerifiedDatabase(t *testing.T) {
 		checkErr error
 		want     string
 	}{
-		{"pool unavailable", errors.New("refused"), nil, "open Policy database"},
-		{"tables unavailable", nil, errors.New("missing"), "verify Policy database"},
+		{"pool unavailable", errors.New("refused"), nil, "open PostgreSQL"},
+		{"tables unavailable", nil, errors.New("missing"), "verify PostgreSQL"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// given
@@ -1632,4 +1635,71 @@ func TestRun_RefusesDeployedInstanceWithoutProvidersBeforeStarting(t *testing.T)
 		started {
 		t.Fatalf("expected refusal before startup, got %v (started %t)", err, started)
 	}
+}
+
+func TestRun_StartupFailuresNameTheDependencyWithinTheStartupBound(t *testing.T) {
+	t.Run("stalled PostgreSQL", func(t *testing.T) {
+		// given
+		settings := databaseConfig(t)
+		settings.StartupTimeout = 50 * time.Millisecond
+		deps := testDependencies()
+		deps.openPool = func(ctx context.Context, _ postgres.PoolSettings) (databasePool, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		started := time.Now()
+
+		// when
+		err := run(context.Background(), settings, discardLogger(), deps)
+
+		// then
+		if err == nil || !strings.Contains(err.Error(), "open PostgreSQL") ||
+			!errors.Is(
+				err,
+				context.DeadlineExceeded,
+			) || time.Since(started) > time.Second {
+			t.Fatalf("startup error = %v after %s", err, time.Since(started))
+		}
+	})
+	t.Run("unavailable Kafka", func(t *testing.T) {
+		// given
+		settings := databaseConfig(t)
+		caPath := filepath.Join(t.TempDir(), "kafka-ca.crt")
+		if err := os.WriteFile(caPath, []byte("synthetic CA"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		settings.Events = config.Events{
+			Enabled: true, Brokers: []string{"kafka.example:9093"},
+			RegisteredTopic: "policy-registered", TerminatedTopic: "policy-terminated",
+			CAFile: caPath, PublishTimeout: 100 * time.Millisecond,
+		}
+		publisher := newFakeEventPublisher()
+		publisher.available.Store(false)
+		deps := testDependencies()
+		deps.openPool = func(context.Context, postgres.PoolSettings) (databasePool, error) {
+			return &fakePool{}, nil
+		}
+		deps.checkDatabase = func(context.Context, postgres.QueryRower, time.Duration) error {
+			return nil
+		}
+		deps.newPublisher = func(
+			policykafka.Settings,
+			application.EventIntentStore,
+			*slog.Logger,
+		) (eventPublisher, error) {
+			return publisher, nil
+		}
+		deps.newConnection = func(string, telemetryProvider, config.Config) (gatewayConnection, error) {
+			return newStatefulGatewayConnection(connectivity.Ready), nil
+		}
+
+		// when
+		err := run(context.Background(), settings, discardLogger(), deps)
+
+		// then
+		if err == nil || !strings.Contains(err.Error(), "verify Kafka") ||
+			strings.Contains(err.Error(), "gateway connection not ready") {
+			t.Fatalf("startup error = %v, want the Kafka dependency named", err)
+		}
+	})
 }

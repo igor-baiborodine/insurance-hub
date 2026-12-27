@@ -21,9 +21,14 @@ func (s *Store) WithinTransaction(
 	ctx context.Context,
 	work func(context.Context, application.PolicyWrites) error,
 ) error {
-	return s.InTransaction(ctx, func(ctx context.Context, tx Transaction) error {
-		return work(ctx, tx)
-	})
+	return s.transaction(
+		ctx,
+		"write_policy",
+		s.settings.QueryTimeout,
+		func(ctx context.Context, tx Transaction) error {
+			return work(ctx, tx)
+		},
+	)
 }
 
 // LoadPolicy reads the complete policy from one consistent snapshot.

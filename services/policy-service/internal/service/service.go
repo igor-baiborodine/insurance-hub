@@ -75,6 +75,7 @@ type gatewayConnection interface {
 type databasePool interface {
 	postgres.QueryRower
 	postgres.TxBeginner
+	postgres.PoolStatter
 	Close()
 }
 
@@ -199,6 +200,8 @@ func newProviderConnection(target string, provider telemetryProvider) (providerC
 
 type runningService struct {
 	pool               databasePool
+	poolObserver       *postgres.PoolObserver
+	store              *postgres.Store
 	providers          []providerConnection
 	state              *health.State
 	provider           telemetryProvider
@@ -232,9 +235,14 @@ func run(
 	if err := requireDeployedDependencies(settings); err != nil {
 		return fmt.Errorf("run service: %w", err)
 	}
+	if settings.StartupTimeout <= 0 {
+		return errors.New("run service: startup timeout must be positive")
+	}
+	startupCtx, cancelStartup := context.WithTimeout(ctx, settings.StartupTimeout)
+	defer cancelStartup()
 
 	runtime := &runningService{}
-	provider, err := deps.newTelemetry(ctx, settings.ServiceName, settings.Telemetry)
+	provider, err := deps.newTelemetry(startupCtx, settings.ServiceName, settings.Telemetry)
 	if err != nil {
 		return fmt.Errorf("run service: %w", err)
 	}
@@ -251,18 +259,27 @@ func run(
 		}
 		return deps.checkDatabase(ctx, runtime.pool, settings.Database.QueryTimeout)
 	}
+	dependencyObserver, err := telemetry.NewDependencyObserver(
+		logger, provider.MeterProvider(), provider.TracerProvider(),
+	)
+	if err != nil {
+		return fail(err)
+	}
 	if settings.Database.Configured() {
-		pool, err := deps.openPool(ctx, postgres.PoolSettings{
+		pool, err := deps.openPool(startupCtx, postgres.PoolSettings{
 			URL:            settings.Database.URL.Value(),
 			MaxConnections: settings.Database.MaxConnections,
 			ConnectTimeout: settings.Database.ConnectTimeout,
 		})
 		if err != nil {
-			return fail(fmt.Errorf("run service: open Policy database: %w", err))
+			return fail(fmt.Errorf("run service: open PostgreSQL: %w", err))
 		}
 		runtime.pool = pool
-		if err := checkDatabase(ctx); err != nil {
-			return fail(fmt.Errorf("run service: verify Policy database: %w", err))
+		if err := checkDatabase(startupCtx); err != nil {
+			return fail(fmt.Errorf("run service: verify PostgreSQL: %w", err))
+		}
+		if err := runtime.composeStore(settings, provider, dependencyObserver); err != nil {
+			return fail(fmt.Errorf("run service: %w", err))
 		}
 		logger.InfoContext(ctx, "policy database ready",
 			slog.String("database_role", postgres.WriterRole))
@@ -289,10 +306,6 @@ func run(
 		); err != nil {
 			return fail(fmt.Errorf("run service: %w", err))
 		}
-	}
-	dependencyObserver, err := telemetry.NewDependencyObserver(provider.MeterProvider())
-	if err != nil {
-		return fail(err)
 	}
 	createOffer, err := runtime.composeOffers(settings, provider, dependencyObserver, deps)
 	if err != nil {
@@ -347,18 +360,25 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
 	}
-	readyContext, cancelReady := context.WithTimeout(ctx, settings.ProbeTimeout)
+	readyContext, cancelReady := context.WithTimeout(startupCtx, settings.ProbeTimeout)
 	err = lifecycle.WaitForConnection(readyContext, runtime.connection)
+	if err != nil {
+		err = fmt.Errorf("gateway connection not ready: %w", err)
+	}
 	if err == nil && runtime.publisher != nil {
-		err = runtime.publisher.Preflight(readyContext)
+		if checkErr := runtime.publisher.Preflight(readyContext); checkErr != nil {
+			err = fmt.Errorf("verify Kafka: %w", checkErr)
+		}
 	}
 	if err == nil {
 		runtime.startPublisher(ctx)
-		err = runtime.checkPublisher(readyContext)
+		if checkErr := runtime.checkPublisher(readyContext); checkErr != nil {
+			err = fmt.Errorf("verify Kafka: %w", checkErr)
+		}
 	}
 	cancelReady()
 	if err != nil {
-		return fail(fmt.Errorf("run service: gateway connection not ready: %w", err))
+		return fail(fmt.Errorf("run service: %w", err))
 	}
 	// Readiness includes the database; liveness stays independent of it. Each evaluated
 	// dependency records its result so a withdrawal names the failing boundary.
@@ -373,7 +393,7 @@ func run(
 		}
 		if runtime.pool != nil {
 			err := checkDatabase(ctx)
-			dependencyObserver.Record(ctx, "database", err)
+			dependencyObserver.Record(ctx, telemetry.DependencyPostgreSQL, err)
 			if err != nil {
 				return err
 			}
@@ -460,7 +480,7 @@ func (runtime *runningService) configurePublisher(
 	eventObserver *telemetry.EventObserver,
 	propagator propagation.TextMapPropagator,
 ) error {
-	if runtime.pool == nil {
+	if runtime.store == nil {
 		return errors.New("configure Policy event publisher: database is required")
 	}
 	caCertificate, err := readBoundedFile(settings.CAFile, 1<<20)
@@ -469,10 +489,6 @@ func (runtime *runningService) configurePublisher(
 	}
 	if len(bytes.TrimSpace(caCertificate)) == 0 {
 		return errors.New("read Kafka CA file: empty certificate")
-	}
-	store, err := postgres.NewStore(runtime.pool)
-	if err != nil {
-		return err
 	}
 	runtime.publisher, err = deps.newPublisher(policykafka.Settings{
 		Brokers: settings.Brokers, ClientID: "policy-service",
@@ -488,7 +504,31 @@ func (runtime *runningService) configurePublisher(
 			observedCtx, observation := eventObserver.Start(ctx, eventType)
 			return observedCtx, observation.Finish
 		},
-	}, store, logger)
+	}, runtime.store, logger)
+	return err
+}
+
+// composeStore builds the one store every use case shares, with its pool and call telemetry.
+func (runtime *runningService) composeStore(
+	settings config.Config,
+	provider telemetryProvider,
+	calls postgres.CallObserver,
+) error {
+	poolObserver, err := postgres.NewPoolObserver(runtime.pool, provider.MeterProvider())
+	if err != nil {
+		return fmt.Errorf("observe Policy PostgreSQL pool: %w", err)
+	}
+	runtime.poolObserver = poolObserver
+	// The relay holds its row lock while it publishes: the budget covers the publication and its
+	// lock, mark and commit statements.
+	relayTimeout := settings.Events.PublishTimeout + 3*settings.Database.QueryTimeout
+	runtime.store, err = postgres.NewStore(runtime.pool, postgres.StoreSettings{
+		AcquireTimeout: settings.Database.AcquireTimeout,
+		QueryTimeout:   settings.Database.QueryTimeout,
+		RelayTimeout:   relayTimeout,
+		Calls:          calls,
+		Pool:           poolObserver,
+	})
 	return err
 }
 
@@ -600,12 +640,8 @@ func (runtime *runningService) composeOffers(
 	if err != nil {
 		return nil, err
 	}
-	store, err := postgres.NewStore(runtime.pool)
-	if err != nil {
-		return nil, err
-	}
 	useCase, err := application.NewCreateOffer(
-		catalog, calculator, store, deps.now, settings.BusinessTimeZone,
+		catalog, calculator, runtime.store, deps.now, settings.BusinessTimeZone,
 	)
 	if err != nil {
 		return nil, err
@@ -626,10 +662,7 @@ func (runtime *runningService) composePolicies(
 			TerminatePolicy: application.UnavailableTermination,
 		}, nil
 	}
-	store, err := postgres.NewStore(runtime.pool)
-	if err != nil {
-		return transport.Handlers{}, err
-	}
+	store := runtime.store
 	issue, err := application.NewIssuePolicy(store, deps.now, settings.BusinessTimeZone)
 	if err != nil {
 		return transport.Handlers{}, err
@@ -753,6 +786,12 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 				fmt.Errorf("close provider connection: %w", err),
 			)
 		}
+	}
+	if err := runtime.poolObserver.Close(); err != nil {
+		shutdownErrors = append(
+			shutdownErrors,
+			fmt.Errorf("close PostgreSQL pool observer: %w", err),
+		)
 	}
 	if runtime.pool != nil {
 		runtime.pool.Close()

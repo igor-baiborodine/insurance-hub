@@ -56,7 +56,11 @@ func TestRun_PolicyStorageOnExistingData(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store, err := postgres.NewStore(pool)
+	calls := &recordingCalls{}
+	store, err := postgres.NewStore(pool, postgres.StoreSettings{
+		AcquireTimeout: 5 * time.Second, QueryTimeout: 5 * time.Second,
+		RelayTimeout: 10 * time.Second, Calls: calls,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +69,17 @@ func TestRun_PolicyStorageOnExistingData(t *testing.T) {
 	// when
 	offer, offerErr := store.Offer(ctx, postgresfixture.LifecycleOfferNumber)
 	existing, policyErr := store.Policy(ctx, postgresfixture.LifecyclePolicyNumber)
+	_, missingErr := store.Policy(ctx, "missing-policy")
+
+	// then
+	if !errors.Is(missingErr, postgres.ErrNotFound) {
+		t.Fatalf("missing policy error = %v", missingErr)
+	}
+	// A missing record is a successful database read.
+	if got := fmt.Sprint(calls.calls); got != "[postgresql read_offer success "+
+		"postgresql read_policy success postgresql read_policy success]" {
+		t.Fatalf("observed calls = %s", got)
+	}
 
 	// then
 	if offerErr != nil || optionalString(offer.TotalPrice) != "123.45" ||
@@ -143,7 +158,14 @@ func TestRun_PolicyStorageOnExistingData(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(concurrentPool.Close)
-		concurrentStore, err := postgres.NewStore(concurrentPool)
+		concurrentStore, err := postgres.NewStore(
+			concurrentPool,
+			postgres.StoreSettings{
+				AcquireTimeout: 5 * time.Second,
+				QueryTimeout:   5 * time.Second,
+				RelayTimeout:   10 * time.Second,
+			},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}

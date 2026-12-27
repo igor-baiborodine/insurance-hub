@@ -231,8 +231,8 @@
       },
       "targets": [
         {
-          "expr": "min(insurance_hub_policy_dependency_ready{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_dependency=\"database\"})",
-          "legendFormat": "database ready",
+          "expr": "min(insurance_hub_policy_dependency_ready{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_dependency=\"postgresql\"})",
+          "legendFormat": "postgresql ready",
           "refId": "A"
         },
         {

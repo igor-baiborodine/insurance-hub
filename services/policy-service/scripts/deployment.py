@@ -82,7 +82,13 @@ COMMON_CONFIG = {
     "GRPC_MAX_RECV_BYTES": "1048576",
     "GRPC_MAX_SEND_BYTES": "8388608",
 }
-DATABASE_CONFIG = {"DB_MAX_CONNS": "4", "DB_CONNECT_TIMEOUT": "3s", "DB_QUERY_TIMEOUT": "1s"}
+DATABASE_CONFIG = {
+    "DB_MAX_CONNS": "4",
+    "DB_CONNECT_TIMEOUT": "3s",
+    "DB_ACQUIRE_TIMEOUT": "1s",
+    "DB_QUERY_TIMEOUT": "1s",
+    "STARTUP_TIMEOUT": "10s",
+}
 WRITER_CA_DIRECTORY = "/etc/policy-service/postgres"
 KAFKA_CA_DIRECTORY = "/etc/policy-service/kafka"
 # The initialization Job migrates with the enrolled target and the migrator credential only.
@@ -627,17 +633,12 @@ def qa_release_ownership() -> None:
         ),
         "QA Policy initialization owners must apply the administration overlay of their source",
     )
-    # Only the one-source bundle prepared before Policy declared initialization may lack a
-    # prerequisite. The first initialized release replaces it, and the exception then goes.
     dependencies = api["spec"].get("dependsOn", [])
     prerequisite = owners.get(dependencies[0].get("name")) if len(dependencies) == 1 else None
     require(
-        (not owners and not dependencies and len(sources) == 1)
-        or (
-            prerequisite is not None
-            and prerequisite["spec"].get("suspend") is not True
-            and prerequisite["spec"]["sourceRef"] == api["spec"]["sourceRef"]
-        ),
+        prerequisite is not None
+        and prerequisite["spec"].get("suspend") is not True
+        and prerequisite["spec"]["sourceRef"] == api["spec"]["sourceRef"],
         "QA Policy API must depend on its own release initialization",
     )
 
@@ -940,7 +941,9 @@ def resource_snapshot(target: Target) -> dict[str, Any]:
             "migrated",
             "roles",
             "targetSecret",
+            "writerStatementTimeout",
         }
+        and isinstance(value["writerStatementTimeout"], str)
         and all(
             isinstance(value[key], bool)
             for key in ("accessMatches", "databaseCompatible", "migrated")

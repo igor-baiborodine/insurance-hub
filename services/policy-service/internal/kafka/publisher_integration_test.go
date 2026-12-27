@@ -46,7 +46,14 @@ func TestRun_PolicyEventPublisherRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store, err := postgres.NewStore(pool)
+	store, err := postgres.NewStore(
+		pool,
+		postgres.StoreSettings{
+			AcquireTimeout: 5 * time.Second,
+			QueryTimeout:   5 * time.Second,
+			RelayTimeout:   10 * time.Second,
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

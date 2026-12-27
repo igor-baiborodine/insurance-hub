@@ -615,7 +615,8 @@ func TestLoad_DatabaseIsOptionalAndRedacted(t *testing.T) {
 	absent, absentErr := load(mapLookup(map[string]string{}))
 	present, presentErr := load(mapLookup(map[string]string{
 		databaseURLSetting: validDatabaseURL, databaseMaxConnsSetting: "2",
-		databaseQuerySetting: "500ms",
+		databaseQuerySetting: "500ms", databaseAcquireSetting: "250ms",
+		startupTimeoutSetting: "15s",
 	}))
 
 	// then
@@ -626,8 +627,15 @@ func TestLoad_DatabaseIsOptionalAndRedacted(t *testing.T) {
 		present.Database.URL.Value() != validDatabaseURL ||
 		present.Database.MaxConnections != 2 ||
 		present.Database.ConnectTimeout != 3*time.Second ||
-		present.Database.QueryTimeout != 500*time.Millisecond {
+		present.Database.AcquireTimeout != 250*time.Millisecond ||
+		present.Database.QueryTimeout != 500*time.Millisecond ||
+		present.StartupTimeout != 15*time.Second {
 		t.Fatalf("configured database: %+v (%v)", present.Database, presentErr)
+	}
+	if absent.Database.AcquireTimeout != time.Second ||
+		absent.StartupTimeout != 10*time.Second {
+		t.Fatalf("default bounds: acquire=%s startup=%s",
+			absent.Database.AcquireTimeout, absent.StartupTimeout)
 	}
 	if formatted := fmt.Sprintf("%v %+v %#v", present.Database.URL, present.Database,
 		present.Database.URL); strings.Contains(formatted, "secret") {
@@ -755,6 +763,8 @@ func TestLoad_RejectsUnsafeDatabaseSettings(t *testing.T) {
 				"", 1), "TLS hostname",
 		},
 		{"query beyond probe", databaseQuerySetting, "3s", "must not exceed PROBE_TIMEOUT"},
+		{"zero acquire", databaseAcquireSetting, "0s", databaseAcquireSetting},
+		{"zero startup", startupTimeoutSetting, "0s", startupTimeoutSetting},
 		{"oversized pool", databaseMaxConnsSetting, "17", databaseMaxConnsSetting},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -396,19 +396,19 @@ type fakeObserver struct {
 	calls []string
 }
 
-func (observer *fakeObserver) ObserveCall(
-	_ context.Context,
+func (observer *fakeObserver) Start(
+	ctx context.Context,
 	dependency string,
 	operation string,
-	_ time.Duration,
-	outcome string,
-) {
-	observer.mu.Lock()
-	defer observer.mu.Unlock()
-	observer.calls = append(
-		observer.calls,
-		dependency+" "+operation+" "+outcome,
-	)
+) (context.Context, func(context.Context, string)) {
+	return ctx, func(_ context.Context, outcome string) {
+		observer.mu.Lock()
+		defer observer.mu.Unlock()
+		observer.calls = append(
+			observer.calls,
+			dependency+" "+operation+" "+outcome,
+		)
+	}
 }
 
 func (observer *fakeObserver) requireCall(t *testing.T, want string) {

@@ -252,7 +252,8 @@ def test_existing_roles_keep_their_passwords():
 
     # then
     assert "synthetic-sensitive-password" not in sql
-    assert sql.count("ALTER ROLE") == 2 and "CREATE ROLE" not in sql
+    assert "CREATE ROLE" not in sql
+    assert all(f"ALTER ROLE {role} LOGIN NOSUPERUSER" in sql for role in resources.ROLES)
     assert "GRANT policy TO go_policy_migrator WITH INHERIT FALSE, SET TRUE" in sql
     assert "TO go_policy_writer" in sql and sql.rstrip().endswith("COMMIT;")
 
@@ -410,10 +411,28 @@ def test_verify_requires_permission_denied_sqlstate(monkeypatch):
         lambda _: (dict.fromkeys(resources.ROLES, "synthetic"), stored, document, True),
     )
     monkeypatch.setattr(resources, "read_marker", lambda _: resources.marker_document(document))
-    monkeypatch.setattr(
-        target, "admin", lambda sql, **_: "f" if sql == resources.MIGRATED_SQL else "t"
-    )
+    monkeypatch.setattr(target, "admin", verified_admin(), raising=False)
+    monkeypatch.setattr(target, "role_connection", writer_connection(), raising=False)
 
+    # when / then
+    with pytest.raises(resources.ResourceError, match="SQLSTATE 42501"):
+        resources.verify(target)
+
+
+def verified_admin(statement_timeout: str = resources.WRITER_STATEMENT_TIMEOUT):
+    def admin(sql, **_):
+        if sql == resources.MIGRATED_SQL:
+            return "f"
+        if sql == resources.STATEMENT_TIMEOUT_SQL:
+            return statement_timeout
+        return "t"
+
+    return admin
+
+
+def writer_connection(
+    session_timeout: str = resources.WRITER_STATEMENT_TIMEOUT, cancel_state: str = "57014"
+):
     @contextmanager
     def role_connection(role, *_):
         def connection(sql):
@@ -421,16 +440,71 @@ def test_verify_requires_permission_denied_sqlstate(monkeypatch):
                 return "policy", ""
             if "current_user" in sql:
                 return role, ""
+            if sql == "SHOW statement_timeout;":
+                return session_timeout, ""
+            if sql == resources.SERVER_CANCEL_SQL:
+                return "", f"policy-probe-state:{cancel_state}"
             # The probe reports success instead of the required privilege denial.
             return "", "policy-probe-state:00000"
 
         yield connection
 
-    monkeypatch.setattr(target, "role_connection", role_connection, raising=False)
+    return role_connection
+
+
+def verify_ready_target(monkeypatch):
+    target = FakeTarget()
+    target.secrets[target.kafka_ca_secret] = {"ca.crt": KAFKA_CA}
+    stored = {role: {"ca.crt": CA} for role in resources.ROLES}
+    document = {"environment": "local-dev", "instanceID": "x", "clusterUID": CLUSTER_UID}
+    monkeypatch.setattr(
+        resources,
+        "read_inputs",
+        lambda _: (dict.fromkeys(resources.ROLES, "synthetic"), stored, document, True),
+    )
+    monkeypatch.setattr(resources, "read_marker", lambda _: resources.marker_document(document))
+    return target
+
+
+@pytest.mark.parametrize(
+    ("role_value", "session_value", "cancel_state", "message"),
+    [
+        ("missing", "2s", "57014", "writer statement_timeout differs"),
+        ("5s", "2s", "57014", "writer statement_timeout differs"),
+        ("2s", "0", "57014", "session statement_timeout differs"),
+        ("2s", "2s", "00000", "was not cancelled"),
+    ],
+    ids=["removed", "changed", "not-applied-to-session", "not-enforced"],
+)
+def test_verify_requires_the_writer_statement_timeout(
+    monkeypatch, role_value, session_value, cancel_state, message
+):
+    # given a writer whose server-side statement bound is missing, wrong or not enforced
+    target = verify_ready_target(monkeypatch)
+    monkeypatch.setattr(target, "admin", verified_admin(role_value), raising=False)
+    monkeypatch.setattr(
+        target,
+        "role_connection",
+        writer_connection(session_value, cancel_state),
+        raising=False,
+    )
 
     # when / then
-    with pytest.raises(resources.ResourceError, match="SQLSTATE 42501"):
+    with pytest.raises(resources.ResourceError, match=message):
         resources.verify(target)
+
+
+def test_role_sql_sets_the_writer_statement_timeout():
+    # given / when
+    sql = resources.role_sql(
+        dict.fromkeys(resources.ROLES, "synthetic"),
+        set(resources.ROLES),
+        {"environment": "local-dev", "instanceID": "x", "clusterUID": CLUSTER_UID},
+    )
+
+    # then the bound sits between the service's DB_QUERY_TIMEOUT (1s) and REQUEST_TIMEOUT (8s)
+    assert f"ALTER ROLE {resources.WRITER} SET statement_timeout = '2s'" in sql
+    assert f"ALTER ROLE {resources.MIGRATOR} SET statement_timeout" not in sql
 
 
 @pytest.mark.parametrize(("state", "migrated"), [("t", True), ("f", False)])
@@ -442,6 +516,7 @@ def test_inspect_reports_the_migration_state_without_mutation(monkeypatch, state
         resources.ROLES_SQL: "",
         resources.MARKER_PRESENT_SQL: "f",
         resources.MIGRATED_SQL: state,
+        resources.STATEMENT_TIMEOUT_SQL: "2s",
     }
     monkeypatch.setattr(target, "admin", lambda sql, **_: answers[sql], raising=False)
 
@@ -450,4 +525,5 @@ def test_inspect_reports_the_migration_state_without_mutation(monkeypatch, state
 
     # then
     assert report["migrated"] is migrated
+    assert report["writerStatementTimeout"] == "2s"
     assert target.mutations == []

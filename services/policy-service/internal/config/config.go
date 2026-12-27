@@ -19,7 +19,9 @@ const (
 	databaseURLSetting      = "POLICY_DATABASE_URL"
 	databaseMaxConnsSetting = "DB_MAX_CONNS"
 	databaseConnectSetting  = "DB_CONNECT_TIMEOUT"
+	databaseAcquireSetting  = "DB_ACQUIRE_TIMEOUT"
 	databaseQuerySetting    = "DB_QUERY_TIMEOUT"
+	startupTimeoutSetting   = "STARTUP_TIMEOUT"
 	productTargetSetting    = "PRODUCT_GRPC_TARGET"
 	pricingTargetSetting    = "PRICING_GRPC_TARGET"
 	providerTimeoutSetting  = "PROVIDER_CALL_TIMEOUT"
@@ -40,6 +42,7 @@ type Database struct {
 	URL            DatabaseURL
 	MaxConnections int32
 	ConnectTimeout time.Duration
+	AcquireTimeout time.Duration
 	QueryTimeout   time.Duration
 }
 
@@ -82,6 +85,8 @@ type Config struct {
 	Database  Database
 	Providers Providers
 	Events    Events
+	// StartupTimeout bounds dependency verification before the service reports ready.
+	StartupTimeout time.Duration
 	// BusinessTimeZone defines the calendar date of a new offer.
 	BusinessTimeZone *time.Location
 	kitconfig.Runtime
@@ -330,11 +335,16 @@ func load(lookup lookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	startupTimeout, err := kitconfig.LoadPositiveDuration(lookup, startupTimeoutSetting, "10s")
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
 		Database:           database,
 		Providers:          providers,
 		Events:             events,
+		StartupTimeout:     startupTimeout,
 		BusinessTimeZone:   businessZone,
 		Runtime:            runtime,
 		GRPC:               grpc,
@@ -515,6 +525,10 @@ func loadDatabase(lookup lookupEnv, probeTimeout time.Duration) (Database, error
 	if err != nil {
 		return Database{}, err
 	}
+	acquireTimeout, err := kitconfig.LoadPositiveDuration(lookup, databaseAcquireSetting, "1s")
+	if err != nil {
+		return Database{}, err
+	}
 	queryTimeout, err := kitconfig.LoadPositiveDuration(lookup, databaseQuerySetting, "1s")
 	if err != nil {
 		return Database{}, err
@@ -530,6 +544,7 @@ func loadDatabase(lookup lookupEnv, probeTimeout time.Duration) (Database, error
 		URL:            databaseURL,
 		MaxConnections: int32(maxConnections),
 		ConnectTimeout: connectTimeout,
+		AcquireTimeout: acquireTimeout,
 		QueryTimeout:   queryTimeout,
 	}, nil
 }

@@ -207,7 +207,9 @@ do not repeat its supplied value.
 | `POLICY_DATABASE_URL` | unset | Required unless `DEPLOYMENT_ENVIRONMENT` is `development`. A `postgres`/`postgresql` URL for database `policy` with a password and exactly `sslmode=verify-full` and `sslrootcert`; the pool accepts only login `go_policy_writer`. |
 | `DB_MAX_CONNS` | `4` | Integer from 1 through 16; writer pool size. |
 | `DB_CONNECT_TIMEOUT` | `3s` | Positive duration bounding each connection attempt. |
-| `DB_QUERY_TIMEOUT` | `1s` | Positive duration bounding the readiness query; with a database URL it must not exceed `PROBE_TIMEOUT`. |
+| `DB_ACQUIRE_TIMEOUT` | `1s` | Positive duration bounding the wait for a pooled connection, on request paths and the outbox relay alike. |
+| `DB_QUERY_TIMEOUT` | `1s` | Positive duration bounding the readiness query, each store operation and each outbox relay statement; with a database URL it must not exceed `PROBE_TIMEOUT`. The relay transaction, which holds its row lock while it publishes, is bounded by `KAFKA_PUBLISH_TIMEOUT` plus three of these. |
+| `STARTUP_TIMEOUT` | `10s` | Positive duration bounding startup dependency verification. |
 | `PRODUCT_GRPC_TARGET` | unset | `host:port` of the private Product gRPC service. Required unless `DEPLOYMENT_ENVIRONMENT` is `development`; must be supplied together with `PRICING_GRPC_TARGET`. |
 | `PRICING_GRPC_TARGET` | unset | `host:port` of the private Pricing gRPC service. Required unless `DEPLOYMENT_ENVIRONMENT` is `development`; must be supplied together with `PRODUCT_GRPC_TARGET`. |
 | `BUSINESS_TIME_ZONE` | `UTC` | IANA time zone name defining the business date of a new offer and of a policy command; `Local` is rejected. Zone data comes from the runtime image. |
@@ -303,7 +305,11 @@ With `POLICY_DATABASE_URL`, startup opens the writer pool and refuses to listen 
 query proves the `go_policy_writer` identity and access to every Policy table. Each readiness
 request repeats that query within `DB_QUERY_TIMEOUT`; liveness does not touch the database. The
 pool closes after HTTP handlers drain. When the event publisher is enabled, startup also verifies
-the TLS broker and readiness rechecks it. Broker failure withdraws readiness while committed
+the TLS broker and readiness rechecks it. `STARTUP_TIMEOUT` bounds the whole startup, and a
+failure names its dependency: `open PostgreSQL`, `verify PostgreSQL`, `verify Kafka` or
+`gateway connection not ready`. The `go_policy_writer` role also carries a server-side
+`statement_timeout` of `2s`, above `DB_QUERY_TIMEOUT` and below `REQUEST_TIMEOUT`, so it only
+catches a statement the service did not bound. Broker failure withdraws readiness while committed
 outbox intents remain pending for retry.
 
 An interrupt or `SIGTERM` withdraws readiness, stops new business HTTP admission and lets accepted
