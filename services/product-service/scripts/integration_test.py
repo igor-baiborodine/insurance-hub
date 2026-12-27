@@ -63,7 +63,6 @@ MIGRATION_CASES = (
 SEED_CASES = (
     "empty_catalog_matches_accepted_storage_and_transports",
     "repeat_reports_every_accepted_product_as_existing",
-    "same_engine_applies_a_supplemental_environment_catalog",
     "partial_modified_catalog_preserves_existing_and_unrelated_rows",
     "concurrent_seeds_serialize_without_duplicates",
     "cancelled_lock_leaves_catalog_empty",
@@ -281,9 +280,9 @@ def main(_argv: Sequence[str] | None = None) -> int:
                 )
             if suite in {"all", "reader"}:
                 require(
-                    "TestPostgresReader/real_reads_emit_bounded_database_and_pool_signals"
+                    "TestPostgresReader/real_reads_emit_bounded_dependency_and_pool_signals"
                     in passed,
-                    f"suite {suite} did not pass database telemetry case",
+                    f"suite {suite} did not pass dependency telemetry case",
                 )
             if suite in {"all", "telemetry"}:
                 for scenario in TELEMETRY_CASES:

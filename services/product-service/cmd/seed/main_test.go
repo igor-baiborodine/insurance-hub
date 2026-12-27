@@ -18,7 +18,6 @@ type seedCommandFixture struct {
 	targetPath  string
 	urlPath     string
 	caPath      string
-	catalogPath string
 	databaseURL string
 	valid       []string
 }
@@ -40,10 +39,9 @@ func newSeedCommandFixture(t *testing.T) seedCommandFixture {
 			SeedAllowed:      true,
 			Disposable:       true,
 		},
-		targetPath:  filepath.Join(temporary, "target.json"),
-		urlPath:     filepath.Join(temporary, "database-url"),
-		caPath:      filepath.Join(temporary, "ca.crt"),
-		catalogPath: filepath.Join(temporary, "catalog.json"),
+		targetPath: filepath.Join(temporary, "target.json"),
+		urlPath:    filepath.Join(temporary, "database-url"),
+		caPath:     filepath.Join(temporary, "ca.crt"),
 	}
 	fixture.writeTarget(t, fixture.target)
 	fixture.databaseURL = "postgres://go_product_seeder:synthetic@localhost:1/product?" +
@@ -51,18 +49,10 @@ func newSeedCommandFixture(t *testing.T) seedCommandFixture {
 	if err := os.WriteFile(fixture.urlPath, []byte(fixture.databaseURL), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(
-		fixture.catalogPath,
-		[]byte(`{"not":"opened-before-connect"}`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
 	fixture.valid = []string{
 		"--environment=disposable",
 		"--context=owned-test",
 		"--target-file=" + fixture.targetPath,
-		"--catalog-file=" + fixture.catalogPath,
 		"--database-url-file=" + fixture.urlPath,
 		"--ca-file=" + fixture.caPath,
 	}
@@ -97,9 +87,9 @@ func TestRun_RejectsInvalidOrUnapprovedCommand(t *testing.T) {
 	}{
 		{"extra operand", append(append([]string{}, fixture.valid...), "extra"), "invalid seed command arguments"},
 		{"missing enrollment", nil, "target enrollment path is required"},
-		{"missing catalog file", fixture.valid[:3], "product seed catalog file is required"},
-		{"missing URL file", fixture.valid[:4], "database URL file is required"},
-		{"wrong context", []string{fixture.valid[0], "--context=other", fixture.valid[2], fixture.valid[3], fixture.valid[4], fixture.valid[5]}, "target environment or context"},
+		{"removed catalog flag", append(append([]string{}, fixture.valid...), "--catalog-file=base.json"), "invalid seed command arguments"},
+		{"missing URL file", fixture.valid[:3], "database URL file is required"},
+		{"wrong context", []string{fixture.valid[0], "--context=other", fixture.valid[2], fixture.valid[3], fixture.valid[4]}, "target environment or context"},
 		{"missing CA", fixture.valid, "selected CNPG CA file is unavailable"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -133,7 +123,6 @@ func TestRun_RejectsInvalidOrUnapprovedCommand(t *testing.T) {
 		"--environment=production",
 		"--context=production-test",
 		"--target-file=" + fixture.targetPath,
-		"--catalog-file=" + fixture.catalogPath,
 		"--database-url-file=" + fixture.urlPath,
 		"--ca-file=" + fixture.caPath,
 	}, &output, io.Discard)
@@ -162,16 +151,13 @@ func TestRun_DelegatesValidSeedCommand(t *testing.T) {
 			_ context.Context,
 			actualURL string,
 			actualTarget administration.Target,
-			actualCatalogPath string,
 		) (administration.SeedResult, error) {
 			called = true
-			if actualURL != fixture.databaseURL || actualTarget != fixture.target ||
-				actualCatalogPath != fixture.catalogPath {
+			if actualURL != fixture.databaseURL || actualTarget != fixture.target {
 				t.Fatalf(
-					"seed composition inputs = %q, %+v, %q",
+					"seed composition inputs = %q, %+v",
 					actualURL,
 					actualTarget,
-					actualCatalogPath,
 				)
 			}
 			return administration.SeedResult{Inserted: 2, Existing: 3}, nil
@@ -222,7 +208,7 @@ func TestRun_LogsSafeStructuredFailures(t *testing.T) {
 				fixture.valid,
 				&output,
 				&diagnostics,
-				func(context.Context, string, administration.Target, string) (administration.SeedResult, error) {
+				func(context.Context, string, administration.Target) (administration.SeedResult, error) {
 					return administration.SeedResult{}, scenario.err
 				},
 			)

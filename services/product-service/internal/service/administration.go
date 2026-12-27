@@ -91,16 +91,14 @@ func RunSeed(
 	ctx context.Context,
 	databaseURL string,
 	target administration.Target,
-	catalogPath string,
 ) (administration.SeedResult, error) {
-	return runSeed(ctx, databaseURL, target, catalogPath, postgres.OpenSeedDatabase)
+	return runSeed(ctx, databaseURL, target, postgres.OpenSeedDatabase)
 }
 
 func runSeed(
 	ctx context.Context,
 	databaseURL string,
 	target administration.Target,
-	catalogPath string,
 	openDatabase openAdministrationDatabase,
 ) (result administration.SeedResult, resultErr error) {
 	db, err := openDatabase(ctx, databaseURL)
@@ -115,5 +113,5 @@ func runSeed(
 			)
 		}
 	}()
-	return administration.Seed(ctx, db, target, catalogPath)
+	return administration.Seed(ctx, db, target)
 }

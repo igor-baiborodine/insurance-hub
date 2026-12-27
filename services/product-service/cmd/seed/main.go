@@ -41,7 +41,6 @@ func runWith(
 		context.Context,
 		string,
 		administration.Target,
-		string,
 	) (administration.SeedResult, error),
 ) (resultErr error) {
 	operationName, environmentName, stage := "seed", "unvalidated", "configuration"
@@ -64,7 +63,6 @@ func runWith(
 	environment := flags.String("environment", "", "explicit environment")
 	contextName := flags.String("context", "", "explicit Kubernetes context")
 	targetPath := flags.String("target-file", "", "protected target enrollment")
-	catalogPath := flags.String("catalog-file", "", "product seed catalog")
 	urlPath := flags.String("database-url-file", "", "seeder credential file")
 	caPath := flags.String("ca-file", "", "selected CNPG CA")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
@@ -73,9 +71,6 @@ func runWith(
 	target, err := administration.ReadTarget(*targetPath)
 	if err != nil {
 		return err
-	}
-	if *catalogPath == "" {
-		return errors.New("product seed catalog file is required")
 	}
 	if *urlPath == "" {
 		return errors.New("database URL file is required")
@@ -99,7 +94,7 @@ func runWith(
 		return errors.New("selected CNPG CA file is unavailable")
 	}
 	stage = "database_operation"
-	result, err := runSeed(ctx, databaseURL, target, *catalogPath)
+	result, err := runSeed(ctx, databaseURL, target)
 	if err != nil {
 		return err
 	}

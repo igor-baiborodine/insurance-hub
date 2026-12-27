@@ -844,11 +844,15 @@ def resource_snapshot(target: Target) -> dict[str, Any]:
         raise DeploymentError("resource inspection is malformed") from error
     require(
         isinstance(value, dict)
-        and set(value).issubset({"roles", "secrets", "productTable", "product"})
-        and set(value).issuperset({"roles", "secrets", "productTable"})
+        and set(value).issubset(
+            {"roles", "secrets", "productTable", "product", "statementTimeouts"}
+        )
+        and set(value).issuperset({"roles", "secrets", "productTable", "statementTimeouts"})
         and isinstance(value["roles"], dict)
         and isinstance(value["secrets"], dict)
         and isinstance(value["productTable"], bool)
+        and isinstance(value["statementTimeouts"], dict)
+        and all(isinstance(item, str) for item in value["statementTimeouts"].values())
         and (value["productTable"] == ("product" in value)),
         "resource inspection has unexpected state",
     )

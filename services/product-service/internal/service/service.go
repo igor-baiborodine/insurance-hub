@@ -62,19 +62,19 @@ type gatewayConnection interface {
 }
 
 type dependencies struct {
-	listen              func(string, string) (net.Listener, error)
-	newTelemetry        func(context.Context, string, config.Telemetry) (telemetryProvider, error)
-	openPool            func(context.Context, config.Database) (*pgxpool.Pool, error)
-	checkDatabase       func(context.Context, *pgxpool.Pool) error
-	newDatabaseObserver func(*pgxpool.Pool, trace.TracerProvider, metric.MeterProvider) (*postgres.Observer, error)
-	newReader           func(*pgxpool.Pool, time.Duration, time.Duration, *postgres.Observer) (application.ProductReader, error)
-	newGRPCServer       func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.ListProducts, transport.GetProduct) (grpcServer, error)
-	newConnection       func(string, telemetryProvider, config.Config) (gatewayConnection, error)
-	newGateway          func(productv1.ProductServiceClient, gateway.Settings) (http.Handler, error)
-	newUnavailable      func(gateway.Settings) (http.Handler, error)
-	newBusiness         func(http.Handler, config.Config) *http.Server
-	newManagement       func(*health.State) *http.Server
-	serveBusiness       func(*http.Server, net.Listener) error
+	listen          func(string, string) (net.Listener, error)
+	newTelemetry    func(context.Context, string, config.Telemetry) (telemetryProvider, error)
+	openPool        func(context.Context, config.Database) (*pgxpool.Pool, error)
+	checkDatabase   func(context.Context, *pgxpool.Pool) error
+	newPoolObserver func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error)
+	newReader       func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.ProductReader, error)
+	newGRPCServer   func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.ListProducts, transport.GetProduct) (grpcServer, error)
+	newConnection   func(string, telemetryProvider, config.Config) (gatewayConnection, error)
+	newGateway      func(productv1.ProductServiceClient, gateway.Settings) (http.Handler, error)
+	newUnavailable  func(gateway.Settings) (http.Handler, error)
+	newBusiness     func(http.Handler, config.Config) *http.Server
+	newManagement   func(*health.State) *http.Server
+	serveBusiness   func(*http.Server, net.Listener) error
 }
 
 func productionDependencies() dependencies {
@@ -83,11 +83,13 @@ func productionDependencies() dependencies {
 		newTelemetry: func(ctx context.Context, name string, settings config.Telemetry) (telemetryProvider, error) {
 			return telemetry.New(ctx, name, settings)
 		},
-		openPool:            postgres.OpenPool,
-		checkDatabase:       postgres.CheckReadAccess,
-		newDatabaseObserver: postgres.NewObserver,
-		newReader: func(pool *pgxpool.Pool, acquire, query time.Duration, observer *postgres.Observer) (application.ProductReader, error) {
-			return postgres.NewReader(pool, acquire, query, observer)
+		openPool:      postgres.OpenPool,
+		checkDatabase: postgres.CheckReadAccess,
+		newPoolObserver: func(pool *pgxpool.Pool, meterProvider metric.MeterProvider) (*postgres.PoolObserver, error) {
+			return postgres.NewPoolObserver(pool, meterProvider)
+		},
+		newReader: func(pool *pgxpool.Pool, acquire, query time.Duration, calls postgres.CallObserver, poolObserver *postgres.PoolObserver) (application.ProductReader, error) {
+			return postgres.NewReader(pool, acquire, query, calls, poolObserver)
 		},
 		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, list transport.ListProducts, get transport.GetProduct) (grpcServer, error) {
 			return transport.NewServer(logger, tracer, propagator, settings, list, get)
@@ -141,7 +143,7 @@ type runningService struct {
 	state              *health.State
 	provider           telemetryProvider
 	pool               *pgxpool.Pool
-	databaseObserver   *postgres.Observer
+	poolObserver       *postgres.PoolObserver
 	grpcServer         grpcServer
 	grpcListener       net.Listener
 	connection         gatewayConnection
@@ -190,15 +192,19 @@ func run(
 	if err := deps.checkDatabase(startupCtx, runtime.pool); err != nil {
 		return fail(fmt.Errorf("run service: verify Product database: %w", err))
 	}
-	runtime.databaseObserver, err = deps.newDatabaseObserver(
-		runtime.pool, provider.TracerProvider(), provider.MeterProvider(),
+	runtime.poolObserver, err = deps.newPoolObserver(runtime.pool, provider.MeterProvider())
+	if err != nil {
+		return fail(fmt.Errorf("run service: create database pool observer: %w", err))
+	}
+	dependencyObserver, err := telemetry.NewDependencyObserver(
+		logger, provider.MeterProvider(), provider.TracerProvider(),
 	)
 	if err != nil {
-		return fail(fmt.Errorf("run service: create database observer: %w", err))
+		return fail(fmt.Errorf("run service: %w", err))
 	}
 	reader, err := deps.newReader(
 		runtime.pool, settings.Database.AcquireTimeout, settings.Database.QueryTimeout,
-		runtime.databaseObserver,
+		dependencyObserver, runtime.poolObserver,
 	)
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
@@ -292,11 +298,20 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: dependency not ready: %w", err))
 	}
+	// Each evaluated readiness dependency records its result so a withdrawal names the failing
+	// boundary.
 	state, err := health.NewState(settings.ProbeTimeout, func(probeCtx context.Context) error {
+		var gatewayErr error
 		if runtime.connection.GetState() != connectivity.Ready {
-			return errors.New("gateway connection is not ready")
+			gatewayErr = errors.New("gateway connection is not ready")
 		}
-		return deps.checkDatabase(probeCtx, runtime.pool)
+		dependencyObserver.Record(probeCtx, telemetry.ReadinessGateway, gatewayErr)
+		if gatewayErr != nil {
+			return gatewayErr
+		}
+		err := deps.checkDatabase(probeCtx, runtime.pool)
+		dependencyObserver.Record(probeCtx, telemetry.DependencyPostgreSQL, err)
+		return err
 	})
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
@@ -429,11 +444,11 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 	); err != nil {
 		shutdownErrors = append(shutdownErrors, err)
 	}
-	if runtime.databaseObserver != nil {
-		if err := runtime.databaseObserver.Close(); err != nil {
+	if runtime.poolObserver != nil {
+		if err := runtime.poolObserver.Close(); err != nil {
 			shutdownErrors = append(
 				shutdownErrors,
-				fmt.Errorf("close database observer: %w", err),
+				fmt.Errorf("close database pool observer: %w", err),
 			)
 		}
 	}

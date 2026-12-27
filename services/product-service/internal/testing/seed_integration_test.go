@@ -5,16 +5,10 @@ package integrationtest
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
-	"runtime"
 	"sort"
 	"strconv"
 	"sync"
@@ -42,17 +36,6 @@ type seedDatabase struct {
 }
 
 func TestProductSeed(t *testing.T) {
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate seed integration test source")
-	}
-	catalogPath := filepath.Join(
-		filepath.Dir(filename),
-		"..",
-		"administration",
-		"seeds",
-		"base.json",
-	)
 	root, err := ResolveBaselineRoot(".")
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +63,7 @@ func TestProductSeed(t *testing.T) {
 
 		// when
 		result, seedErr := administration.Seed(
-			ctx, database.seeders[0], database.target, catalogPath,
+			ctx, database.seeders[0], database.target,
 		)
 
 		// then
@@ -96,14 +79,14 @@ func TestProductSeed(t *testing.T) {
 		// given
 		clear(t)
 		if _, err := administration.Seed(
-			ctx, database.seeders[0], database.target, catalogPath,
+			ctx, database.seeders[0], database.target,
 		); err != nil {
 			t.Fatal(err)
 		}
 
 		// when
 		result, seedErr := administration.Seed(
-			ctx, database.seeders[0], database.target, catalogPath,
+			ctx, database.seeders[0], database.target,
 		)
 
 		// then
@@ -112,71 +95,6 @@ func TestProductSeed(t *testing.T) {
 			t.Fatalf("repeat seed result = %+v, error = %v", result, seedErr)
 		}
 		assertSeedStorage(t, ctx, database.admin, fixture)
-	})
-
-	t.Run("same engine applies a supplemental environment catalog", func(t *testing.T) {
-		// given
-		clear(t)
-		if _, err := administration.Seed(
-			ctx, database.seeders[0], database.target, catalogPath,
-		); err != nil {
-			t.Fatal(err)
-		}
-		rawDefinition := `{"name":"Staging product","covers":[],"questions":[]}`
-		var checksum string
-		if err := database.admin.QueryRowContext(
-			ctx,
-			`SELECT md5($1::jsonb::text)`,
-			rawDefinition,
-		).Scan(&checksum); err != nil {
-			t.Fatal(err)
-		}
-		rawIdentity := sha256.Sum256([]byte(rawDefinition))
-		catalog := map[string]any{
-			"schemaVersion":  1,
-			"seedVersion":    1,
-			"scenarioId":     "staging-extra",
-			"provenance":     "synthetic integration catalog",
-			"sourceRevision": "staging-v1",
-			"sourcePath":     "catalog/staging.json",
-			"rows": []map[string]string{{
-				"code":                      "STAGING-SPECIAL",
-				"checksum":                  checksum,
-				"rawDefinitionSha256":       hex.EncodeToString(rawIdentity[:]),
-				"rawLosslessDefinitionJson": rawDefinition,
-			}},
-		}
-		content, err := json.Marshal(catalog)
-		if err != nil {
-			t.Fatal(err)
-		}
-		supplementalPath := filepath.Join(t.TempDir(), "staging.json")
-		if err := os.WriteFile(supplementalPath, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		// when
-		first, firstErr := administration.Seed(
-			ctx, database.seeders[0], database.target, supplementalPath,
-		)
-		replay, replayErr := administration.Seed(
-			ctx, database.seeders[0], database.target, supplementalPath,
-		)
-
-		// then
-		if firstErr != nil || replayErr != nil ||
-			first != (administration.SeedResult{Inserted: 1, Existing: 0}) ||
-			replay != (administration.SeedResult{Inserted: 0, Existing: 1}) {
-			t.Fatalf(
-				"supplemental results = %+v/%+v, errors = %v/%v",
-				first, replay, firstErr, replayErr,
-			)
-		}
-		if got := queryScalar(
-			t, ctx, database.admin, `SELECT count(*)::text FROM public.product`,
-		); got != "5" {
-			t.Fatalf("supplemental seed row count = %s, want 5", got)
-		}
 	})
 
 	t.Run("partial modified catalog preserves existing and unrelated rows", func(t *testing.T) {
@@ -207,7 +125,7 @@ func TestProductSeed(t *testing.T) {
 
 		// when
 		result, seedErr := administration.Seed(
-			ctx, database.seeders[0], database.target, catalogPath,
+			ctx, database.seeders[0], database.target,
 		)
 
 		// then
@@ -253,7 +171,7 @@ func TestProductSeed(t *testing.T) {
 			go func() {
 				start.Wait()
 				result, seedErr := administration.Seed(
-					ctx, seeder, database.target, catalogPath,
+					ctx, seeder, database.target,
 				)
 				results <- result
 				errors <- seedErr
@@ -304,7 +222,7 @@ func TestProductSeed(t *testing.T) {
 
 		// when
 		_, seedErr := administration.Seed(
-			bounded, database.seeders[0], database.target, catalogPath,
+			bounded, database.seeders[0], database.target,
 		)
 
 		// then
@@ -331,7 +249,7 @@ func TestProductSeed(t *testing.T) {
 		// given
 		clear(t)
 		first, firstErr := administration.Seed(
-			ctx, database.seeders[0], database.target, catalogPath,
+			ctx, database.seeders[0], database.target,
 		)
 		if firstErr != nil || first.Inserted != 4 {
 			t.Fatalf("initial seed result = %+v, error = %v", first, firstErr)
@@ -339,7 +257,7 @@ func TestProductSeed(t *testing.T) {
 
 		// when
 		replay, replayErr := administration.Seed(
-			ctx, database.seeders[0], database.target, catalogPath,
+			ctx, database.seeders[0], database.target,
 		)
 
 		// then
@@ -358,7 +276,7 @@ func TestProductSeed(t *testing.T) {
 
 		// when
 		_, seedErr := administration.Seed(
-			ctx, database.seeders[0], disabled, catalogPath,
+			ctx, database.seeders[0], disabled,
 		)
 
 		// then
@@ -563,6 +481,8 @@ func assertSeedTransportParity(
 		pool,
 		settings.Database.AcquireTimeout,
 		settings.Database.QueryTimeout,
+		nil,
+		nil,
 	)
 	if err != nil {
 		t.Fatal(err)

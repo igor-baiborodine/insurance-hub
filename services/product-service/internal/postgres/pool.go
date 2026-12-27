@@ -70,12 +70,14 @@ func CheckReadAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// NewReader constructs the Product reader over the process-owned pool.
+// NewReader constructs the Product reader over the process-owned pool. The call and pool
+// observers are optional; without them the reader records no telemetry.
 func NewReader(
 	pool *pgxpool.Pool,
 	acquireTimeout time.Duration,
 	queryTimeout time.Duration,
-	observers ...*Observer,
+	calls CallObserver,
+	poolObserver *PoolObserver,
 ) (*Reader, error) {
 	if acquireTimeout <= 0 {
 		return nil, errors.New("create PostgreSQL reader: acquire timeout must be positive")
@@ -86,17 +88,11 @@ func NewReader(
 	if pool == nil {
 		return nil, errors.New("create PostgreSQL reader: pool is required")
 	}
-	var observer *Observer
-	if len(observers) > 1 {
-		return nil, errors.New("create PostgreSQL reader: at most one observer is allowed")
-	}
-	if len(observers) == 1 {
-		observer = observers[0]
-	}
 	return &Reader{
 		pool:           pool,
 		acquireTimeout: acquireTimeout,
 		queryTimeout:   queryTimeout,
-		observer:       observer,
+		calls:          calls,
+		poolObserver:   poolObserver,
 	}, nil
 }

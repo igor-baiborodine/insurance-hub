@@ -11,7 +11,7 @@ import pytest
 
 
 @pytest.mark.parametrize("missing", sorted(image_check.PACKAGED_FILES))
-def test_image_contents_require_each_runtime_asset(missing: str) -> None:
+def test_image_contents_require_each_entry_point(missing: str) -> None:
     # given
     names = {*image_check.PACKAGED_FILES, "etc/ssl/certs/ca-certificates.crt"}
     names.remove(missing)
@@ -21,15 +21,20 @@ def test_image_contents_require_each_runtime_asset(missing: str) -> None:
         image_check.validate_image_contents(names)
 
 
-def test_image_assets_reject_content_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "runtime_file",
+    [
+        "usr/share/insurance-hub/product/catalogs/base.json",
+        "usr/share/insurance-hub/product/migrations/00001_product.sql",
+    ],
+)
+def test_image_contents_reject_runtime_administration_files(runtime_file: str) -> None:
     # given
-    source = tmp_path / "migration.sql"
-    source.write_bytes(b"reviewed\n")
-    monkeypatch.setattr(image_check, "EXPECTED_ASSETS", {"migration.sql": source})
+    names = {*image_check.PACKAGED_FILES, "etc/ssl/certs/ca-certificates.crt", runtime_file}
 
     # when / then
-    with pytest.raises(image_check.ImageCheckError, match="differs from source"):
-        image_check.validate_image_assets({"migration.sql": b"changed\n"})
+    with pytest.raises(image_check.ImageCheckError, match="administration files"):
+        image_check.validate_image_contents(names)
 
 
 @pytest.mark.parametrize(
@@ -133,7 +138,7 @@ def test_integration_runner_uses_captured_go_json(
     monkeypatch.delenv("PRODUCT_DATABASE_URL", raising=False)
     monkeypatch.delenv("INTEGRATION_COVERAGE_FILE", raising=False)
     monkeypatch.setattr(integration_test, "MODULE_ROOT", tmp_path)
-    passed = "TestPostgresReader/real_reads_emit_bounded_database_and_pool_signals"
+    passed = "TestPostgresReader/real_reads_emit_bounded_dependency_and_pool_signals"
 
     def fake_run(arguments: list[str], **kwargs: object) -> str:
         if arguments[0] == "controlled-go":

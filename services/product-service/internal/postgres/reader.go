@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/domain"
@@ -20,14 +19,19 @@ type Reader struct {
 	pool           *pgxpool.Pool
 	acquireTimeout time.Duration
 	queryTimeout   time.Duration
-	observer       *Observer
+	calls          CallObserver
+	poolObserver   *PoolObserver
 }
 
 var _ application.ProductReader = (*Reader)(nil)
 
 // ListProducts returns a complete decoded catalog or an error without a partial result.
-func (reader *Reader) ListProducts(ctx context.Context) ([]domain.Product, error) {
-	connection, err := reader.acquire(ctx, "list")
+func (reader *Reader) ListProducts(
+	ctx context.Context,
+) (products []domain.Product, resultErr error) {
+	ctx, finish := reader.observe(ctx, "list_products")
+	defer func() { finish(ctx, callOutcome(resultErr)) }()
+	connection, err := reader.acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -35,36 +39,19 @@ func (reader *Reader) ListProducts(ctx context.Context) ([]domain.Product, error
 
 	queryCtx, cancel := context.WithTimeout(ctx, reader.queryTimeout)
 	defer cancel()
-	var rows []dbgen.Product
-	err = reader.observer.stage(
-		queryCtx,
-		"list",
-		"query",
-		"SELECT products",
-		trace.SpanKindClient,
-		func(ctx context.Context) error {
-			var queryErr error
-			rows, queryErr = dbgen.New(connection).ListProducts(ctx)
-			if queryErr != nil {
-				return classifyContext("list products", ctx, queryErr)
-			}
-			return nil
-		},
-	)
+	rows, err := dbgen.New(connection).ListProducts(queryCtx)
 	if err != nil {
-		return nil, err
+		return nil, classifyContext("list products", queryCtx, err)
 	}
 
-	products := make([]domain.Product, 0, len(rows))
+	products = make([]domain.Product, 0, len(rows))
 	for _, row := range rows {
 		product, decodeErr := DecodeProduct(row.Code, row.Definition)
 		if decodeErr != nil {
-			reader.observer.decode(queryCtx, "list", decodeErr)
 			return nil, fmt.Errorf("decode listed product: %w", decodeErr)
 		}
 		products = append(products, product)
 	}
-	reader.observer.decode(queryCtx, "list", nil)
 	return products, nil
 }
 
@@ -72,8 +59,10 @@ func (reader *Reader) ListProducts(ctx context.Context) ([]domain.Product, error
 func (reader *Reader) GetProduct(
 	ctx context.Context,
 	code string,
-) (domain.Product, bool, error) {
-	connection, err := reader.acquire(ctx, "get")
+) (product domain.Product, found bool, resultErr error) {
+	ctx, finish := reader.observe(ctx, "get_product")
+	defer func() { finish(ctx, callOutcome(resultErr)) }()
+	connection, err := reader.acquire(ctx)
 	if err != nil {
 		return domain.Product{}, false, err
 	}
@@ -81,75 +70,41 @@ func (reader *Reader) GetProduct(
 
 	queryCtx, cancel := context.WithTimeout(ctx, reader.queryTimeout)
 	defer cancel()
-	var row dbgen.Product
-	missing := false
-	err = reader.observer.stage(
-		queryCtx,
-		"get",
-		"query",
-		"SELECT product",
-		trace.SpanKindClient,
-		func(ctx context.Context) error {
-			var queryErr error
-			row, queryErr = dbgen.New(connection).GetProduct(ctx, code)
-			if errors.Is(queryErr, pgx.ErrNoRows) {
-				missing = true
-				return nil
-			}
-			if queryErr != nil {
-				return classifyContext("get product", ctx, queryErr)
-			}
-			return nil
-		},
-	)
-	if missing {
+	row, err := dbgen.New(connection).GetProduct(queryCtx, code)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Product{}, false, nil
 	}
 	if err != nil {
-		return domain.Product{}, false, err
+		return domain.Product{}, false, classifyContext("get product", queryCtx, err)
 	}
-	product, err := DecodeProduct(row.Code, row.Definition)
-	reader.observer.decode(queryCtx, "get", err)
+	product, err = DecodeProduct(row.Code, row.Definition)
 	if err != nil {
 		return domain.Product{}, false, fmt.Errorf("decode product: %w", err)
 	}
 	return product, true, nil
 }
 
-func (reader *Reader) acquire(ctx context.Context, operation string) (*pgxpool.Conn, error) {
-	readerContext := ctx
+// acquire takes a pooled connection within the acquisition bound.
+func (reader *Reader) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	acquireCtx, cancel := context.WithTimeout(ctx, reader.acquireTimeout)
 	defer cancel()
-	var connection *pgxpool.Conn
-	err := reader.observer.stage(
-		acquireCtx,
-		operation,
-		"acquire",
-		"product.db.acquire",
-		trace.SpanKindInternal,
-		func(ctx context.Context) error {
-			started := time.Now()
-			var acquireErr error
-			connection, acquireErr = reader.pool.Acquire(ctx)
-			if reader.observer != nil {
-				reader.observer.waitTime.Record(
-					ctx,
-					time.Since(started).Seconds(),
-					poolAttributes,
-				)
-				if acquireErr != nil &&
-					errors.Is(ctx.Err(), context.DeadlineExceeded) &&
-					readerContext.Err() == nil {
-					reader.observer.timeouts.Add(ctx, 1, poolAttributes)
-				}
-			}
-			if acquireErr != nil {
-				return classifyContext("acquire connection", ctx, acquireErr)
-			}
-			return nil
-		},
-	)
-	return connection, err
+	started := time.Now()
+	connection, err := reader.pool.Acquire(acquireCtx)
+	reader.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	if err != nil {
+		return nil, classifyContext("acquire connection", acquireCtx, err)
+	}
+	return connection, nil
+}
+
+func (reader *Reader) observe(
+	ctx context.Context,
+	operation string,
+) (context.Context, func(context.Context, string)) {
+	if reader.calls == nil {
+		return ctx, func(context.Context, string) {}
+	}
+	return reader.calls.Start(ctx, "postgresql", operation)
 }
 
 func classify(operation string, err error) error {

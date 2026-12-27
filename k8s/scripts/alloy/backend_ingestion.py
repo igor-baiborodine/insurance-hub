@@ -989,50 +989,37 @@ def validate_histogram(
         raise HarnessError(f"{metric_name} has no real observations")
 
 
-def validate_database_pool_and_runtime_metrics(
-    service_domain: str,
-    prometheus_port: int,
-) -> None:
-    service_name = f"{service_domain}-service"
-    metric_domain = service_domain.replace("-", "_")
-    operation_label = f"insurance_hub_{metric_domain}_operation"
-    database_stage_label = f"insurance_hub_{metric_domain}_database_stage"
-    database_outcome_label = f"insurance_hub_{metric_domain}_database_outcome"
-
-    operations = metric_series(
-        prometheus_port,
-        f"insurance_hub_{metric_domain}_database_operations_total",
-        service_name,
-        [
-            {
-                operation_label: "list",
-                database_stage_label: stage,
-                database_outcome_label: "success",
-            }
-            for stage in ("acquire", "query", "decode")
-        ],
-    )
-    if any(float(result["value"][1]) != 1 for result in operations):
-        raise HarnessError(f"{service_domain} database stage counters are not exactly one each")
-
+def validate_product_metrics(prometheus_port: int) -> None:
+    service_name = "product-service"
+    prefix = "insurance_hub_product_"
+    call = {
+        f"{prefix}dependency": "postgresql",
+        f"{prefix}operation": "list_products",
+        f"{prefix}outcome": "success",
+    }
+    calls = metric_series(prometheus_port, f"{prefix}dependencies_total", service_name, [call])
+    if float(calls[0]["value"][1]) != 1:
+        raise HarnessError("Product PostgreSQL call counter is not exactly one")
     validate_histogram(
         prometheus_port,
-        "db_client_operation_duration_seconds",
+        f"{prefix}dependency_duration_seconds",
         service_name,
-        {
-            operation_label: "list",
-            "db_system_name": "postgresql",
-            "db_namespace": service_domain,
-            "db_collection_name": f"public.{service_domain}",
-            "db_operation_name": "SELECT",
-        },
-        DATABASE_HISTOGRAM_BOUNDS,
+        call,
+        REQUEST_HISTOGRAM_BOUNDS,
     )
+    readiness = metric_series(
+        prometheus_port,
+        f"{prefix}dependency_ready",
+        service_name,
+        [{f"{prefix}dependency": dependency} for dependency in ("gateway", "postgresql")],
+    )
+    if any(float(result["value"][1]) != 1 for result in readiness):
+        raise HarnessError("Product dependency readiness gauges are not one")
     validate_histogram(
         prometheus_port,
         "db_client_connection_wait_time_seconds",
         service_name,
-        {"db_client_connection_pool_name": f"{service_domain}-reader"},
+        {"db_client_connection_pool_name": "product-reader"},
         DATABASE_HISTOGRAM_BOUNDS,
     )
 
@@ -1042,7 +1029,7 @@ def validate_database_pool_and_runtime_metrics(
         service_name,
         [
             {
-                "db_client_connection_pool_name": f"{service_domain}-reader",
+                "db_client_connection_pool_name": "product-reader",
                 "db_client_connection_state": state,
             }
             for state in ("idle", "used")
@@ -1054,18 +1041,18 @@ def validate_database_pool_and_runtime_metrics(
     }
     if state_values != {"idle": 1, "used": 0}:
         raise HarnessError(
-            f"{service_domain} pool states are {state_values}, expected one idle and zero used"
+            f"Product pool states are {state_values}, expected one idle and zero used"
         )
     pool_max = metric_series(
         prometheus_port,
         "db_client_connection_max",
         service_name,
-        [{"db_client_connection_pool_name": f"{service_domain}-reader"}],
+        [{"db_client_connection_pool_name": "product-reader"}],
     )
     if float(pool_max[0]["value"][1]) != 4:
-        raise HarnessError(f"{service_domain} pool maximum is not the configured value 4")
+        raise HarnessError("Product pool maximum is not the configured value 4")
 
-    validate_runtime_metrics(service_domain, prometheus_port)
+    validate_runtime_metrics("product", prometheus_port)
 
 
 def validate_runtime_metrics(service_domain: str, prometheus_port: int) -> None:
@@ -2000,7 +1987,7 @@ def validate_service_backends(
     }.get(service_domain, "list")
     if service_domain == "chat":
         request_dimensions = []
-    elif service_domain in {"dashboard", "payment"}:
+    elif service_domain in {"dashboard", "payment", "product"}:
         request_dimensions = [
             {
                 f"insurance_hub_{metric_domain}_operation": operation,
@@ -2069,7 +2056,7 @@ def validate_service_backends(
                 f"{len(REQUEST_HISTOGRAM_BOUNDS)} buckets, configured proof expects "
                 f"{request_histogram_buckets}"
             )
-        if service_domain in {"dashboard", "payment", "pricing"}:
+        if service_domain in {"dashboard", "payment", "pricing", "product"}:
             validate_histogram_inventory(
                 prometheus_port,
                 f"insurance_hub_{metric_domain}_request_duration_seconds",
@@ -2087,7 +2074,7 @@ def validate_service_backends(
     if service_domain == "chat":
         validate_chat_metrics(prometheus_port)
     elif service_domain == "product":
-        validate_database_pool_and_runtime_metrics(service_domain, prometheus_port)
+        validate_product_metrics(prometheus_port)
     elif service_domain == "dashboard":
         validate_dashboard_metrics(prometheus_port)
     elif service_domain == "document":
@@ -2134,7 +2121,7 @@ def validate_service_backends(
         3
         if service_domain == "chat"
         else 2
-        if service_domain in {"dashboard", "document", "payment", "pricing"}
+        if service_domain in {"dashboard", "document", "payment", "pricing", "product"}
         else 1
     )
     logs = wait_json(

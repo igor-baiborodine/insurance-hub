@@ -61,6 +61,25 @@ SECRET_SUFFIX = {
     "go_product_migrator": "migrator-creds",
     "go_product_seeder": "seeder-creds",
 }
+# The runtime role's server-side bound sits above DB_QUERY_TIMEOUT (5s), so the application bound
+# fires first, and below REQUEST_TIMEOUT (8s). It only catches a statement the service missed;
+# the migrator and seeder stay bounded by the Job deadline.
+RUNTIME_ROLES = ("go_product_reader",)
+RUNTIME_STATEMENT_TIMEOUT = "6s"
+SERVER_CANCEL_SQL = (
+    "BEGIN; DO $$ DECLARE s text := '00000'; BEGIN BEGIN PERFORM pg_sleep(7); "
+    "EXCEPTION WHEN query_canceled THEN GET STACKED DIAGNOSTICS s=RETURNED_SQLSTATE; END; "
+    "IF s<>'57014' THEN RAISE EXCEPTION 'statement_timeout did not cancel the statement'; "
+    "END IF; END $$; ROLLBACK;"
+)
+
+
+def statement_timeout_sql(role: str) -> str:
+    return (
+        "SELECT coalesce((SELECT option_value FROM pg_options_to_table((SELECT setconfig "
+        "FROM pg_db_role_setting WHERE setdatabase = 0 AND setrole = (SELECT oid FROM pg_roles "
+        f"WHERE rolname = '{role}'))) WHERE option_name = 'statement_timeout'), 'missing');"
+    )
 
 
 def database_url(role: str, password: str, hostname: str) -> str:
@@ -322,6 +341,10 @@ def role_sql(passwords: dict[str, str], existing: set[str], target: dict[str, ob
                 f"{reader.sql_literal(passwords[role])}"
             )
     statements.extend(
+        f"ALTER ROLE {role} SET statement_timeout = '{RUNTIME_STATEMENT_TIMEOUT}'"
+        for role in RUNTIME_ROLES
+    )
+    statements.extend(
         [
             "REVOKE ALL ON DATABASE product FROM PUBLIC",
             "REVOKE ALL ON SCHEMA public FROM PUBLIC",
@@ -497,6 +520,10 @@ def verify(manager: AdministrationKubernetes) -> None:
         "Product administration Secrets are incomplete",
     )
     check_role_contract(role_inventory(manager), target)
+    reader.require(
+        statement_timeouts(manager) == dict.fromkeys(RUNTIME_ROLES, RUNTIME_STATEMENT_TIMEOUT),
+        "Product runtime statement_timeout differs",
+    )
     ca = manager.ca()
     product_exists = manager.admin("SELECT to_regclass('public.product') IS NOT NULL;") == "t"
     history_exists = (
@@ -511,6 +538,7 @@ def verify(manager: AdministrationKubernetes) -> None:
             for role in ROLES
         }
         reader_connection = connections["go_product_reader"]
+        verify_statement_timeout(reader_connection)
         if product_exists:
             reader.verify_reader(reader_connection)
         else:
@@ -560,6 +588,18 @@ def verify(manager: AdministrationKubernetes) -> None:
                 "seeder privilege denial did not report SQLSTATE 42501",
             )
     print(f"product-administration: verified {manager.environment} roles, Secrets and SQL denials")
+
+
+def statement_timeouts(manager: AdministrationKubernetes) -> dict[str, str]:
+    return {role: manager.admin(statement_timeout_sql(role)) for role in RUNTIME_ROLES}
+
+
+def verify_statement_timeout(execute) -> None:
+    reader.require(
+        execute("SHOW statement_timeout;") == RUNTIME_STATEMENT_TIMEOUT,
+        "runtime session statement_timeout differs",
+    )
+    reader.require(not execute(SERVER_CANCEL_SQL), "unexpected statement_timeout probe output")
 
 
 def rotate(manager: AdministrationKubernetes) -> None:
@@ -639,6 +679,7 @@ def snapshot(manager: AdministrationKubernetes) -> dict[str, object]:
         "roles": role_inventory(manager),
         "secrets": secrets_inventory,
         "productTable": table,
+        "statementTimeouts": statement_timeouts(manager),
     }
     if table:
         result["product"] = json.loads(manager.admin(reader.SNAPSHOT_SQL))

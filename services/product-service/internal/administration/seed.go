@@ -5,12 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,10 +20,12 @@ import (
 
 const (
 	seedSchemaVersion    = 1
-	maxSeedCatalogBytes  = 8 << 20
 	maxProductCodeLength = 255
 	seedOperationBudget  = 60 * time.Second
 )
+
+//go:embed seeds/base.json
+var seedAsset []byte
 
 type seedCatalog struct {
 	SchemaVersion  int       `json:"schemaVersion"`
@@ -48,40 +50,14 @@ type SeedResult struct {
 	Existing int
 }
 
-// Seed validates the selected catalog and enrolled database boundary before inserting every
+// Seed validates the embedded catalog and enrolled database boundary before inserting every
 // missing Product in one transaction. Retrying after an uncertain result is safe and insert-only.
-func Seed(
-	parent context.Context,
-	db *sql.DB,
-	target Target,
-	catalogPath string,
-) (SeedResult, error) {
-	catalog, err := loadSeedCatalog(catalogPath)
+func Seed(parent context.Context, db *sql.DB, target Target) (SeedResult, error) {
+	catalog, err := decodeSeedCatalog(seedAsset)
 	if err != nil {
 		return SeedResult{}, err
 	}
 	return seedCatalogRows(parent, db, target, catalog)
-}
-
-func loadSeedCatalog(path string) (seedCatalog, error) {
-	if path == "" {
-		return seedCatalog{}, errors.New("product seed catalog path is required")
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return seedCatalog{}, errors.New("product seed catalog file is unavailable")
-	}
-	if info.Size() > maxSeedCatalogBytes {
-		return seedCatalog{}, errors.New("product seed catalog file exceeds size limit")
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return seedCatalog{}, errors.New("cannot read product seed catalog file")
-	}
-	if len(content) > maxSeedCatalogBytes {
-		return seedCatalog{}, errors.New("product seed catalog file exceeds size limit")
-	}
-	return decodeSeedCatalog(content)
 }
 
 func decodeSeedCatalog(content []byte) (seedCatalog, error) {

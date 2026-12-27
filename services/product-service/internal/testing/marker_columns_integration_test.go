@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +37,6 @@ func TestProductMarkerColumns(t *testing.T) {
 			return err
 		}))
 	t.Cleanup(func() { _ = migrator.Close() })
-	catalogPath := filepath.Join("..", "administration", "seeds", "base.json")
 
 	for _, state := range []string{"fresh", "managed"} {
 		t.Run(state, func(t *testing.T) {
@@ -137,7 +135,6 @@ func TestProductMarkerColumns(t *testing.T) {
 						ctx,
 						database.seeders[0],
 						database.target,
-						catalogPath,
 					)
 
 					// then

@@ -285,10 +285,6 @@ func imageAdministrationInputs(
 	}
 	if operation == "seed" {
 		credential = seederURL
-		args = append(
-			args,
-			"--catalog-file=/usr/share/insurance-hub/product/catalogs/base.json",
-		)
 	} else {
 		args = append(args, "--operation="+operation)
 	}

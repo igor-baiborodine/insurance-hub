@@ -59,5 +59,16 @@
     "application_runtime_series_per_instance_max": 800,
     "loki_index_labels": 8,
     "loki_streams": 8
+  },
+  "rules": {
+    "ProductDatabaseNotReady": {
+      "threshold": 1,
+      "comparison": "<",
+      "for": "2m",
+      "severity": "warning",
+      "suppression": "PostgreSQL readiness stays 1.",
+      "recovery": "PostgreSQL readiness returns to 1.",
+      "response": "Check the Product PostgreSQL cluster, the reader credentials and TLS; expect storage_unavailable reads until recovery."
+    }
   }
 }

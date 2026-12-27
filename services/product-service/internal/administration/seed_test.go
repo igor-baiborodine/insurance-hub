@@ -6,9 +6,6 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -23,15 +20,6 @@ var acceptedSeedChecksums = map[string]string{
 }
 
 var acceptedSeedCodes = []string{"CAR", "FAI", "HSI", "TRI"}
-
-func baseSeedCatalogPath(t *testing.T) string {
-	t.Helper()
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate seed test source")
-	}
-	return filepath.Join(filepath.Dir(filename), "seeds", "base.json")
-}
 
 type seedFailureConnector struct{ connection *seedFailureConnection }
 
@@ -136,9 +124,9 @@ func (tx seedFailureTransaction) Rollback() error {
 	return nil
 }
 
-func TestLoadSeedCatalog_ContainsAcceptedProducts(t *testing.T) {
+func TestSeedAsset_ContainsAcceptedProducts(t *testing.T) {
 	// when
-	catalog, err := loadSeedCatalog(baseSeedCatalogPath(t))
+	catalog, err := decodeSeedCatalog(seedAsset)
 	// then
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +143,7 @@ func TestLoadSeedCatalog_ContainsAcceptedProducts(t *testing.T) {
 }
 
 func TestDecodeSeedCatalog_RejectsInvalidInputBeforeDatabaseAccess(t *testing.T) {
-	accepted, err := loadSeedCatalog(baseSeedCatalogPath(t))
+	accepted, err := decodeSeedCatalog(seedAsset)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,57 +236,6 @@ func TestDecodeSeedCatalog_RejectsInvalidInputBeforeDatabaseAccess(t *testing.T)
 	}
 }
 
-func TestDecodeSeedCatalog_AcceptsGenericCatalog(t *testing.T) {
-	accepted, err := loadSeedCatalog(baseSeedCatalogPath(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog := accepted
-	catalog.SeedVersion = 42
-	catalog.ScenarioID = "staging-extra"
-	catalog.Provenance = "environment-owned catalog"
-	catalog.SourceRevision = "staging-v1"
-	catalog.SourcePath = "catalog/staging.json"
-	catalog.Rows = append([]seedRow(nil), accepted.Rows[0])
-	catalog.Rows[0].Code = "STAGING-SPECIAL"
-
-	content, err := json.Marshal(catalog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := decodeSeedCatalog(content)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded.ScenarioID != "staging-extra" || decoded.Rows[0].Code != "STAGING-SPECIAL" {
-		t.Fatalf("generic catalog changed during decode: %+v", decoded)
-	}
-}
-
-func TestLoadSeedCatalog_RejectsUnavailableAndOversizedFiles(t *testing.T) {
-	if _, err := loadSeedCatalog(""); err == nil {
-		t.Fatal("empty catalog path was accepted")
-	}
-	if _, err := loadSeedCatalog(t.TempDir()); err == nil {
-		t.Fatal("catalog directory was accepted")
-	}
-	oversized := filepath.Join(t.TempDir(), "catalog.json")
-	file, err := os.Create(oversized)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Truncate(maxSeedCatalogBytes + 1); err != nil {
-		_ = file.Close()
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadSeedCatalog(oversized); err == nil {
-		t.Fatal("oversized catalog was accepted")
-	}
-}
-
 func TestDecodeSeedCatalog_RejectsUnknownAndTrailingContent(t *testing.T) {
 	for _, content := range [][]byte{
 		[]byte(`{"unexpected":true}`),
@@ -318,7 +255,7 @@ func TestSeed_RollsBackWhenLaterInsertFails(t *testing.T) {
 	target := Target{Environment: "disposable", SeedAllowed: true}
 
 	// when
-	result, err := Seed(context.Background(), db, target, baseSeedCatalogPath(t))
+	result, err := Seed(context.Background(), db, target)
 
 	// then
 	if result != (SeedResult{}) || !errors.Is(err, errSyntheticSeedInsert) {
@@ -337,7 +274,7 @@ func TestSeed_RollsBackWhenLaterInsertFails(t *testing.T) {
 }
 
 func TestSeed_RejectsMismatchedChecksumBeforeInserts(t *testing.T) {
-	catalog, err := loadSeedCatalog(baseSeedCatalogPath(t))
+	catalog, err := decodeSeedCatalog(seedAsset)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +342,7 @@ func TestSeed_ReportsUncertainCommitForSafeReplay(t *testing.T) {
 	target := Target{Environment: "disposable", SeedAllowed: true}
 
 	// when
-	result, err := Seed(context.Background(), db, target, baseSeedCatalogPath(t))
+	result, err := Seed(context.Background(), db, target)
 
 	// then
 	if result != (SeedResult{}) || err == nil ||

@@ -58,6 +58,19 @@ groups:
       labels:
         service: product-service
         severity: warning
+    - alert: ProductDatabaseNotReady
+      annotations:
+        description: The reached PostgreSQL readiness check remained unhealthy for two
+          minutes.
+        runbook_action: Confirm /readyz is 503 while /livez stays 200, then inspect the
+          Product PostgreSQL cluster, the reader Secret, its CA and the NetworkPolicy.
+        summary: Product cannot reach PostgreSQL
+      expr: min(insurance_hub_product_dependency_ready{service_name="product-service",insurance_hub_product_dependency="postgresql"})
+        < 1
+      for: 2m
+      labels:
+        service: product-service
+        severity: warning
     - alert: ProductResourcePressure
       annotations:
         description: Product memory exceeded 204.8MiB or CPU exceeded 240 millicores.

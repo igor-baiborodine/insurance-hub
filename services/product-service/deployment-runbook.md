@@ -39,7 +39,7 @@ the selected environment. Merging repository changes does not authorize manual c
 | Product database and bootstrap owner | CloudNativePG/platform automation; application tooling does not create or replace the database |
 | Reader, migrator, seeder, target marker, and workload Secrets | Product module `resource-*` targets; explicit environment coordinates and administrative cluster access required |
 | Schema/history | `/product-migrate`; the migrator login may `SET ROLE product`, while the API and seeder cannot |
-| Base catalog | `/product-seed` with the packaged `/usr/share/insurance-hub/product/catalogs/base.json`; insert-only and non-production enrollment required |
+| Base catalog | `/product-seed` with its embedded catalog; insert-only and non-production enrollment required |
 | Initialization Job | Product administration overlay; migration init container then seed container, separate credentials, 300-second deadline, no TTL; its NetworkPolicy admits no ingress and allows egress only to DNS and the Product CNPG Pods on port 5432 |
 | API | Stable local/QA Go Product owner; reader Secret only |
 | QA release tuple | **Go Service Release**; immutable Product source, exact image digest, release-specific prerequisite, and stable API dependency |
@@ -174,9 +174,17 @@ make -C services/product-service resource-verify
 make -C services/product-service resource-inspect
 ```
 
-Verification opens new TLS connections with the actual Secrets. It proves reader access, reader
-write/DDL denial, migrator owner-role assumption, seeder update/delete/DDL denial, and marker-write
-denial using SQLSTATE `42501`. A role without its matching Secret, a changed CNPG UID, or a marker
+`resource-ensure` sets `statement_timeout = '6s'` on the reader. The value sits above
+`DB_QUERY_TIMEOUT` (`5s`), so the service's own bound fires first, and below `REQUEST_TIMEOUT`
+(`8s`); the migrator and seeder stay bounded by the Job deadline. `resource-inspect` reports the
+role value as `statementTimeouts`. Rerun `resource-ensure` on an existing target to apply a changed
+value; it keeps the credentials.
+
+Verification opens new TLS connections with the actual Secrets. It requires the reader's
+`statement_timeout` on the role and in a reader session, and requires the server to cancel a
+statement that outlasts it (SQLSTATE `57014`). It proves reader access, reader write/DDL denial,
+migrator owner-role assumption, seeder update/delete/DDL denial, and marker-write denial using
+SQLSTATE `42501`. A role without its matching Secret, a changed CNPG UID, or a marker
 that differs from its protected target is a recovery condition; provisioning does not silently
 replace it.
 
