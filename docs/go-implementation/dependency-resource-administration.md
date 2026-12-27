@@ -257,9 +257,9 @@ input but never include Secret values, authorization headers or sensitive respon
 
 For PostgreSQL, the managed role definition includes a `statement_timeout` on every API runtime
 role, above the service's `DB_QUERY_TIMEOUT` and below its `REQUEST_TIMEOUT`. `resource-ensure`
-applies it, and `resource-inspect` reports it (`statementTimeouts`, or `writerStatementTimeout` for
-Policy's and Payment's single writer). `resource-verify` checks it on the role and in a session,
-and checks that the server cancels a statement that outlasts it. The
+applies it, and `resource-inspect` reports it under `statementTimeouts`, keyed by role.
+`resource-verify` checks it on the role and in a session, and checks that the server cancels a
+statement that outlasts it. The
 [dependency access guide](dependency-access.md#server-side-statement-timeout) lists the values.
 
 `resource-ensure` never deletes or resets indexes, tables, topics, documents, objects or messages.

@@ -238,8 +238,7 @@ service (`insurance_hub.<service>.…`):
   `dependency completed`. Its attributes are the bounded
   `dependency`, `operation` and `outcome` (`success`, `cancelled`, `deadline_exceeded` or `error`).
   Document also records the generation `stage`. The span is named `<dependency> <operation>`, such
-  as `postgresql get_tariff`, except in Policy Search and Dashboard, which name it
-  `Elasticsearch <operation>`, such as `Elasticsearch search`.
+  as `postgresql get_tariff` or `elasticsearch search`.
 - Dependency names are `postgresql`, `elasticsearch`, `object_store`, `jsreport`, and `product` and
   `pricing` for Policy's upstream calls. Operation names are per service, such as Pricing's
   `get_tariff` or Policy Search's `search` and `replace`.
