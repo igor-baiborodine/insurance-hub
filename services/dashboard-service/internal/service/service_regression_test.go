@@ -736,9 +736,9 @@ func TestRun_HTTPToRPCFailureTelemetryExcludesPrivateValues(t *testing.T) {
 		!strings.Contains(combined, "sales_trends") ||
 		!strings.Contains(combined, "insurance_hub.dashboard.requests") ||
 		!strings.Contains(combined, "insurance_hub.dashboard.dependencies") ||
-		!strings.Contains(combined, "Elasticsearch total_sales") ||
-		!strings.Contains(combined, "Elasticsearch agent_sales") ||
-		!strings.Contains(combined, "Elasticsearch sales_trends") {
+		!strings.Contains(combined, "elasticsearch total_sales") ||
+		!strings.Contains(combined, "elasticsearch agent_sales") ||
+		!strings.Contains(combined, "elasticsearch sales_trends") {
 		t.Errorf("missing HTTP-to-RPC completion signals: %s", combined)
 	}
 	for operation, traces := range operationTraces {
