@@ -32,7 +32,6 @@ ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import administration as shared  # noqa: E402
-
 from scripts.go.service.configuration import (  # noqa: E402
     require_resource_confirmation,
     resource_target,
