@@ -91,25 +91,46 @@ type TxBeginner interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
+// StoreSettings bounds every store operation. Each operation acquires its connection within
+// AcquireTimeout and runs within QueryTimeout. The outbox relay holds its row lock while it
+// publishes, so RelayTimeout bounds its whole transaction and QueryTimeout each statement.
+type StoreSettings struct {
+	AcquireTimeout time.Duration
+	QueryTimeout   time.Duration
+	RelayTimeout   time.Duration
+	// Calls and Pool are optional; without them the store records no telemetry.
+	Calls CallObserver
+	Pool  *PoolObserver
+}
+
 // Store reads and writes Policy aggregates through the writer pool.
 type Store struct {
-	pool TxBeginner
+	pool     TxBeginner
+	settings StoreSettings
 }
 
 // NewStore wraps the process-owned writer pool; the caller owns closing it.
-func NewStore(pool TxBeginner) (*Store, error) {
+func NewStore(pool TxBeginner, settings StoreSettings) (*Store, error) {
 	if pool == nil {
 		return nil, errors.New("create Policy store: pool is required")
 	}
-	return &Store{pool: pool}, nil
+	if settings.AcquireTimeout <= 0 || settings.QueryTimeout <= 0 ||
+		settings.RelayTimeout <= 0 {
+		return nil, errors.New("create Policy store: operation bounds must be positive")
+	}
+	return &Store{pool: pool, settings: settings}, nil
 }
 
 // Offer loads one offer with its answers and cover prices.
 func (s *Store) Offer(ctx context.Context, number string) (result Offer, resultErr error) {
-	resultErr = s.readOnly(ctx, func(queries *dbgen.Queries) (err error) {
-		result, err = readOffer(ctx, queries, number)
-		return err
-	})
+	resultErr = s.readOnly(
+		ctx,
+		"read_offer",
+		func(ctx context.Context, queries *dbgen.Queries) (err error) {
+			result, err = readOffer(ctx, queries, number)
+			return err
+		},
+	)
 	return result, resultErr
 }
 
@@ -157,10 +178,14 @@ func readOffer(ctx context.Context, queries *dbgen.Queries, number string) (Offe
 
 // Policy loads one policy with every version and cover.
 func (s *Store) Policy(ctx context.Context, number string) (result Policy, resultErr error) {
-	resultErr = s.readOnly(ctx, func(queries *dbgen.Queries) (err error) {
-		result, err = readPolicy(ctx, queries, number)
-		return err
-	})
+	resultErr = s.readOnly(
+		ctx,
+		"read_policy",
+		func(ctx context.Context, queries *dbgen.Queries) (err error) {
+			result, err = readPolicy(ctx, queries, number)
+			return err
+		},
+	)
 	return result, resultErr
 }
 
@@ -229,34 +254,64 @@ func readPolicy(ctx context.Context, queries *dbgen.Queries, number string) (Pol
 
 func (s *Store) readOnly(
 	ctx context.Context,
-	work func(*dbgen.Queries) error,
+	operation string,
+	work func(context.Context, *dbgen.Queries) error,
 ) (resultErr error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{
+	ctx, finish := s.observe(ctx, operation)
+	defer func() { finish(ctx, callOutcome(resultErr)) }()
+	tx, err := s.begin(ctx, "begin Policy read transaction", pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
 	})
 	if err != nil {
-		return beginError(ctx, "begin Policy read transaction", err)
-	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(
-			context.WithoutCancel(ctx),
-			storageCleanupBudget,
-		)
-		defer cancel()
-		if err := tx.Rollback(cleanup); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-			resultErr = errors.Join(
-				resultErr,
-				fmt.Errorf("roll back Policy read transaction: %w", err),
-			)
-		}
-	}()
-	if err := work(dbgen.New(tx)); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	defer rollback(ctx, tx, "roll back Policy read transaction", &resultErr)
+	operationCtx, cancel := context.WithTimeout(ctx, s.settings.QueryTimeout)
+	defer cancel()
+	if err := work(operationCtx, dbgen.New(tx)); err != nil {
+		return err
+	}
+	if err := tx.Commit(operationCtx); err != nil {
 		return fmt.Errorf("commit Policy read transaction: %w", err)
 	}
 	return nil
+}
+
+// begin acquires a pooled connection within the acquisition bound and opens a transaction on it.
+// The transaction outlives the acquisition context.
+func (s *Store) begin(
+	ctx context.Context,
+	operation string,
+	options pgx.TxOptions,
+) (pgx.Tx, error) {
+	acquireCtx, cancel := context.WithTimeout(ctx, s.settings.AcquireTimeout)
+	defer cancel()
+	started := time.Now()
+	tx, err := s.pool.BeginTx(acquireCtx, options)
+	s.settings.Pool.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	if err != nil {
+		return nil, beginError(acquireCtx, operation, err)
+	}
+	return tx, nil
+}
+
+func (s *Store) observe(
+	ctx context.Context,
+	operation string,
+) (context.Context, func(context.Context, string)) {
+	if s.settings.Calls == nil {
+		return ctx, func(context.Context, string) {}
+	}
+	return s.settings.Calls.Start(ctx, "postgresql", operation)
+}
+
+// rollback ends an unfinished transaction within its own budget, even after cancellation.
+func rollback(ctx context.Context, tx pgx.Tx, operation string, resultErr *error) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), storageCleanupBudget)
+	defer cancel()
+	if err := tx.Rollback(cleanup); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+		*resultErr = errors.Join(*resultErr, fmt.Errorf("%s: %w", operation, err))
+	}
 }
 
 // Transaction writes Policy rows inside one database transaction.
@@ -268,24 +323,40 @@ type Transaction struct {
 func (s *Store) InTransaction(
 	ctx context.Context,
 	work func(context.Context, Transaction) error,
+) error {
+	return s.transaction(ctx, "write_policy", s.settings.QueryTimeout, work)
+}
+
+// transaction runs work in one read-committed transaction within budget. An empty operation
+// leaves the observation to work.
+func (s *Store) transaction(
+	ctx context.Context,
+	operation string,
+	budget time.Duration,
+	work func(context.Context, Transaction) error,
 ) (resultErr error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return beginError(ctx, "begin Policy transaction", err)
+	if operation != "" {
+		var finish func(context.Context, string)
+		ctx, finish = s.observe(ctx, operation)
+		defer func() { finish(ctx, callOutcome(resultErr)) }()
 	}
-	defer func() {
-		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil &&
-			!errors.Is(err, pgx.ErrTxClosed) {
-			resultErr = errors.Join(
-				resultErr,
-				fmt.Errorf("roll back Policy transaction: %w", err),
-			)
-		}
-	}()
-	if err := work(ctx, Transaction{queries: dbgen.New(tx)}); err != nil {
+	tx, err := s.begin(
+		ctx,
+		"begin Policy transaction",
+		pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+	)
+	if err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	defer rollback(ctx, tx, "roll back Policy transaction", &resultErr)
+	operationCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if err := work(operationCtx, Transaction{queries: dbgen.New(tx)}); err != nil {
+		return err
+	}
+	commitCtx, cancelCommit := context.WithTimeout(operationCtx, s.settings.QueryTimeout)
+	defer cancelCommit()
+	if err := tx.Commit(commitCtx); err != nil {
 		return fmt.Errorf("commit Policy transaction: %w", err)
 	}
 	return nil
@@ -293,10 +364,15 @@ func (s *Store) InTransaction(
 
 // CreateOffer commits the offer with its answers and cover prices together, or none of them.
 func (s *Store) CreateOffer(ctx context.Context, offer domain.Offer) error {
-	return s.InTransaction(ctx, func(ctx context.Context, tx Transaction) error {
-		_, err := tx.CreateOffer(ctx, offer)
-		return err
-	})
+	return s.transaction(
+		ctx,
+		"create_offer",
+		s.settings.QueryTimeout,
+		func(ctx context.Context, tx Transaction) error {
+			_, err := tx.CreateOffer(ctx, offer)
+			return err
+		},
+	)
 }
 
 // CreateOffer writes the offer and its child rows. The table identity allocates the offer key;
@@ -333,10 +409,15 @@ func (t Transaction) CreateOffer(ctx context.Context, offer domain.Offer) (int64
 
 // Issue commits a new policy, its first version and covers, and its event intent together.
 func (s *Store) Issue(ctx context.Context, issuance Issuance) (policyID int64, err error) {
-	err = s.InTransaction(ctx, func(ctx context.Context, tx Transaction) error {
-		policyID, err = tx.Issue(ctx, issuance)
-		return err
-	})
+	err = s.transaction(
+		ctx,
+		"issue_policy",
+		s.settings.QueryTimeout,
+		func(ctx context.Context, tx Transaction) error {
+			policyID, err = tx.Issue(ctx, issuance)
+			return err
+		},
+	)
 	return policyID, err
 }
 

@@ -122,7 +122,7 @@ tests:
   - name: database readiness loss fires the database alert only and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="database"}'
+      - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="postgresql"}'
         values: '1x4 0x10 1x10'
       - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="kafka"}'
         values: '1x24'
@@ -148,7 +148,7 @@ tests:
     input_series:
       - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="kafka"}'
         values: '1x4 0x10 1x10'
-      - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="database"}'
+      - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="postgresql"}'
         values: '1x24'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicyKafkaNotReady",alertstate="firing"}) or vector(0)'
@@ -307,7 +307,7 @@ tests:
         values: '1x20'
       - series: 'go_goroutine_count{service_name="policy-service",deployment_environment_name="qa",service_implementation="go"}'
         values: '12x20'
-      - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="database"}'
+      - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="postgresql"}'
         values: '1x20'
       - series: 'insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="kafka"}'
         values: '1x20'

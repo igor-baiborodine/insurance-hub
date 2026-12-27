@@ -55,7 +55,7 @@ groups:
       runbook_action: Check PostgreSQL availability, writer credentials and TLS, then confirm
         database readiness returns to 1; expect deferred outbox publication until it does.
       summary: Policy cannot reach its PostgreSQL database
-    expr: min(insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="database"})
+    expr: min(insurance_hub_policy_dependency_ready{service_name="policy-service",insurance_hub_policy_dependency="postgresql"})
       < 1
     for: 2m
     labels:

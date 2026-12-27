@@ -3,29 +3,55 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+)
+
+const (
+	DependencyPostgreSQL = "postgresql"
+	DependencyProduct    = "product"
+	DependencyPricing    = "pricing"
 )
 
 // DependencyObserver records the latest readiness result of each required dependency so an
-// operator can tell which boundary withdrew readiness, and the bounded outcome of each provider
-// call.
+// operator can tell which boundary withdrew readiness, and the bounded outcome of each
+// PostgreSQL and provider call, without request data or error details.
 type DependencyObserver struct {
+	logger   *slog.Logger
+	tracer   trace.Tracer
 	ready    metric.Int64Gauge
 	calls    metric.Int64Counter
 	duration metric.Float64Histogram
+	now      func() time.Time
 }
 
 // NewDependencyObserver constructs the Policy dependency signal owner.
-func NewDependencyObserver(provider metric.MeterProvider) (*DependencyObserver, error) {
-	if provider == nil {
+func NewDependencyObserver(
+	logger *slog.Logger,
+	meterProvider metric.MeterProvider,
+	tracerProvider trace.TracerProvider,
+) (*DependencyObserver, error) {
+	return newDependencyObserver(logger, meterProvider, tracerProvider, time.Now)
+}
+
+func newDependencyObserver(
+	logger *slog.Logger,
+	meterProvider metric.MeterProvider,
+	tracerProvider trace.TracerProvider,
+	now func() time.Time,
+) (*DependencyObserver, error) {
+	if logger == nil || meterProvider == nil || tracerProvider == nil || now == nil {
 		return nil, errors.New(
-			"create Policy dependency observer: meter provider is required",
+			"create Policy dependency observer: logger, meter provider and tracer provider " +
+				"are required",
 		)
 	}
-	meter := provider.Meter("insurance-hub/service")
+	meter := meterProvider.Meter("insurance-hub/service")
 	ready, err := meter.Int64Gauge(
 		"insurance_hub.policy.dependency.ready",
 		metric.WithUnit("{dependency}"),
@@ -47,7 +73,10 @@ func NewDependencyObserver(provider metric.MeterProvider) (*DependencyObserver, 
 	if err != nil {
 		return nil, errors.New("create Policy dependency duration")
 	}
-	return &DependencyObserver{ready: ready, calls: calls, duration: duration}, nil
+	return &DependencyObserver{
+		logger: logger, tracer: tracerProvider.Tracer("insurance-hub/service"),
+		ready: ready, calls: calls, duration: duration, now: now,
+	}, nil
 }
 
 // Record stores 1 when the dependency check passed and 0 otherwise, without error details.
@@ -59,33 +88,75 @@ func (observer *DependencyObserver) Record(ctx context.Context, dependency strin
 	observer.ready.Record(ctx, value, metric.WithAttributes(
 		attribute.String(
 			"insurance_hub.policy.dependency",
-			boundedPolicyDependency(dependency),
+			boundedReadinessDependency(dependency),
 		),
 	))
 }
 
-// ObserveCall records one provider call by its fixed dependency, operation and the outcome the
-// provider adapter classified, without request data or error details.
-func (observer *DependencyObserver) ObserveCall(
+// Start opens a client span for one dependency call. The returned function records the
+// outcome the caller classified, once, when the call has finished.
+func (observer *DependencyObserver) Start(
 	ctx context.Context,
 	dependency string,
 	operation string,
-	elapsed time.Duration,
-	outcome string,
-) {
-	options := metric.WithAttributes(
-		attribute.String("insurance_hub.policy.dependency", boundedProvider(dependency)),
-		attribute.String(
-			"insurance_hub.policy.operation",
-			boundedProviderOperation(operation),
-		),
-		attribute.String("insurance_hub.policy.outcome", boundedProviderOutcome(outcome)),
+) (context.Context, func(context.Context, string)) {
+	dependency = boundedCallDependency(dependency)
+	operation = boundedCallOperation(operation)
+	ctx, span := observer.tracer.Start(
+		ctx,
+		dependency+" "+operation,
+		trace.WithSpanKind(trace.SpanKindClient),
 	)
-	observer.calls.Add(ctx, 1, options)
-	observer.duration.Record(ctx, elapsed.Seconds(), options)
+	started := observer.now()
+	return ctx, func(ctx context.Context, outcome string) {
+		outcome = boundedCallOutcome(outcome)
+		elapsed := observer.now().Sub(started)
+		attrs := []attribute.KeyValue{
+			attribute.String("insurance_hub.policy.dependency", dependency),
+			attribute.String("insurance_hub.policy.operation", operation),
+			attribute.String("insurance_hub.policy.outcome", outcome),
+		}
+		level := slog.LevelInfo
+		switch outcome {
+		case "cancelled", "deadline_exceeded":
+			level = slog.LevelWarn
+		case "error", "unknown":
+			level = slog.LevelError
+		}
+		span.SetAttributes(attrs...)
+		if level != slog.LevelInfo {
+			span.SetAttributes(attribute.String("error.type", outcome))
+			span.SetStatus(codes.Error, "")
+		}
+		span.End()
+		options := metric.WithAttributes(attrs...)
+		observer.calls.Add(ctx, 1, options)
+		observer.duration.Record(ctx, elapsed.Seconds(), options)
+		observer.logger.LogAttrs(
+			ctx, level, "dependency completed",
+			slog.String("dependency", dependency),
+			slog.String("operation", operation),
+			slog.String("outcome", outcome),
+			slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),
+		)
+	}
 }
 
-func boundedProviderOutcome(outcome string) string {
+// DependencyOutcome classifies a finished call without its error details.
+func DependencyOutcome(err error) string {
+	switch {
+	case err == nil:
+		return "success"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	default:
+		return "error"
+	}
+}
+
+func boundedCallOutcome(outcome string) string {
 	switch outcome {
 	case "success", "invalid_request", "cancelled", "deadline_exceeded", "error":
 		return outcome
@@ -94,27 +165,28 @@ func boundedProviderOutcome(outcome string) string {
 	}
 }
 
-func boundedPolicyDependency(dependency string) string {
+func boundedReadinessDependency(dependency string) string {
 	switch dependency {
-	case "gateway", "database", "kafka":
+	case "gateway", DependencyPostgreSQL, "kafka":
 		return dependency
 	default:
 		return "unknown"
 	}
 }
 
-func boundedProvider(dependency string) string {
+func boundedCallDependency(dependency string) string {
 	switch dependency {
-	case "product", "pricing":
+	case DependencyPostgreSQL, DependencyProduct, DependencyPricing:
 		return dependency
 	default:
 		return "unknown"
 	}
 }
 
-func boundedProviderOperation(operation string) string {
+func boundedCallOperation(operation string) string {
 	switch operation {
-	case "get_product", "calculate_price":
+	case "get_product", "calculate_price", "read_offer", "read_policy", "create_offer",
+		"issue_policy", "write_policy", "publish_event":
 		return operation
 	default:
 		return "unknown"

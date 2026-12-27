@@ -41,13 +41,19 @@ collector keeps them with their bounded dimensions:
 
 - request outcome and duration by operation and transport: `insurance_hub_policy_requests_total`
   and `insurance_hub_policy_request_duration_seconds`;
-- provider call outcome and duration: `insurance_hub_policy_dependencies_total` and
+- dependency call outcome and duration: `insurance_hub_policy_dependencies_total` and
   `insurance_hub_policy_dependency_duration_seconds`, with `insurance_hub_policy_dependency` set to
-  `product` (operation `get_product`) or `pricing` (operation `calculate_price`);
+  `product` (operation `get_product`), `pricing` (operation `calculate_price`) or `postgresql`
+  (operations `read_offer`, `read_policy`, `create_offer`, `issue_policy`, `write_policy` and
+  `publish_event`). Each call also emits a client span and a `dependency completed` log. The relay
+  records `publish_event` only when it locked an intent, so idle polling adds no series;
 - event publication outcome and duration by event type: `insurance_hub_policy_events_total` and
   `insurance_hub_policy_event_duration_seconds`;
 - one readiness gauge per dependency: `insurance_hub_policy_dependency_ready` with
-  `insurance_hub_policy_dependency` set to `gateway`, `database` or `kafka`.
+  `insurance_hub_policy_dependency` set to `gateway`, `postgresql` or `kafka`;
+- writer pool state: `db_client_connection_count` by `db_client_connection_state`,
+  `db_client_connection_max`, `db_client_connection_wait_time_seconds` and
+  `db_client_connection_timeouts_total`, labelled `db_client_connection_pool_name="policy-writer"`.
 
 Go runtime signals complete the set. The dashboard adds Pod availability, resource and restart
 views and shared Alloy delivery health. Labels never contain policy keys, routes, payloads,
@@ -238,7 +244,7 @@ count by (__name__, insurance_hub_policy_dependency, insurance_hub_policy_event_
   service_version="<service-version>", service_instance_id="<pod-uid>"})
 ```
 
-Expect `dependency_ready` for `gateway`, `database` and `kafka`, and `events_total` with outcome
+Expect `dependency_ready` for `gateway`, `postgresql` and `kafka`, and `events_total` with outcome
 `error` for `registered` and `terminated`. The successful `events_total` series and
 `event_duration_seconds` appear only after a real publication; an offer does not publish, so do
 not require them here.
@@ -377,7 +383,7 @@ disposable harnesses.
 | --- | --- | --- | --- |
 | Release/Pod mismatch | [Release/Pod mismatch](#releasepod-mismatch) | The running image, version or Pod differs from the Flux-applied release | Status and verification pass with the recorded digest; `PolicyUnavailable` clears |
 | Failed provider RPC | **Upstream RPC outcomes** by dependency and outcome | One provider ends `error` or `deadline_exceeded` while Policy readiness stays 1 | The failure ratio for that provider returns below 5% and an offer completes |
-| Database readiness loss | **Database readiness** and `/readyz` | `database` readiness is 0 while `gateway` stays 1; `kafka` is unchecked by that probe | `database` and `kafka` readiness are 1, `/readyz` returns `200 ready` and pending intents drain |
+| Database readiness loss | **Database readiness** and `/readyz` | `postgresql` readiness is 0 while `gateway` stays 1; `kafka` is unchecked by that probe | `postgresql` and `kafka` readiness are 1, `/readyz` returns `200 ready` and pending intents drain |
 | Delayed outbox publication | **Event publication outcomes** with both readiness gauges | Deferred warnings without `error` outcomes, or pending intents with both gauges at 1 | Pending intents return to zero and `success` publications resume |
 | Consumer stalled on an acknowledged record | Policy `success` publications and no pending intent | The committed offset is stationary while the log-end offset grows, and the consumer repeatedly fails at that offset: its Pod restarts on each handling failure, or it stays Ready and logs `policy event fetch failed` | The committed offset moves past the record and lag falls |
 
@@ -455,9 +461,9 @@ disposable harnesses.
    Run the `curl` commands in another terminal. During the outage expect `/livez` 200 and
    `/readyz` 503. Repeat them during recovery and confirm the Pod UID is unchanged: a new UID
    means a restart, not a recovery of the same process.
-2. `database` readiness 0 with `gateway` at 1 isolates PostgreSQL. The probe checks the gateway,
+2. `postgresql` readiness 0 with `gateway` at 1 isolates PostgreSQL. The probe checks the gateway,
    then the database, and stops at the first failure, so a failing database probe never checks
-   Kafka. Treat `kafka` as unknown while `database` is 0: the series may be absent or show an
+   Kafka. Treat `kafka` as unknown while `postgresql` is 0: the series may be absent or show an
    earlier probe. Confirm Kafka on the first complete probe after recovery. Lifecycle gRPC calls
    end `UNAVAILABLE`, and publication is deferred.
 3. Check the `qa-postgres-policy` cluster in `qa-data`, the NetworkPolicy path to its Pods on
@@ -471,7 +477,7 @@ disposable harnesses.
    For credential, TLS, grant or migration causes, run the read-only `resource-inspect` with QA
    coordinates as described in
    [PostgreSQL storage](deployment-runbook.md#postgresql-storage).
-4. Confirm `database` readiness returns to 1, a later `kafka` sample is 1, `/readyz` returns
+4. Confirm `postgresql` readiness returns to 1, a later `kafka` sample is 1, `/readyz` returns
    `200 ready` and pending outbox intents drain.
 
 #### Delayed outbox publication
@@ -480,7 +486,7 @@ The producer sends committed intents in order. It holds a row lock through broke
 and then sets `published_at`; a policy's later intent waits while an earlier one is pending.
 Separate the causes:
 
-- **Database loss.** `database` readiness is 0 and logs show `policy event publication deferred`,
+- **Database loss.** `postgresql` readiness is 0 and logs show `policy event publication deferred`,
   without an increase in `insurance_hub_policy_events_total` with
   `insurance_hub_policy_outcome="error"`. Follow the database readiness case; publication
   resumes on its own after recovery.

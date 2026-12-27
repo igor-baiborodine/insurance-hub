@@ -9,7 +9,7 @@
     },
     "expression_markers": {
       "PolicyDatabaseNotReady": [
-        "insurance_hub_policy_dependency=\"database\"",
+        "insurance_hub_policy_dependency=\"postgresql\"",
         "< 1"
       ],
       "PolicyEventPublicationFailure": [

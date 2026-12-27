@@ -413,7 +413,7 @@
     },
     {
       "labels": {
-        "insurance_hub_policy_dependency": "database"
+        "insurance_hub_policy_dependency": "postgresql"
       },
       "name": "insurance_hub_policy_dependency_ready",
       "use_common_labels": true,

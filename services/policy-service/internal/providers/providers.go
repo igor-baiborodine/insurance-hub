@@ -18,15 +18,13 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/policy-service/internal/domain"
 )
 
-// CallObserver records the outcome and duration of one provider call.
+// CallObserver starts one observed provider call; the returned function records its outcome.
 type CallObserver interface {
-	ObserveCall(
+	Start(
 		ctx context.Context,
 		dependency string,
 		operation string,
-		elapsed time.Duration,
-		outcome string,
-	)
+	) (context.Context, func(context.Context, string))
 }
 
 // ProductCatalog checks product existence through product.v1.ProductService/GetProduct.
@@ -57,17 +55,11 @@ func NewProductCatalog(
 // CheckProduct returns nil when the product exists. The call is bounded by the shorter of the
 // caller's deadline and the configured call timeout.
 func (catalog *ProductCatalog) CheckProduct(ctx context.Context, code string) error {
-	callCtx, cancel := context.WithTimeout(ctx, catalog.timeout)
+	observedCtx, finish := catalog.observer.Start(ctx, "product", "get_product")
+	callCtx, cancel := context.WithTimeout(observedCtx, catalog.timeout)
 	defer cancel()
-	started := time.Now()
 	_, err := catalog.client.GetProduct(callCtx, &productv1.GetProductRequest{Code: code})
-	catalog.observer.ObserveCall(
-		ctx,
-		"product",
-		"get_product",
-		time.Since(started),
-		callOutcome(err, codes.NotFound),
-	)
+	finish(observedCtx, callOutcome(err, codes.NotFound))
 	return providerError("get product", err, codes.NotFound, application.ErrProductNotFound)
 }
 
@@ -115,9 +107,9 @@ func (calculator *PricingCalculator) CalculatePrice(
 		}
 		answers = append(answers, mapped)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, calculator.timeout)
+	observedCtx, finish := calculator.observer.Start(ctx, "pricing", "calculate_price")
+	callCtx, cancel := context.WithTimeout(observedCtx, calculator.timeout)
 	defer cancel()
-	started := time.Now()
 	response, err := calculator.client.CalculatePrice(callCtx, &pricingv1.CalculatePriceRequest{
 		ProductCode:    request.ProductCode,
 		PolicyFrom:     request.PolicyFrom.Format(time.DateOnly),
@@ -125,10 +117,7 @@ func (calculator *PricingCalculator) CalculatePrice(
 		SelectedCovers: append([]string(nil), request.SelectedCovers...),
 		Answers:        answers,
 	})
-	calculator.observer.ObserveCall(
-		ctx, "pricing", "calculate_price", time.Since(started),
-		callOutcome(err, codes.InvalidArgument),
-	)
+	finish(observedCtx, callOutcome(err, codes.InvalidArgument))
 	if err := providerError(
 		"calculate price", err, codes.InvalidArgument, application.ErrQuoteRejected,
 	); err != nil {
