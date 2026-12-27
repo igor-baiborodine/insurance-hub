@@ -67,27 +67,35 @@ type gatewayConnection interface {
 }
 
 type dependencies struct {
-	openPool            func(context.Context, config.Database) (*pgxpool.Pool, error)
-	checkDatabase       func(context.Context, *pgxpool.Pool, time.Duration, time.Duration) error
-	newDatabaseObserver func(*pgxpool.Pool, trace.TracerProvider, metric.MeterProvider) (*postgres.Observer, error)
-	newReader           func(*pgxpool.Pool, time.Duration, time.Duration, *postgres.Observer) (application.TariffReader, error)
-	listen              func(string, string) (net.Listener, error)
-	newTelemetry        func(context.Context, string, config.Telemetry) (telemetryProvider, error)
-	newGRPCServer       func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.CalculatePrice) (grpcServer, error)
-	newConnection       func(string, telemetryProvider, config.Config) (gatewayConnection, error)
-	newGateway          func(pricingv1.PricingServiceClient, gateway.Settings) (http.Handler, error)
-	newUnavailable      func(gateway.Settings) (http.Handler, error)
-	newBusiness         func(http.Handler, config.Config) httpServer
-	newManagement       func(*health.State) httpServer
+	openPool        func(context.Context, config.Database) (*pgxpool.Pool, error)
+	checkDatabase   func(context.Context, *pgxpool.Pool, time.Duration, time.Duration) error
+	newPoolObserver func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error)
+	newReader       func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.TariffReader, error)
+	listen          func(string, string) (net.Listener, error)
+	newTelemetry    func(context.Context, string, config.Telemetry) (telemetryProvider, error)
+	newGRPCServer   func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.CalculatePrice) (grpcServer, error)
+	newConnection   func(string, telemetryProvider, config.Config) (gatewayConnection, error)
+	newGateway      func(pricingv1.PricingServiceClient, gateway.Settings) (http.Handler, error)
+	newUnavailable  func(gateway.Settings) (http.Handler, error)
+	newBusiness     func(http.Handler, config.Config) httpServer
+	newManagement   func(*health.State) httpServer
 }
 
 func productionDependencies() dependencies {
 	return dependencies{
-		openPool:            postgres.OpenPool,
-		checkDatabase:       postgres.CheckReadAccess,
-		newDatabaseObserver: postgres.NewObserver,
-		newReader: func(pool *pgxpool.Pool, acquireTimeout, queryTimeout time.Duration, observer *postgres.Observer) (application.TariffReader, error) {
-			return postgres.NewReader(pool, acquireTimeout, queryTimeout, observer)
+		openPool:      postgres.OpenPool,
+		checkDatabase: postgres.CheckReadAccess,
+		newPoolObserver: func(pool *pgxpool.Pool, meterProvider metric.MeterProvider) (*postgres.PoolObserver, error) {
+			return postgres.NewPoolObserver(pool, meterProvider)
+		},
+		newReader: func(pool *pgxpool.Pool, acquireTimeout, queryTimeout time.Duration, calls postgres.CallObserver, poolObserver *postgres.PoolObserver) (application.TariffReader, error) {
+			return postgres.NewReader(
+				pool,
+				acquireTimeout,
+				queryTimeout,
+				calls,
+				poolObserver,
+			)
 		},
 		listen: net.Listen,
 		newTelemetry: func(ctx context.Context, name string, settings config.Telemetry) (telemetryProvider, error) {
@@ -147,7 +155,7 @@ func newGatewayConnection(
 
 type runningService struct {
 	pool               *pgxpool.Pool
-	databaseObserver   *postgres.Observer
+	poolObserver       *postgres.PoolObserver
 	state              *health.State
 	provider           telemetryProvider
 	grpcServer         grpcServer
@@ -217,18 +225,28 @@ func run(
 		if err := checkDatabase(startupCtx); err != nil {
 			return fail(fmt.Errorf("run service: verify Pricing database: %w", err))
 		}
-		runtime.databaseObserver, err = deps.newDatabaseObserver(
-			runtime.pool, provider.TracerProvider(), provider.MeterProvider(),
+		runtime.poolObserver, err = deps.newPoolObserver(
+			runtime.pool,
+			provider.MeterProvider(),
 		)
 		if err != nil {
-			return fail(fmt.Errorf("run service: create database observer: %w", err))
+			return fail(
+				fmt.Errorf("run service: create database pool observer: %w", err),
+			)
 		}
+	}
+	dependencyObserver, err := telemetry.NewDependencyObserver(
+		logger, provider.MeterProvider(), provider.TracerProvider(),
+	)
+	if err != nil {
+		return fail(fmt.Errorf("run service: %w", err))
 	}
 	reader, err := deps.newReader(
 		runtime.pool,
 		settings.Database.AcquireTimeout,
 		settings.Database.QueryTimeout,
-		runtime.databaseObserver,
+		dependencyObserver,
+		runtime.poolObserver,
 	)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize Pricing reader: %w", err))
@@ -292,11 +310,23 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: dependency not ready: %w", err))
 	}
+	// Each evaluated readiness dependency records its result so a withdrawal names the failing
+	// boundary.
 	state, err := health.NewState(settings.ProbeTimeout, func(ctx context.Context) error {
+		var gatewayErr error
 		if runtime.connection.GetState() != connectivity.Ready {
-			return errors.New("gateway connection is not ready")
+			gatewayErr = errors.New("gateway connection is not ready")
 		}
-		return checkDatabase(ctx)
+		dependencyObserver.Record(ctx, telemetry.ReadinessGateway, gatewayErr)
+		if gatewayErr != nil {
+			return gatewayErr
+		}
+		if runtime.pool == nil {
+			return nil
+		}
+		err := checkDatabase(ctx)
+		dependencyObserver.Record(ctx, telemetry.DependencyPostgreSQL, err)
+		return err
 	})
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
@@ -435,11 +465,11 @@ func (runtime *runningService) shutdown(timeout, exporterTimeout time.Duration) 
 			shutdownErrors = append(shutdownErrors, err)
 		}
 	}
-	if runtime.databaseObserver != nil {
-		if err := runtime.databaseObserver.Close(); err != nil {
+	if runtime.poolObserver != nil {
+		if err := runtime.poolObserver.Close(); err != nil {
 			shutdownErrors = append(
 				shutdownErrors,
-				fmt.Errorf("close database observer: %w", err),
+				fmt.Errorf("close database pool observer: %w", err),
 			)
 		}
 	}

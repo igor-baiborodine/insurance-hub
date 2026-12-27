@@ -109,7 +109,13 @@ func TestNewReader_RejectsInvalidSettings(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			// when
-			reader, err := NewReader(nil, test.acquireTimeout, test.queryTimeout)
+			reader, err := NewReader(
+				nil,
+				test.acquireTimeout,
+				test.queryTimeout,
+				nil,
+				nil,
+			)
 
 			// then
 			if reader != nil || err == nil ||
@@ -125,7 +131,7 @@ func TestNewReader_AcceptsCompleteSettings(t *testing.T) {
 	pool := &pgxpool.Pool{}
 
 	// when
-	reader, err := NewReader(pool, time.Second, 2*time.Second)
+	reader, err := NewReader(pool, time.Second, 2*time.Second, nil, nil)
 
 	// then
 	if err != nil || reader == nil {

@@ -121,11 +121,11 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Reader stage outcomes. storage_unavailable means a refused or failed connection; deadline_exceeded means an acquire or query timeout; invalid_data means unusable tariff rows.",
+      "description": "PostgreSQL call outcomes. error means a refused, failed or unusable tariff read; deadline_exceeded means an acquire or query timeout; cancelled means the caller left first.",
       "fieldConfig": {
         "defaults": {
           "min": 0,
-          "unit": "short"
+          "unit": "reqps"
         },
         "overrides": []
       },
@@ -136,14 +136,25 @@
         "y": 8
       },
       "id": 4,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
       "targets": [
         {
-          "expr": "sum by (insurance_hub_pricing_database_stage, insurance_hub_pricing_database_outcome) (rate(insurance_hub_pricing_database_operations_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
-          "legendFormat": "{{insurance_hub_pricing_database_stage}} {{insurance_hub_pricing_database_outcome}}",
+          "expr": "sum by (insurance_hub_pricing_operation, insurance_hub_pricing_outcome) (rate(insurance_hub_pricing_dependencies_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"postgresql\"}[$__rate_interval]))",
+          "legendFormat": "{{insurance_hub_pricing_operation}} {{insurance_hub_pricing_outcome}}",
           "refId": "A"
+        },
+        {
+          "expr": "(sum(rate(insurance_hub_pricing_dependencies_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"postgresql\",insurance_hub_pricing_outcome=~\"error|deadline_exceeded\"}[$__rate_interval])) or 0 * sum(rate(insurance_hub_pricing_dependencies_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"postgresql\"}[$__rate_interval]))) / clamp_min(sum(rate(insurance_hub_pricing_dependencies_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"postgresql\"}[$__rate_interval])), 0.000001)",
+          "legendFormat": "failure ratio",
+          "refId": "B"
         }
       ],
-      "title": "Database outcomes",
+      "title": "PostgreSQL call outcomes",
       "type": "timeseries"
     },
     {
@@ -166,17 +177,22 @@
       "id": 5,
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le, insurance_hub_pricing_operation) (rate(db_client_operation_duration_seconds_bucket{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
-          "legendFormat": "query {{insurance_hub_pricing_operation}} p95",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_pricing_dependency_duration_seconds_bucket{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"postgresql\"}[$__rate_interval])))",
+          "legendFormat": "p50 postgresql",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
-          "legendFormat": "pool wait p95",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_pricing_dependency_duration_seconds_bucket{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"postgresql\"}[$__rate_interval])))",
+          "legendFormat": "p95 postgresql",
           "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"pricing-reader\"}[$__rate_interval])))",
+          "legendFormat": "pool wait p95",
+          "refId": "C"
         }
       ],
-      "title": "Database and pool latency",
+      "title": "PostgreSQL and pool latency",
       "type": "timeseries"
     },
     {
@@ -352,7 +368,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
         "y": 24
       },
@@ -390,6 +406,41 @@
         }
       ],
       "title": "Telemetry delivery health",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 14,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "expr": "min(insurance_hub_pricing_dependency_ready{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"postgresql\"})",
+          "legendFormat": "postgresql ready",
+          "refId": "A"
+        }
+      ],
+      "title": "Database readiness",
       "type": "timeseries"
     },
     {
@@ -454,7 +505,7 @@
       },
       "id": 13,
       "options": {
-        "content": "Use `trace_id` from a Pricing completion log to open the matching Tempo trace through `pricing.db.acquire` and `SELECT tariff`. A gateway quote is one HTTP and one gRPC observation; the quotes series counts each quote once. HTTP 503 with a `storage_unavailable` database outcome means PostgreSQL refused or failed the connection; HTTP 504 with `deadline_exceeded` and pool timeouts means a hung database or pool exhaustion. Legitimate idle time has zero request rate with a present Go runtime sample; an available deployment without that sample is missing telemetry.",
+        "content": "Use `trace_id` from a Pricing completion log to open the matching Tempo trace through the `postgresql get_tariff` client span. A gateway quote is one HTTP and one gRPC observation; the quotes series counts each quote once. HTTP 503 with an `error` PostgreSQL call outcome means PostgreSQL refused or failed the connection or read; HTTP 504 with `deadline_exceeded` and pool timeouts means a hung database or pool exhaustion. Legitimate idle time has zero request rate with a present Go runtime sample; an available deployment without that sample is missing telemetry.",
         "mode": "markdown"
       },
       "title": "Investigation workflow",

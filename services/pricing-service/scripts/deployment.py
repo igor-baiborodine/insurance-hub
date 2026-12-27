@@ -886,6 +886,7 @@ def resource_snapshot(target: Target) -> dict[str, Any]:
             "databaseCompatible",
             "credentials",
             "markerMatchesEnrollment",
+            "statementTimeouts",
         }
         and isinstance(value["roles"], list)
         and isinstance(value["memberships"], list)
@@ -895,7 +896,9 @@ def resource_snapshot(target: Target) -> dict[str, Any]:
         and set(value["credentials"])
         == {"go_pricing_reader", "go_pricing_migrator", "go_pricing_seeder"}
         and set(value["credentials"].values()) <= {"missing", "present", "CA differs"}
-        and isinstance(value["markerMatchesEnrollment"], bool),
+        and isinstance(value["markerMatchesEnrollment"], bool)
+        and isinstance(value["statementTimeouts"], dict)
+        and all(isinstance(item, str) for item in value["statementTimeouts"].values()),
         "resource inspection has unexpected state",
     )
     return value

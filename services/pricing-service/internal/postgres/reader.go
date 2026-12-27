@@ -3,12 +3,10 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/domain"
@@ -19,7 +17,8 @@ type Reader struct {
 	pool           *pgxpool.Pool
 	acquireTimeout time.Duration
 	queryTimeout   time.Duration
-	observer       *Observer
+	calls          CallObserver
+	poolObserver   *PoolObserver
 }
 
 var _ application.TariffReader = (*Reader)(nil)
@@ -33,66 +32,54 @@ type storedTariff struct {
 func (reader *Reader) GetTariff(
 	ctx context.Context,
 	code string,
-) (domain.Tariff, bool, error) {
-	connection, err := reader.acquire(ctx, "calculate_price")
+) (tariff domain.Tariff, found bool, resultErr error) {
+	ctx, finish := reader.observe(ctx, "get_tariff")
+	defer func() { finish(ctx, callOutcome(resultErr)) }()
+	connection, err := reader.acquire(ctx)
 	if err != nil {
 		return domain.Tariff{}, false, err
 	}
 	defer connection.Release()
 
-	readerContext := ctx
-	queryCtx, cancel := context.WithTimeout(ctx, reader.queryTimeout)
-	defer cancel()
-	var stored []storedTariff
-	err = reader.observer.stage(
-		queryCtx,
-		"calculate_price",
-		"query",
-		"SELECT tariff",
-		trace.SpanKindClient,
-		func(ctx context.Context) error {
-			rows, queryErr := connection.Query(ctx, readTariffQuery, code)
-			if queryErr != nil {
-				return classifyReaderFailure(
-					readerContext,
-					"query tariff",
-					queryErr,
-				)
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var row storedTariff
-				if scanErr := rows.Scan(
-					&row.code,
-					&row.rawBase,
-					&row.rawMarkup,
-				); scanErr != nil {
-					return classifyReaderFailure(
-						readerContext,
-						"scan tariff",
-						scanErr,
-					)
-				}
-				stored = append(stored, row)
-			}
-			if rowsErr := rows.Err(); rowsErr != nil {
-				return classifyReaderFailure(readerContext, "read tariff", rowsErr)
-			}
-			return nil
-		},
-	)
+	stored, err := reader.queryTariff(ctx, connection, code)
 	if err != nil {
 		return domain.Tariff{}, false, err
 	}
 	if len(stored) == 0 {
 		return domain.Tariff{}, false, nil
 	}
-	tariff, err := selectTariff(code, stored)
-	reader.observer.decode(queryCtx, "calculate_price", err)
+	tariff, err = selectTariff(code, stored)
 	if err != nil {
 		return domain.Tariff{}, false, err
 	}
 	return tariff, true, nil
+}
+
+// queryTariff reads every stored row for the code within the query bound.
+func (reader *Reader) queryTariff(
+	ctx context.Context,
+	connection *pgxpool.Conn,
+	code string,
+) ([]storedTariff, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, reader.queryTimeout)
+	defer cancel()
+	rows, err := connection.Query(queryCtx, readTariffQuery, code)
+	if err != nil {
+		return nil, classifyReaderFailure(ctx, "query tariff", err)
+	}
+	defer rows.Close()
+	var stored []storedTariff
+	for rows.Next() {
+		var row storedTariff
+		if err := rows.Scan(&row.code, &row.rawBase, &row.rawMarkup); err != nil {
+			return nil, classifyReaderFailure(ctx, "scan tariff", err)
+		}
+		stored = append(stored, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyReaderFailure(ctx, "read tariff", err)
+	}
+	return stored, nil
 }
 
 // selectTariff decodes every stored row before rejecting duplicates or a mismatched code.
@@ -114,44 +101,27 @@ func selectTariff(code string, stored []storedTariff) (domain.Tariff, error) {
 	return tariffs[0], nil
 }
 
-func (reader *Reader) acquire(ctx context.Context, operation string) (*pgxpool.Conn, error) {
-	readerContext := ctx
+// acquire takes a pooled connection within the acquisition bound.
+func (reader *Reader) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	acquireCtx, cancel := context.WithTimeout(ctx, reader.acquireTimeout)
 	defer cancel()
-	var connection *pgxpool.Conn
-	err := reader.observer.stage(
-		acquireCtx,
-		operation,
-		"acquire",
-		"pricing.db.acquire",
-		trace.SpanKindInternal,
-		func(ctx context.Context) error {
-			started := time.Now()
-			var acquireErr error
-			connection, acquireErr = reader.pool.Acquire(ctx)
-			if reader.observer != nil {
-				reader.observer.waitTime.Record(
-					ctx,
-					time.Since(started).Seconds(),
-					poolAttributes,
-				)
-				if acquireErr != nil &&
-					errors.Is(ctx.Err(), context.DeadlineExceeded) &&
-					readerContext.Err() == nil {
-					reader.observer.timeouts.Add(ctx, 1, poolAttributes)
-				}
-			}
-			if acquireErr != nil {
-				return classifyReaderFailure(
-					readerContext,
-					"acquire connection",
-					acquireErr,
-				)
-			}
-			return nil
-		},
-	)
-	return connection, err
+	started := time.Now()
+	connection, err := reader.pool.Acquire(acquireCtx)
+	reader.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	if err != nil {
+		return nil, classifyReaderFailure(ctx, "acquire connection", err)
+	}
+	return connection, nil
+}
+
+func (reader *Reader) observe(
+	ctx context.Context,
+	operation string,
+) (context.Context, func(context.Context, string)) {
+	if reader.calls == nil {
+		return ctx, func(context.Context, string) {}
+	}
+	return reader.calls.Start(ctx, "postgresql", operation)
 }
 
 type storedBaseRule struct {

@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,7 +175,7 @@ func TestRun_UnavailableTariffReadKeepsCallerTraceAndBoundedSignals(t *testing.T
 		t.Fatalf("run returned %v", runErr)
 	}
 	spans := provider.spanRecorder.Ended()
-	var httpServer, rpcClient, rpcServer, acquire sdktrace.ReadOnlySpan
+	var httpServer, rpcClient, rpcServer, databaseCall sdktrace.ReadOnlySpan
 	for _, span := range spans {
 		if span.SpanContext().TraceID().String() != callerTraceID {
 			t.Errorf("span %s left the caller trace", span.Name())
@@ -183,8 +186,8 @@ func TestRun_UnavailableTariffReadKeepsCallerTraceAndBoundedSignals(t *testing.T
 			}
 		}
 		switch {
-		case span.Name() == "pricing.db.acquire":
-			acquire = span
+		case span.Name() == "postgresql get_tariff":
+			databaseCall = span
 		case span.SpanKind() == trace.SpanKindClient:
 			rpcClient = span
 		case span.SpanKind() == trace.SpanKindServer &&
@@ -195,18 +198,25 @@ func TestRun_UnavailableTariffReadKeepsCallerTraceAndBoundedSignals(t *testing.T
 		}
 	}
 	if len(spans) != 4 || httpServer == nil || rpcClient == nil || rpcServer == nil ||
-		acquire == nil {
+		databaseCall == nil {
 		t.Fatalf("request spans = %v", spans)
 	}
 	if rpcClient.Parent().SpanID() != httpServer.SpanContext().SpanID() ||
 		rpcServer.Parent().SpanID() != rpcClient.SpanContext().SpanID() ||
-		acquire.Parent().SpanID() != rpcServer.SpanContext().SpanID() {
-		t.Fatal("broken span chain: caller -> HTTP -> RPC client -> RPC server -> acquire")
+		databaseCall.Parent().SpanID() != rpcServer.SpanContext().SpanID() {
+		t.Fatal(
+			"broken span chain: caller -> HTTP -> RPC client -> RPC server -> PostgreSQL",
+		)
 	}
-	acquireAttrs := attribute.NewSet(acquire.Attributes()...)
-	stage, _ := acquireAttrs.Value("insurance_hub.pricing.database.stage")
-	if acquire.Status().Code != codes.Error || stage.AsString() != "acquire" {
-		t.Errorf("acquire span = %v %v", acquire.Status(), acquire.Attributes())
+	callAttrs := attribute.NewSet(databaseCall.Attributes()...)
+	callOutcome, _ := callAttrs.Value("insurance_hub.pricing.outcome")
+	if databaseCall.Status().Code != codes.Error || callOutcome.AsString() != "error" ||
+		databaseCall.SpanKind() != trace.SpanKindClient {
+		t.Errorf(
+			"PostgreSQL span = %v %v",
+			databaseCall.Status(),
+			databaseCall.Attributes(),
+		)
 	}
 	points := provider.collect(t)
 	outcomes := map[string]bool{}
@@ -219,13 +229,21 @@ func TestRun_UnavailableTariffReadKeepsCallerTraceAndBoundedSignals(t *testing.T
 		!outcomes["grpc/internal_error"] {
 		t.Errorf("request outcomes = %v", outcomes)
 	}
-	operations := points["insurance_hub.pricing.database.operations"]
-	if len(operations) != 1 {
-		t.Fatalf("database operations = %v", operations)
+	calls := points["insurance_hub.pricing.dependencies"]
+	if len(calls) != 1 {
+		t.Fatalf("dependency calls = %v", calls)
 	}
-	outcome, _ := operations[0].Value("insurance_hub.pricing.database.outcome")
-	if outcome.AsString() != "storage_unavailable" {
-		t.Errorf("database outcome = %s", outcome.AsString())
+	outcome, _ := calls[0].Value("insurance_hub.pricing.outcome")
+	operation, _ := calls[0].Value("insurance_hub.pricing.operation")
+	if outcome.AsString() != "error" || operation.AsString() != "get_tariff" {
+		t.Errorf("dependency call = %v", calls[0].ToSlice())
+	}
+	for _, name := range []string{
+		"insurance_hub.pricing.database.operations", "db.client.operation.duration",
+	} {
+		if _, ok := points[name]; ok {
+			t.Errorf("retired metric %q is still recorded", name)
+		}
 	}
 	if _, ok := points["db.client.connection.count"]; ok {
 		t.Error("pool metrics continued after shutdown")
@@ -239,4 +257,97 @@ func TestRun_UnavailableTariffReadKeepsCallerTraceAndBoundedSignals(t *testing.T
 			}
 		}
 	}
+}
+
+func TestRun_RecordsDependencyReadiness(t *testing.T) {
+	// given
+	t.Setenv("PRICING_DATABASE_URL", "postgresql://go_pricing_reader:synthetic@127.0.0.1:1/"+
+		"pricing?sslmode=verify-full&sslrootcert=%2Fnonexistent%2Fca.pem")
+	loaded, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := testConfig(t)
+	settings.Database = loaded.Database
+	poolConfig, err := pgxpool.ParseConfig(
+		"postgres://go_pricing_reader@127.0.0.1:1/pricing?sslmode=disable",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolConfig.MinConns = 0
+	provider := newRecordingTelemetry(t)
+	deps := productionDependencies()
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return provider, nil
+	}
+	deps.openPool = func(ctx context.Context, _ config.Database) (*pgxpool.Pool, error) {
+		return pgxpool.NewWithConfig(ctx, poolConfig)
+	}
+	var databaseDown atomic.Bool
+	deps.checkDatabase = func(context.Context, *pgxpool.Pool, time.Duration, time.Duration) error {
+		if databaseDown.Load() {
+			return errors.New("synthetic database withdrawal")
+		}
+		return nil
+	}
+	addresses := make(chan string, 3)
+	deps.listen = recordingListen(addresses)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runResult := make(chan error, 1)
+	go func() { runResult <- run(ctx, settings, discardLogger(), deps) }()
+	_ = receiveString(t, addresses)
+	_ = receiveString(t, addresses)
+	healthAddress := receiveString(t, addresses)
+	client := &http.Client{Timeout: 2 * time.Second}
+
+	// when the dependencies are healthy
+	waitForHTTPStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusOK)
+
+	// then
+	if got := readinessGauges(t, provider); got != "map[gateway:1 postgresql:1]" {
+		t.Errorf("healthy readiness gauges = %s", got)
+	}
+
+	// when the database withdraws, readiness fails and names it
+	databaseDown.Store(true)
+	waitForHTTPStatus(
+		t,
+		client,
+		"http://"+healthAddress+"/readyz",
+		http.StatusServiceUnavailable,
+	)
+
+	// then
+	if got := readinessGauges(t, provider); got != "map[gateway:1 postgresql:0]" {
+		t.Errorf("withdrawn readiness gauges = %s", got)
+	}
+	cancel()
+	if runErr := receiveError(t, runResult, "service did not stop"); runErr != nil {
+		t.Fatalf("run returned %v", runErr)
+	}
+}
+
+func readinessGauges(t *testing.T, provider *recordingTelemetry) string {
+	t.Helper()
+	var collected metricdata.ResourceMetrics
+	if err := provider.metricReader.Collect(context.Background(), &collected); err != nil {
+		t.Fatal(err)
+	}
+	gauges := map[string]int64{}
+	for _, scope := range collected.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != "insurance_hub.pricing.dependency.ready" {
+				continue
+			}
+			for _, point := range recorded.Data.(metricdata.Gauge[int64]).DataPoints {
+				dependency, _ := point.Attributes.Value(
+					"insurance_hub.pricing.dependency",
+				)
+				gauges[dependency.AsString()] = point.Value
+			}
+		}
+	}
+	return fmt.Sprint(gauges)
 }

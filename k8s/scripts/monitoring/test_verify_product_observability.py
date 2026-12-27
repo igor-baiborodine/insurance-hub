@@ -61,7 +61,7 @@ def pricing_trace() -> dict[str, object]:
                                 "attributes": method,
                             },
                             {
-                                "name": "SELECT tariff",
+                                "name": "postgresql get_tariff",
                                 "kind": "SPAN_KIND_CLIENT",
                                 "spanId": "4444444444444444",
                                 "parentSpanId": "3333333333333333",
@@ -985,7 +985,7 @@ class TestProductObservabilityVerification:
         assert result["metric_series"] == {
             "request_http": 1,
             "request_grpc": 1,
-            "database_query": 1,
+            "postgresql_call": 1,
         }
         assert observations[-2:] == [
             "correlated Pricing HTTP and gRPC completion logs",

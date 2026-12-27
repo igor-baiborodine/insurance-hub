@@ -4,6 +4,28 @@ rule_files:
 evaluation_interval: 30s
 
 tests:
+  - name: database readiness alert fires after two minutes and recovers
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_pricing_dependency_ready{service_name="pricing-service",insurance_hub_pricing_dependency="postgresql"}'
+        values: '1x4 0x10 1x10'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PricingDatabaseNotReady",alertstate="firing"}) or vector(0)'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PricingDatabaseNotReady",alertstate="firing"}) or vector(0)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PricingDatabaseNotReady",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
   - name: service errors fire above five percent with minimum traffic and recover
     interval: 30s
     input_series:

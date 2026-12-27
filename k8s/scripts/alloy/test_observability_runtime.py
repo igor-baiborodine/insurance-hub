@@ -778,19 +778,30 @@ def test_parent_probe_reclaims_pricing_container_by_recorded_identity(tmp_path: 
 
 
 @pytest.mark.parametrize(
-    ("operations", "expected"),
+    ("calls", "accepted"),
     [
-        ({("acquire", "success"): 2, ("acquire", "storage_unavailable"): 1}, "acquire"),
-        ({("acquire", "success"): 3, ("query", "storage_unavailable"): 1}, "query"),
-        ({("decode", "invalid_data"): 1}, None),
-        ({("acquire", "storage_unavailable"): 1, ("query", "storage_unavailable"): 1}, None),
-        ({("acquire", "success"): 3}, None),
+        ({"success": 2, "error": 1}, True),
+        ({"success": 2, "deadline_exceeded": 1}, False),
+        ({"success": 3}, False),
+        ({"success": 2, "error": 2}, False),
     ],
 )
-def test_pricing_outage_stage_requires_one_unavailable_reader_stage(operations, expected) -> None:
-    # when / then
-    if expected is None:
-        with pytest.raises(backend_ingestion.HarnessError):
-            backend_ingestion.pricing_failed_stage(operations)
-    else:
-        assert backend_ingestion.pricing_failed_stage(operations) == expected
+def test_pricing_metrics_require_two_successful_calls_and_one_outage_error(calls, accepted) -> None:
+    # given the histogram check, which follows the call counts, ends the run
+    class CallCountsAccepted(Exception):
+        pass
+
+    with (
+        mock.patch.object(backend_ingestion, "pricing_dependency_calls", return_value=calls),
+        mock.patch.object(
+            backend_ingestion, "validate_histogram_inventory", side_effect=CallCountsAccepted
+        ),
+    ):
+        # when / then
+        expected = (
+            pytest.raises(CallCountsAccepted)
+            if accepted
+            else pytest.raises(backend_ingestion.HarnessError, match="PostgreSQL calls")
+        )
+        with expected:
+            backend_ingestion.validate_pricing_metrics(9090)

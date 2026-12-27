@@ -593,6 +593,7 @@ def test_resource_snapshot_rejects_secret_bearing_or_unknown_output(
             "go_pricing_seeder": "missing",
         },
         "markerMatchesEnrollment": False,
+        "statementTimeouts": {"go_pricing_reader": "6s"},
     }
     monkeypatch.setattr(pricing, "resource_action", lambda *_args: json.dumps(safe))
 
@@ -605,6 +606,10 @@ def test_resource_snapshot_rejects_secret_bearing_or_unknown_output(
         "resource_action",
         lambda *_args: json.dumps({**safe, "database-url": "synthetic-secret"}),
     )
+    with pytest.raises(DeploymentError, match="unexpected state"):
+        pricing.resource_snapshot(object())
+    without_timeouts = {key: value for key, value in safe.items() if key != "statementTimeouts"}
+    monkeypatch.setattr(pricing, "resource_action", lambda *_args: json.dumps(without_timeouts))
     with pytest.raises(DeploymentError, match="unexpected state"):
         pricing.resource_snapshot(object())
 

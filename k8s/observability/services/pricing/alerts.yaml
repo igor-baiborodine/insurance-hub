@@ -59,6 +59,19 @@ groups:
       labels:
         service: pricing-service
         severity: warning
+    - alert: PricingDatabaseNotReady
+      annotations:
+        description: The reached PostgreSQL readiness check remained unhealthy for two
+          minutes.
+        runbook_action: Confirm /readyz is 503 while /livez stays 200, then inspect the
+          Pricing PostgreSQL cluster, the reader Secret, its CA and the NetworkPolicy.
+        summary: Pricing cannot reach PostgreSQL
+      expr: min(insurance_hub_pricing_dependency_ready{service_name="pricing-service",insurance_hub_pricing_dependency="postgresql"})
+        < 1
+      for: 2m
+      labels:
+        service: pricing-service
+        severity: warning
     - alert: PricingResourcePressure
       annotations:
         description: Pricing memory exceeded 102.4MiB or CPU exceeded 160 millicores.

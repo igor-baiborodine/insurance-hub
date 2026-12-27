@@ -1416,92 +1416,74 @@ def validate_dashboard_metrics(prometheus_port: int) -> None:
     validate_runtime_metrics("dashboard", prometheus_port)
 
 
-PRICING_QUERY_DIMENSIONS = {
-    "insurance_hub_pricing_operation": "calculate_price",
-    "db_system_name": "postgresql",
-    "db_namespace": "pricing",
-    "db_collection_name": "public.tariff",
-    "db_operation_name": "SELECT",
-}
-PRICING_STAGE_SPANS = {"acquire": "pricing.db.acquire", "query": "SELECT tariff"}
+PRICING_CALL_SPAN = "postgresql get_tariff"
 
 
-def pricing_database_operations(prometheus_port: int) -> dict[tuple[str, str], float]:
-    expression = 'insurance_hub_pricing_database_operations_total{service_name="pricing-service"}'
+def pricing_dependency_calls(prometheus_port: int) -> dict[str, float]:
+    """Return Pricing's PostgreSQL call counts by bounded outcome."""
+    expression = 'insurance_hub_pricing_dependencies_total{service_name="pricing-service"}'
     response = wait_json(
         f"http://127.0.0.1:{prometheus_port}/api/v1/query?"
         + urllib.parse.urlencode({"query": expression}),
-        lambda value: len(query_results(value)) >= 4,
-        "pricing database stage counters",
+        lambda value: len(query_results(value)) >= 2,
+        "pricing dependency call counters",
     )
     allowed = set(METRIC_IDENTITY) | {
         "service_name",
         "job",
         "instance",
         "__name__",
+        "insurance_hub_pricing_dependency",
         "insurance_hub_pricing_operation",
-        "insurance_hub_pricing_database_stage",
-        "insurance_hub_pricing_database_outcome",
+        "insurance_hub_pricing_outcome",
     }
-    operations: dict[tuple[str, str], float] = {}
+    calls: dict[str, float] = {}
     for result in query_results(response):
         assert_metric_labels(result, "pricing-service")
         labels = result["metric"]
-        if set(labels) != allowed or labels["insurance_hub_pricing_operation"] != "calculate_price":
-            raise HarnessError(f"unexpected pricing database operation labels: {labels}")
-        key = (
-            labels["insurance_hub_pricing_database_stage"],
-            labels["insurance_hub_pricing_database_outcome"],
-        )
-        operations[key] = float(result["value"][1])
-    return operations
-
-
-def pricing_failed_stage(operations: Mapping[tuple[str, str], float]) -> str:
-    """Return the single reader stage that observed the stopped database."""
-    failures = {key: value for key, value in operations.items() if key[1] != "success"}
-    if len(failures) != 1:
-        raise HarnessError(f"pricing database failures are {failures}, expected one outage")
-    (stage, outcome), value = next(iter(failures.items()))
-    if stage not in PRICING_STAGE_SPANS or outcome != "storage_unavailable" or value != 1:
-        raise HarnessError(
-            f"pricing outage recorded {stage}/{outcome}={value:g}, "
-            "expected one storage_unavailable acquire or query"
-        )
-    return stage
+        if (
+            set(labels) != allowed
+            or labels["insurance_hub_pricing_dependency"] != "postgresql"
+            or labels["insurance_hub_pricing_operation"] != "get_tariff"
+        ):
+            raise HarnessError(f"unexpected pricing dependency call labels: {labels}")
+        calls[labels["insurance_hub_pricing_outcome"]] = float(result["value"][1])
+    return calls
 
 
 def validate_pricing_metrics(prometheus_port: int) -> None:
     service_name = "pricing-service"
-    operations = pricing_database_operations(prometheus_port)
-    failed_stage = pricing_failed_stage(operations)
-    successes = {
-        stage: value for (stage, outcome), value in operations.items() if outcome == "success"
-    }
-    # Two healthy quotes complete every stage; a query-stage outage also acquired once.
-    expected = {"acquire": 2 + (failed_stage == "query"), "query": 2, "decode": 2}
-    if successes != expected:
+    # Two healthy quotes succeed; the stopped database refuses the outage quote.
+    calls = pricing_dependency_calls(prometheus_port)
+    if calls != {"success": 2, "error": 1}:
         raise HarnessError(
-            f"pricing successful database stages are {successes}, expected {expected}"
+            f"pricing PostgreSQL calls are {calls}, expected two successes and one error"
         )
-    if failed_stage == "query":
-        validate_histogram_inventory(
-            prometheus_port,
-            "db_client_operation_duration_seconds",
-            service_name,
-            [
-                PRICING_QUERY_DIMENSIONS,
-                dict(PRICING_QUERY_DIMENSIONS, error_type="storage_unavailable"),
-            ],
-        )
-    else:
-        validate_histogram(
-            prometheus_port,
-            "db_client_operation_duration_seconds",
-            service_name,
-            PRICING_QUERY_DIMENSIONS,
-            DATABASE_HISTOGRAM_BOUNDS,
-        )
+    validate_histogram_inventory(
+        prometheus_port,
+        "insurance_hub_pricing_dependency_duration_seconds",
+        service_name,
+        [
+            {
+                "insurance_hub_pricing_dependency": "postgresql",
+                "insurance_hub_pricing_operation": "get_tariff",
+                "insurance_hub_pricing_outcome": outcome,
+            }
+            for outcome in ("success", "error")
+        ],
+    )
+    # The probe waits for readiness after restarting the database, so both end healthy.
+    readiness = metric_series(
+        prometheus_port,
+        "insurance_hub_pricing_dependency_ready",
+        service_name,
+        [
+            {"insurance_hub_pricing_dependency": dependency}
+            for dependency in ("gateway", "postgresql")
+        ],
+    )
+    if any(float(result["value"][1]) != 1 for result in readiness):
+        raise HarnessError("Pricing dependency readiness gauges are not one")
     validate_histogram(
         prometheus_port,
         "db_client_connection_wait_time_seconds",
@@ -1660,31 +1642,24 @@ def validate_pricing_diagnosis(
     """Prove the healthy tariff read, the outage stage and sentinel exclusion in every backend."""
     wait_json(
         f"http://127.0.0.1:{tempo_port}/api/traces/{SERVICE_TRACE_ID}",
-        lambda value: (
-            set(PRICING_STAGE_SPANS.values()) <= {span.get("name") for span in trace_spans(value)}
-        ),
+        lambda value: PRICING_CALL_SPAN in {span.get("name") for span in trace_spans(value)},
         "healthy pricing trace through the tariff read",
     )
-    failed_stage = pricing_failed_stage(pricing_database_operations(prometheus_port))
     failure_trace = wait_json(
         f"http://127.0.0.1:{tempo_port}/api/traces/{PRICING_FAILURE_TRACE_ID}",
-        lambda value: any(
-            span.get("name") == PRICING_STAGE_SPANS[failed_stage] for span in trace_spans(value)
-        ),
-        f"pricing outage trace with its failed {failed_stage} span",
+        lambda value: any(span.get("name") == PRICING_CALL_SPAN for span in trace_spans(value)),
+        "pricing outage trace with its failed PostgreSQL call span",
     )
     failed_spans = [
-        span
-        for span in trace_spans(failure_trace)
-        if span.get("name") == PRICING_STAGE_SPANS[failed_stage]
+        span for span in trace_spans(failure_trace) if span.get("name") == PRICING_CALL_SPAN
     ]
     if (
         len(failed_spans) != 1
         or failed_spans[0].get("status", {}).get("code") not in ("STATUS_CODE_ERROR", 2)
-        or span_attribute(failed_spans[0], "insurance_hub.pricing.database.stage") != failed_stage
-        or span_attribute(failed_spans[0], "error.type") != "storage_unavailable"
+        or span_attribute(failed_spans[0], "insurance_hub.pricing.outcome") != "error"
+        or span_attribute(failed_spans[0], "error.type") != "error"
     ):
-        raise HarnessError(f"pricing outage span does not identify the {failed_stage} stage")
+        raise HarnessError("pricing outage span does not identify the failed PostgreSQL call")
     if PRICING_SENSITIVE_SENTINEL in json.dumps(failure_trace):
         raise HarnessError("pricing outage trace exposed the synthetic sensitive sentinel")
 
@@ -1728,7 +1703,7 @@ def validate_pricing_diagnosis(
     )
     if status != 200 or PRICING_SENSITIVE_SENTINEL.encode() in body:
         raise HarnessError("pricing Prometheus labels exposed the synthetic sensitive sentinel")
-    print(f"pricing outage evidence: failed reader stage {failed_stage}, recovery succeeded")
+    print("pricing outage evidence: failed PostgreSQL call, recovery succeeded")
 
 
 def validate_document_metrics(prometheus_port: int) -> None:

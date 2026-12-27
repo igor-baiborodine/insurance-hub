@@ -301,8 +301,8 @@ Readiness requires the internal gateway connection and a Pricing reader access c
 covers only the process. Telemetry export never affects either probe. A refused or failed database
 connection returns HTTP 503 `service unavailable` (gRPC `UNAVAILABLE`); a hung database or an
 exhausted pool returns HTTP 504 (gRPC `DEADLINE_EXCEEDED`). Use the
-[observability runbook](observability-runbook.md#reader-symptoms) to identify the failed reader
-stage.
+[observability runbook](observability-runbook.md#reader-symptoms) to identify the failed PostgreSQL
+call.
 
 ## Stop conditions and recovery
 
@@ -391,9 +391,17 @@ to check roles, enrollment and Secret presence. For an authorized change use
 `resource-ensure` with `PRICING_RESOURCE_CONFIRM=ensure-<environment>-pricing-resources`.
 Ensure publishes missing managed Secrets before enabling roles. Retry using the same Secrets
 after a failure. An existing role without a recoverable Secret needs inspection before retry.
+`resource-ensure` also sets `statement_timeout = '6s'` on `go_pricing_reader`. The value sits
+above `DB_QUERY_TIMEOUT` (`5s`), so the service's own bound fires first, and below
+`REQUEST_TIMEOUT` (`8s`); the migrator and seeder stay bounded by the Job deadline.
+`resource-inspect` reports the role value as `statementTimeouts`. Rerun `resource-ensure` on an
+existing target to apply a changed value; it keeps the credentials.
+
 Use `resource-verify` to verify the enrolled role identities, CA, and denial of privileged
-SQL using the workload Secrets. Effective checks use a temporary loopback port-forward and
-local `psql`. Probe transactions roll back.
+SQL using the workload Secrets. It also requires the reader's `statement_timeout` on the role and
+in a reader session, and requires the server to cancel a statement that outlasts it (SQLSTATE
+`57014`). Effective checks use a temporary loopback port-forward and local `psql`. Probe
+transactions roll back.
 
 Set `PRICING_DATABASE_URL` from the reader Secret's `database-url` key. Mount the reader CA at
 `/etc/pricing-service/postgres/ca.crt`.

@@ -23,6 +23,7 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/config"
 	pricingpostgres "github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/postgres"
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/service"
+	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/telemetry"
 )
 
 func verifyReaderStartup(
@@ -138,6 +139,8 @@ func verifyTariffReader(
 		pool,
 		settings.Database.AcquireTimeout,
 		settings.Database.QueryTimeout,
+		nil,
+		nil,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -224,82 +227,108 @@ func verifyTariffReader(
 		},
 	)
 
-	t.Run("observed tariff reader separates decoded and invalid tariffs", func(t *testing.T) {
-		// given
-		metricReader := sdkmetric.NewManualReader()
-		meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-		defer func() { _ = meterProvider.Shutdown(context.Background()) }()
-		observer, observerErr := pricingpostgres.NewObserver(
-			pool,
-			tracenoop.NewTracerProvider(),
-			meterProvider,
-		)
-		if observerErr != nil {
-			t.Fatal(observerErr)
-		}
-		defer func() { _ = observer.Close() }()
-		observed, readerErr := pricingpostgres.NewReader(
-			pool,
-			settings.Database.AcquireTimeout,
-			settings.Database.QueryTimeout,
-			observer,
-		)
-		if readerErr != nil {
-			t.Fatal(readerErr)
-		}
-
-		// when
-		_, found, readErr := observed.GetTariff(ctx, "FAI")
-		_, _, unusableErr := observed.GetTariff(ctx, "UNUSABLE")
-		var collected metricdata.ResourceMetrics
-		collectErr := metricReader.Collect(context.Background(), &collected)
-
-		// then
-		if readErr != nil || !found ||
-			!errors.Is(unusableErr, application.ErrTariffInvalid) {
-			t.Fatalf("observed reads = (%t, %v), %v", found, readErr, unusableErr)
-		}
-		if collectErr != nil {
-			t.Fatal(collectErr)
-		}
-		got := map[string]int64{}
-		for _, scope := range collected.ScopeMetrics {
-			for _, measurement := range scope.Metrics {
-				if measurement.Name != "insurance_hub.pricing.database.operations" {
-					continue
-				}
-				for _, point := range measurement.Data.(metricdata.Sum[int64]).DataPoints {
-					stage, _ := point.Attributes.Value(
-						"insurance_hub.pricing.database.stage",
-					)
-					outcome, _ := point.Attributes.Value(
-						"insurance_hub.pricing.database.outcome",
-					)
-					got[stage.AsString()+"/"+outcome.AsString()] += point.Value
-				}
+	t.Run(
+		"observed tariff reader records bounded dependency and pool signals",
+		func(t *testing.T) {
+			// given
+			metricReader := sdkmetric.NewManualReader()
+			meterProvider := sdkmetric.NewMeterProvider(
+				sdkmetric.WithReader(metricReader),
+			)
+			defer func() { _ = meterProvider.Shutdown(context.Background()) }()
+			poolObserver, observerErr := pricingpostgres.NewPoolObserver(
+				pool,
+				meterProvider,
+			)
+			if observerErr != nil {
+				t.Fatal(observerErr)
 			}
-		}
-		want := map[string]int64{
-			"acquire/success":     2,
-			"query/success":       2,
-			"decode/success":      1,
-			"decode/invalid_data": 1,
-		}
-		if len(got) != len(want) {
-			t.Errorf("database operations = %v, want %v", got, want)
-		}
-		for key, count := range want {
-			if got[key] != count {
-				t.Errorf(
-					"database operation %s = %d, want %d",
-					key,
-					got[key],
-					count,
+			defer func() { _ = poolObserver.Close() }()
+			calls, callsErr := telemetry.NewDependencyObserver(
+				slog.New(
+					slog.DiscardHandler,
+				),
+				meterProvider,
+				tracenoop.NewTracerProvider(),
+			)
+			if callsErr != nil {
+				t.Fatal(callsErr)
+			}
+			observed, readerErr := pricingpostgres.NewReader(
+				pool,
+				settings.Database.AcquireTimeout,
+				settings.Database.QueryTimeout,
+				calls,
+				poolObserver,
+			)
+			if readerErr != nil {
+				t.Fatal(readerErr)
+			}
+
+			// when
+			_, found, readErr := observed.GetTariff(ctx, "FAI")
+			_, missingFound, missingErr := observed.GetTariff(ctx, "UNKNOWN")
+			_, _, unusableErr := observed.GetTariff(ctx, "UNUSABLE")
+			var collected metricdata.ResourceMetrics
+			collectErr := metricReader.Collect(context.Background(), &collected)
+
+			// then a missing tariff is a successful call and an unusable one is an error
+			if readErr != nil || !found || missingErr != nil || missingFound ||
+				!errors.Is(unusableErr, application.ErrTariffInvalid) {
+				t.Fatalf(
+					"observed reads = (%t, %v), (%t, %v), %v",
+					found, readErr, missingFound, missingErr, unusableErr,
 				)
 			}
-		}
-		assertNoReaderConnections(t, pool)
-	})
+			if collectErr != nil {
+				t.Fatal(collectErr)
+			}
+			got := map[string]int64{}
+			recorded := map[string]bool{}
+			for _, scope := range collected.ScopeMetrics {
+				for _, measurement := range scope.Metrics {
+					recorded[measurement.Name] = true
+					if measurement.Name != "insurance_hub.pricing.dependencies" {
+						continue
+					}
+					for _, point := range measurement.Data.(metricdata.Sum[int64]).DataPoints {
+						var labels []string
+						for _, attr := range point.Attributes.ToSlice() {
+							labels = append(
+								labels,
+								attr.Value.AsString(),
+							)
+						}
+						got[strings.Join(labels, "/")] += point.Value
+					}
+				}
+			}
+			want := map[string]int64{
+				"postgresql/get_tariff/success": 2,
+				"postgresql/get_tariff/error":   1,
+			}
+			if len(got) != len(want) || got["postgresql/get_tariff/success"] != 2 ||
+				got["postgresql/get_tariff/error"] != 1 {
+				t.Errorf("dependency calls = %v, want %v", got, want)
+			}
+			for _, name := range []string{
+				"insurance_hub.pricing.dependency.duration", "db.client.connection.count",
+				"db.client.connection.max", "db.client.connection.wait_time",
+			} {
+				if !recorded[name] {
+					t.Errorf("missing metric %q", name)
+				}
+			}
+			for _, name := range []string{
+				"insurance_hub.pricing.database.operations", "db.client.operation.duration",
+			} {
+				if recorded[name] {
+					t.Errorf("retired metric %q is still recorded", name)
+				}
+			}
+			assertNoReaderConnections(t, pool)
+		},
+	)
 
 	t.Run("production tariff reader never mixes a committed rule pair", func(t *testing.T) {
 		// given
