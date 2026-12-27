@@ -358,6 +358,11 @@ invoke them or require MongoDB credentials.
 
 #### Elasticsearch
 
+In QA, ECK issues the HTTP certificate from its self-signed CA. The manifest adds
+`qa-elasticsearch-es-http.qa-data.svc.cluster.local` to ECK's default names. Changing the names
+reissues only that certificate under the same CA, so clients that trust the stored `ca.crt` keep
+working. Local-dev serves plain HTTP.
+
 - `make es-deploy`
 - `make es-status`
 - **QA**: `make es-exporter-deploy`

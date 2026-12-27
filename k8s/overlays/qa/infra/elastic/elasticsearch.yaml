@@ -5,6 +5,11 @@ metadata:
   namespace: qa-data
 spec:
   version: 8.19.6
+  http:
+    tls:
+      selfSignedCertificate:
+        subjectAltNames:
+          - dns: qa-elasticsearch-es-http.qa-data.svc.cluster.local
   nodeSets:
     - name: master-data-ingest
       count: 2
