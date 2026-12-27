@@ -5,9 +5,6 @@ import _ "embed"
 //go:embed queries/acquire-administration-lock.sql
 var acquireAdministrationLockQuery string
 
-//go:embed queries/insert-pricing-schema-version.sql
-var recordMigrationVersionQuery string
-
 //go:embed queries/inspect-platform-marker.sql
 var inspectPlatformMarkerQuery string
 

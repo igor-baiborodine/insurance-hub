@@ -18,7 +18,13 @@ func Status(ctx context.Context, db *sql.DB, target Target) (string, error) {
 	return inspect(ctx, tx, target)
 }
 
-func inspect(ctx context.Context, tx *sql.Tx, target Target) (string, error) {
+// queryRower is satisfied by the read-only status transaction, the grant and seed transactions,
+// and the connection that holds Goose's session lock.
+type queryRower interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func inspect(ctx context.Context, tx queryRower, target Target) (string, error) {
 	if err := inspectPlatform(ctx, tx, target, databaseName, migratorRole); err != nil {
 		return "", err
 	}
@@ -27,7 +33,7 @@ func inspect(ctx context.Context, tx *sql.Tx, target Target) (string, error) {
 
 func inspectPlatform(
 	ctx context.Context,
-	tx *sql.Tx,
+	tx queryRower,
 	target Target,
 	effectiveRole, loginRole string,
 ) error {
@@ -57,7 +63,7 @@ func inspectPlatform(
 	return nil
 }
 
-func inspectSchema(ctx context.Context, tx *sql.Tx) (string, error) {
+func inspectSchema(ctx context.Context, tx queryRower) (string, error) {
 	var hasHistory, hasTariffObjects bool
 	if err := tx.QueryRowContext(ctx, inspectSchemaObjectsQuery).
 		Scan(&hasTariffObjects, &hasHistory); err != nil {
@@ -69,9 +75,9 @@ func inspectSchema(ctx context.Context, tx *sql.Tx) (string, error) {
 		}
 		return "uninitialized", nil
 	}
-	status, err := inspectHistory(ctx, tx)
-	if err != nil {
-		return "", err
+	status, err := inspectHistory(ctx, tx, hasTariffObjects)
+	if err != nil || status != AppliedStatus {
+		return status, err
 	}
 	if err := inspectPricing(ctx, tx); err != nil {
 		return "", err
@@ -79,7 +85,7 @@ func inspectSchema(ctx context.Context, tx *sql.Tx) (string, error) {
 	return status, nil
 }
 
-func inspectHistory(ctx context.Context, tx *sql.Tx) (string, error) {
+func inspectHistory(ctx context.Context, tx queryRower, hasTariffObjects bool) (string, error) {
 	var validHistory bool
 	if err := tx.QueryRowContext(ctx, inspectHistorySchemaQuery).
 		Scan(&validHistory); err != nil {
@@ -90,17 +96,17 @@ func inspectHistory(ctx context.Context, tx *sql.Tx) (string, error) {
 	}
 
 	var status string
-	if err := tx.QueryRowContext(ctx, inspectHistoryRowsQuery, schemaVersion).
+	if err := tx.QueryRowContext(ctx, inspectHistoryRowsQuery, hasTariffObjects).
 		Scan(&status); err != nil {
 		return "", databaseError("inspect Pricing migration history rows", err)
 	}
-	if status != AppliedStatus {
+	if status == "invalid" {
 		return "", &operationError{"unsupported Pricing migration history"}
 	}
 	return status, nil
 }
 
-func inspectPricing(ctx context.Context, tx *sql.Tx) error {
+func inspectPricing(ctx context.Context, tx queryRower) error {
 	var complete bool
 	if err := tx.QueryRowContext(ctx, inspectPricingSchemaQuery).Scan(&complete); err != nil {
 		return databaseError("inspect recorded Pricing schema", err)

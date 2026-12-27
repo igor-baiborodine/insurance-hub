@@ -10,7 +10,7 @@ BEGIN
         GRANT SELECT, INSERT, MAINTAIN
             ON public.tariff, public.base_price_rules, public.discount_markup_rule
             TO go_pricing_seeder;
-        GRANT SELECT ON public.pricing_schema_version TO go_pricing_seeder;
+        GRANT SELECT ON public.goose_db_version TO go_pricing_seeder;
     END IF;
 END;
 $grants$;
