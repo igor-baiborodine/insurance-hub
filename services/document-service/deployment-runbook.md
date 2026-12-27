@@ -56,9 +56,7 @@ make go-svc-deploy-smoke SVC_NAME=document
 ```
 
 The check rejects a shared QA activation of Document, an API owner that does not depend on its own
-release's initialization, and a placeholder or unpinned release. The one exception is the bundle
-prepared before Document declared initialization: one source and its API owner, with no
-prerequisite. The first initialized release replaces it. The check also verifies each
+release's initialization, and a placeholder or unpinned release. The check also verifies each
 `administration` overlay: one `<environment>-document-init` Job that runs only `/document-migrate`
 with the enrollment and migrator Secrets, and a NetworkPolicy that selects only the Job's Pods,
 admits no ingress and allows egress only to DNS and the environment's Document CNPG Pods on port
@@ -552,7 +550,13 @@ owns ordinary registration after the authorized handover.
 `document` owns both fresh and adopted tables/sequences/history. `go_document_migrator` is a
 NOINHERIT login that explicitly assumes `document`; `go_document_reader` has SELECT only.
 `go_document_writer` has INSERT plus sequence USAGE and no read, update, delete, DDL or owner
-membership. MinIO uses separate `document-reader` and `document-writer` identities. The writer is
+membership. `resource-ensure` sets `statement_timeout = '3s'` on the reader and the writer. The
+value sits above `DB_QUERY_TIMEOUT` (`2s`), so the service's own bound fires first, and below
+`REQUEST_TIMEOUT` (`4s`); the migrator stays bounded by the Job deadline. `resource-inspect`
+reports both role values as `postgres.statementTimeouts`, and `resource-verify` requires them on
+the roles and in a reader and a writer session, and requires the server to cancel a statement
+that outlasts them (SQLSTATE 57014). Rerun `resource-ensure` on an existing target to apply a
+changed value; it keeps the credentials. MinIO uses separate `document-reader` and `document-writer` identities. The writer is
 limited to PutObject, AbortMultipartUpload and ListMultipartUploadParts on `policies/*`. This same
 explicit interface creates the fixed jsreport `POLICY` Handlebars/chrome-pdf template only when it
 is absent; any existing content, engine or recipe difference blocks without replacement.

@@ -132,7 +132,7 @@
   "dashboard": {
     "application_selector": "service_name=\"policy-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 32,
+    "minimum_prometheus_targets": 41,
     "outcomes": {
       "common": {
         "availability": [
@@ -162,7 +162,10 @@
       },
       "dependencies": {
         "postgresql": [
-          "Database readiness"
+          "Database readiness",
+          "PostgreSQL call outcomes",
+          "PostgreSQL and pool latency",
+          "Database pool pressure"
         ]
       },
       "workers": {

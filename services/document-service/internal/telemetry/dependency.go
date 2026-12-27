@@ -19,14 +19,19 @@ const (
 	DependencyJSReport          = "jsreport"
 	DependencyResultSuccess     = "success"
 	DependencyResultFetchFailed = "fetch_failed"
+	ReadinessGateway            = "gateway"
+	ReadinessRegistration       = "registration"
 )
 
-// DependencyObserver records bounded dependency signals without request data.
+// DependencyObserver records bounded dependency signals without request data: each call's
+// outcome and duration, and the latest readiness result of each required dependency so an
+// operator can tell which boundary withdrew readiness.
 type DependencyObserver struct {
 	logger   *slog.Logger
 	tracer   trace.Tracer
 	requests metric.Int64Counter
 	duration metric.Float64Histogram
+	ready    metric.Int64Gauge
 }
 
 func NewDependencyObserver(
@@ -54,10 +59,38 @@ func NewDependencyObserver(
 	if err != nil {
 		return nil, errors.New("create dependency duration")
 	}
+	ready, err := meter.Int64Gauge(
+		"insurance_hub.document.dependency.ready",
+		metric.WithUnit("{dependency}"),
+	)
+	if err != nil {
+		return nil, errors.New("create dependency readiness gauge")
+	}
 	return &DependencyObserver{
 		logger: logger, tracer: tracerProvider.Tracer("insurance-hub/service"),
-		requests: requests, duration: duration,
+		requests: requests, duration: duration, ready: ready,
 	}, nil
+}
+
+// Record stores 1 when the dependency check passed and 0 otherwise, without error details.
+func (observer *DependencyObserver) Record(ctx context.Context, dependency string, err error) {
+	value := int64(1)
+	if err != nil {
+		value = 0
+	}
+	observer.ready.Record(ctx, value, metric.WithAttributes(attribute.String(
+		"insurance_hub.document.dependency",
+		boundedReadinessDependency(dependency),
+	)))
+}
+
+func boundedReadinessDependency(dependency string) string {
+	switch dependency {
+	case ReadinessGateway, DependencyPostgreSQL, DependencyObjectStore, ReadinessRegistration:
+		return dependency
+	default:
+		return "unknown"
+	}
 }
 
 type DependencyRequest struct {

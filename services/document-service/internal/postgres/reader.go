@@ -23,6 +23,7 @@ var hasObjectKeySQL string
 // Reader implements the application metadata port over the process-owned pool.
 type Reader struct {
 	pool                 readerPool
+	poolObserver         *PoolObserver
 	acquireTimeout       time.Duration
 	queryTimeout         time.Duration
 	maximumDocumentBytes int
@@ -50,9 +51,11 @@ var (
 	_ application.DocumentMetadataLookup = (*Reader)(nil)
 )
 
-// NewReader constructs a bounded read-only Document metadata adapter.
+// NewReader constructs a bounded read-only Document metadata adapter. The pool observer is
+// optional; without it the reader records no pool telemetry.
 func NewReader(
 	pool *pgxpool.Pool,
+	poolObserver *PoolObserver,
 	acquireTimeout time.Duration,
 	queryTimeout time.Duration,
 	maximumDocumentBytes int,
@@ -65,13 +68,18 @@ func NewReader(
 		maximumResponseBytes <= 0 {
 		return nil, errors.New("create PostgreSQL reader: limits must be positive")
 	}
-	return newReader(
+	reader, err := newReader(
 		pgxReaderPool{pool: pool},
 		acquireTimeout,
 		queryTimeout,
 		maximumDocumentBytes,
 		maximumResponseBytes,
 	)
+	if err != nil {
+		return nil, err
+	}
+	reader.poolObserver = poolObserver
+	return reader, nil
 }
 
 func newReader(
@@ -102,14 +110,10 @@ func (reader *Reader) FindByPolicyNumber(
 	ctx context.Context,
 	policyNumber string,
 ) ([]domain.StoredDocument, error) {
-	acquireCtx, cancelAcquire := context.WithTimeout(ctx, reader.acquireTimeout)
-	connection, err := reader.pool.Acquire(acquireCtx)
+	connection, err := reader.acquire(ctx)
 	if err != nil {
-		classified := classifyContext("acquire connection", acquireCtx, err)
-		cancelAcquire()
-		return nil, classified
+		return nil, err
 	}
-	cancelAcquire()
 	defer connection.Release()
 
 	queryCtx, cancelQuery := context.WithTimeout(ctx, reader.queryTimeout)
@@ -169,14 +173,10 @@ func (reader *Reader) HasObjectKey(
 	policyNumber string,
 	objectKey string,
 ) (bool, error) {
-	acquireCtx, cancelAcquire := context.WithTimeout(ctx, reader.acquireTimeout)
-	connection, err := reader.pool.Acquire(acquireCtx)
+	connection, err := reader.acquire(ctx)
 	if err != nil {
-		classified := classifyContext("acquire connection", acquireCtx, err)
-		cancelAcquire()
-		return false, classified
+		return false, err
 	}
-	cancelAcquire()
 	defer connection.Release()
 
 	queryCtx, cancelQuery := context.WithTimeout(ctx, reader.queryTimeout)
@@ -191,6 +191,19 @@ func (reader *Reader) HasObjectKey(
 		return false, classifyContext("check document key", queryCtx, err)
 	}
 	return recorded, nil
+}
+
+// acquire takes a pooled connection within the acquisition bound and records the wait.
+func (reader *Reader) acquire(ctx context.Context) (readerConnection, error) {
+	acquireCtx, cancel := context.WithTimeout(ctx, reader.acquireTimeout)
+	defer cancel()
+	started := time.Now()
+	connection, err := reader.pool.Acquire(acquireCtx)
+	reader.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	if err != nil {
+		return nil, classifyContext("acquire connection", acquireCtx, err)
+	}
+	return connection, nil
 }
 
 func classifyContext(operation string, operationCtx context.Context, err error) error {

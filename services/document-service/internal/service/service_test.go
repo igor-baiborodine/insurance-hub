@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -19,6 +20,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
@@ -36,12 +39,19 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 	// given
 	settings := testConfig()
 	deps := productionDependencies()
+	reader := sdkmetric.NewManualReader()
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return &recordingTelemetry{
+			meters: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+		}, nil
+	}
 	deps.newGeneration = func(
 		context.Context,
 		config.Events,
 		int,
 		*telemetry.DependencyObserver,
 		application.DocumentMetadataLookup,
+		metric.MeterProvider,
 	) (generationRuntime, error) {
 		t.Fatal("disabled mode constructed generation resources")
 		return nil, nil
@@ -75,6 +85,7 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		config.Database,
 		int,
 		int,
+		metric.MeterProvider,
 	) (documentMetadata, managedDependency, error) {
 		return metadataReaderFunc(func(
 			_ context.Context,
@@ -149,6 +160,15 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		http.StatusServiceUnavailable,
 	)
 	waitForHTTPStatus(t, client, "http://"+healthAddress+"/livez", http.StatusOK)
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	// The withdrawal stops at PostgreSQL, so the object store keeps its last healthy value.
+	readiness := dependencyReadiness(metrics)
+	if fmt.Sprint(readiness) != "map[gateway:1 object_store:1 postgresql:0]" {
+		t.Errorf("dependency readiness after the database withdrew = %v", readiness)
+	}
 	cancel()
 	select {
 	case err := <-runResult:
@@ -172,6 +192,82 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		startups[0]["http_address"] != httpAddress ||
 		startups[0]["health_address"] != healthAddress {
 		t.Errorf("startup records = %v", startups)
+	}
+}
+
+func TestRun_StartupFailuresNameTheDependency(t *testing.T) {
+	failure := errors.New("synthetic dependency failure")
+	for _, test := range []struct {
+		name           string
+		openErr        error
+		databasePasses int64
+		objectStoreErr error
+		objectPasses   int64
+		want           string
+	}{
+		{name: "PostgreSQL unreachable", openErr: failure, want: "open PostgreSQL"},
+		{name: "PostgreSQL check fails", want: "verify PostgreSQL"},
+		{
+			name: "PostgreSQL lost before readiness", databasePasses: 1, objectPasses: 2,
+			want: "verify PostgreSQL",
+		},
+		{
+			name: "MinIO client fails", databasePasses: 2, objectStoreErr: failure,
+			want: "initialize MinIO",
+		},
+		{name: "MinIO check fails", databasePasses: 2, want: "verify MinIO"},
+		{
+			name: "MinIO lost before readiness", databasePasses: 2, objectPasses: 1,
+			want: "verify MinIO",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			database := &checkLimitedDependency{
+				passes:  test.databasePasses,
+				failure: failure,
+			}
+			objectStore := &checkLimitedDependency{
+				passes:  test.objectPasses,
+				failure: failure,
+			}
+			deps := productionDependencies()
+			deps.newDatabase = func(
+				context.Context,
+				config.Database,
+				int,
+				int,
+				metric.MeterProvider,
+			) (documentMetadata, managedDependency, error) {
+				if test.openErr != nil {
+					return nil, nil, test.openErr
+				}
+				return metadataReaderFunc(nil), database, nil
+			}
+			deps.newObjectStore = func(
+				config.ObjectStore,
+				int,
+			) (application.ContentReader, managedDependency, error) {
+				if test.objectStoreErr != nil {
+					return nil, nil, test.objectStoreErr
+				}
+				return contentReaderFunc(nil), objectStore, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			// when
+			err := run(ctx, testConfig(), discardLogger(), deps)
+
+			// then the failure names the dependency, not the gateway connection
+			if err == nil ||
+				!strings.Contains(err.Error(), "run service: "+test.want+":") {
+				t.Fatalf("run error = %v, want %q", err, test.want)
+			}
+			if test.openErr == nil && !database.closed.Load() {
+				t.Error("PostgreSQL stayed open after the failed startup")
+			}
+		})
 	}
 }
 
@@ -203,6 +299,7 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 		config.Database,
 		int,
 		int,
+		metric.MeterProvider,
 	) (documentMetadata, managedDependency, error) {
 		return metadataReaderFunc(
 			func(context.Context, string) ([]domain.StoredDocument, error) {
@@ -330,6 +427,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 		config.Database,
 		int,
 		int,
+		metric.MeterProvider,
 	) (documentMetadata, managedDependency, error) {
 		return metadataReaderFunc(func(
 			context.Context,
@@ -356,6 +454,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 		int,
 		*telemetry.DependencyObserver,
 		application.DocumentMetadataLookup,
+		metric.MeterProvider,
 	) (generationRuntime, error) {
 		return generation, nil
 	}
@@ -422,9 +521,10 @@ func TestRunningService_ConfiguresExactWorkerCoordinatesAndClosesLifecycle(t *te
 		maximumBytes int,
 		gotObserver *telemetry.DependencyObserver,
 		gotLookup application.DocumentMetadataLookup,
+		gotMeterProvider metric.MeterProvider,
 	) (generationRuntime, error) {
 		if got.Group != "document-service" || maximumBytes != 8*1024*1024 ||
-			gotObserver != dependencyObserver || gotLookup == nil {
+			gotObserver != dependencyObserver || gotLookup == nil || gotMeterProvider == nil {
 			t.Fatalf("generation settings = (%+v, %d)", got, maximumBytes)
 		}
 		return generation, nil
@@ -454,7 +554,7 @@ func TestRunningService_ConfiguresExactWorkerCoordinatesAndClosesLifecycle(t *te
 	err = runtime.configureWorker(
 		context.Background(), settings, 8*1024*1024, discardLogger(), deps,
 		eventObserver, dependencyObserver, propagation.TraceContext{},
-		metadataReaderFunc(nil),
+		metadataReaderFunc(nil), metricnoop.NewMeterProvider(),
 	)
 	if err == nil {
 		err = runtime.worker.Preflight(context.Background())
@@ -498,6 +598,7 @@ func TestRunningService_WorkerConstructionFailureReleasesGeneration(t *testing.T
 		int,
 		*telemetry.DependencyObserver,
 		application.DocumentMetadataLookup,
+		metric.MeterProvider,
 	) (generationRuntime, error) {
 		return generation, nil
 	}
@@ -523,6 +624,7 @@ func TestRunningService_WorkerConstructionFailureReleasesGeneration(t *testing.T
 		dependencyObserver,
 		propagation.TraceContext{},
 		metadataReaderFunc(nil),
+		metricnoop.NewMeterProvider(),
 	)
 	shutdownErr := runtime.shutdown(time.Second, 100*time.Millisecond)
 
@@ -623,9 +725,15 @@ func newTestDependencyObserver(t *testing.T) *telemetry.DependencyObserver {
 	return observer
 }
 
-type recordingTelemetry struct{ shutdowns atomic.Int64 }
+type recordingTelemetry struct {
+	shutdowns atomic.Int64
+	meters    metric.MeterProvider
+}
 
-func (*recordingTelemetry) MeterProvider() metric.MeterProvider {
+func (provider *recordingTelemetry) MeterProvider() metric.MeterProvider {
+	if provider.meters != nil {
+		return provider.meters
+	}
 	return metricnoop.NewMeterProvider()
 }
 
@@ -645,6 +753,44 @@ func (provider *recordingTelemetry) Shutdown(context.Context) error {
 	provider.shutdowns.Add(1)
 	return nil
 }
+
+// dependencyReadiness returns the latest readiness gauge value per dependency name.
+func dependencyReadiness(metrics metricdata.ResourceMetrics) map[string]int64 {
+	readiness := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			gauge, ok := recorded.Data.(metricdata.Gauge[int64])
+			if recorded.Name != "insurance_hub.document.dependency.ready" || !ok {
+				continue
+			}
+			for _, point := range gauge.DataPoints {
+				dependency, _ := point.Attributes.Value(
+					"insurance_hub.document.dependency",
+				)
+				readiness[dependency.AsString()] = point.Value
+			}
+		}
+	}
+	return readiness
+}
+
+// checkLimitedDependency passes its first checks, then fails every later one, as a dependency
+// lost between its startup check and readiness would.
+type checkLimitedDependency struct {
+	passes  int64
+	calls   atomic.Int64
+	failure error
+	closed  atomic.Bool
+}
+
+func (dependency *checkLimitedDependency) Check(context.Context) error {
+	if dependency.calls.Add(1) > dependency.passes {
+		return dependency.failure
+	}
+	return nil
+}
+
+func (dependency *checkLimitedDependency) Close() { dependency.closed.Store(true) }
 
 type fakeManagedDependency struct {
 	ready   *atomic.Bool

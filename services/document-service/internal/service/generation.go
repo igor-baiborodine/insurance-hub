@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/config"
@@ -22,10 +23,11 @@ type generationRuntime interface {
 }
 
 type productionGeneration struct {
-	useCase  *application.GenerateDocument
-	renderer *jsreport.Client
-	uploader *objectstore.Writer
-	pool     *pgxpool.Pool
+	useCase      *application.GenerateDocument
+	renderer     *jsreport.Client
+	uploader     *objectstore.Writer
+	pool         *pgxpool.Pool
+	poolObserver *postgres.PoolObserver
 }
 
 func newProductionGeneration(
@@ -34,10 +36,12 @@ func newProductionGeneration(
 	maximumDocumentBytes int,
 	observer *telemetry.DependencyObserver,
 	lookup application.DocumentMetadataLookup,
+	meterProvider metric.MeterProvider,
 ) (generationRuntime, error) {
-	if observer == nil || lookup == nil {
+	if observer == nil || lookup == nil || meterProvider == nil {
 		return nil, errors.New(
-			"initialize document generation: dependency observer and lookup are required",
+			"initialize document generation: dependency observer, lookup and meter provider " +
+				"are required",
 		)
 	}
 	pool, err := postgres.OpenPool(ctx, settings.WriterDatabase)
@@ -50,8 +54,19 @@ func newProductionGeneration(
 			pool.Close()
 		}
 	}()
+	poolObserver, err := postgres.NewPoolObserver(pool, meterProvider, postgres.WriterPoolName)
+	if err != nil {
+		return nil, errors.New("initialize document generation: observe writer pool")
+	}
+	closePoolObserver := true
+	defer func() {
+		if closePoolObserver {
+			_ = poolObserver.Close()
+		}
+	}()
 	metadata, err := postgres.NewWriter(
 		pool,
+		poolObserver,
 		settings.WriterDatabase.AcquireTimeout,
 		settings.WriterDatabase.QueryTimeout,
 	)
@@ -85,9 +100,10 @@ func newProductionGeneration(
 		renderer.Close()
 		return nil, errors.New("initialize document generation: configure use case")
 	}
-	closePool = false
+	closePool, closePoolObserver = false, false
 	return &productionGeneration{
 		useCase: useCase, renderer: renderer, uploader: uploader, pool: pool,
+		poolObserver: poolObserver,
 	}, nil
 }
 
@@ -111,6 +127,7 @@ func (generation *productionGeneration) Close() {
 	}
 	generation.uploader.Close()
 	generation.renderer.Close()
+	_ = generation.poolObserver.Close()
 	generation.pool.Close()
 }
 

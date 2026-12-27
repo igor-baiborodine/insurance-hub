@@ -41,22 +41,30 @@ func (pool pgxWriterPool) Begin(ctx context.Context) (writerTransaction, error) 
 // Writer inserts object-backed Document metadata through the accepted sequence.
 type Writer struct {
 	pool           writerPool
+	poolObserver   *PoolObserver
 	acquireTimeout time.Duration
 	queryTimeout   time.Duration
 }
 
 var _ application.DocumentMetadataWriter = (*Writer)(nil)
 
-// NewWriter constructs a bounded metadata writer over its process-owned writer pool.
+// NewWriter constructs a bounded metadata writer over its process-owned writer pool. The pool
+// observer is optional; without it the writer records no pool telemetry.
 func NewWriter(
 	pool *pgxpool.Pool,
+	poolObserver *PoolObserver,
 	acquireTimeout time.Duration,
 	queryTimeout time.Duration,
 ) (*Writer, error) {
 	if pool == nil {
 		return nil, errors.New("create PostgreSQL writer: pool is required")
 	}
-	return newWriter(pgxWriterPool{pool: pool}, acquireTimeout, queryTimeout)
+	writer, err := newWriter(pgxWriterPool{pool: pool}, acquireTimeout, queryTimeout)
+	if err != nil {
+		return nil, err
+	}
+	writer.poolObserver = poolObserver
+	return writer, nil
 }
 
 func newWriter(
@@ -80,7 +88,9 @@ func (writer *Writer) InsertObjectKey(
 		return errors.New("insert policy document: identity and object key are required")
 	}
 	acquireCtx, cancelAcquire := context.WithTimeout(ctx, writer.acquireTimeout)
+	started := time.Now()
 	transaction, err := writer.pool.Begin(acquireCtx)
+	writer.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
 	if err != nil {
 		classified := classifyWriteFailure("begin transaction", acquireCtx, err)
 		cancelAcquire()

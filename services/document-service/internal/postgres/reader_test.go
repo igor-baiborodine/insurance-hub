@@ -127,6 +127,7 @@ func TestPoolAndReader_RejectInvalidDependencies(t *testing.T) {
 		// when
 		_, err := NewReader(
 			nil,
+			nil,
 			test.acquire,
 			test.query,
 			test.documentMaximum,

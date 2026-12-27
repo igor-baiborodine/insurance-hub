@@ -619,10 +619,10 @@ func loadEvents(
 func eventTargets(environment string) (string, string, bool) {
 	switch environment {
 	case "local-dev":
-		return "local-dev-kafka-kafka-bootstrap:9093",
+		return "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093",
 			"http://local-dev-jsreport.local-dev-all.svc.cluster.local:5488", true
 	case "qa":
-		return "qa-kafka-kafka-bootstrap.qa-data.svc:9093",
+		return "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093",
 			"http://qa-jsreport.qa-svc.svc.cluster.local:5488", true
 	default:
 		return "", "", false

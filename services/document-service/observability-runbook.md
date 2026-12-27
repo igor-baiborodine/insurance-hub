@@ -56,6 +56,18 @@ These signals do not prove exactly-once processing, backlog clearance or complet
 The final local-dev and QA desired states require `enabled=1`. Source validation does not activate a
 shared worker, and the first shared generation observation requires a separately authorized event.
 
+Readiness is recorded per evaluated check as `insurance_hub_document_dependency_ready` (1 or 0)
+with `insurance_hub_document_dependency` set to `gateway`, `postgresql`, `object_store` or
+`registration`; the **Database readiness** and **Object-store readiness** panels and the
+`registration ready` line of **Event worker state** chart them. A failed earlier check leaves
+the later gauges at their last value, so read them in that order. Both PostgreSQL pools report
+`db_client_connection_count` by `db_client_connection_state`, `db_client_connection_max`,
+`db_client_connection_wait_time_seconds` and `db_client_connection_timeouts_total`, labelled
+`db_client_connection_pool_name` `document-reader` or `document-writer`; **Database pool
+pressure** and **Database pool wait percentiles** chart them per pool. A rising wait with used
+connections at the maximum, or any acquisition timeout, means that pool is saturated rather than
+the database slow.
+
 Labels contain only fixed operations, stages, dependencies, transports, outcomes and event type.
 Do not query or retain request bodies, policy numbers, object keys, PDF bytes, event values,
 credentials, arbitrary errors or other business data. The limits in
@@ -265,6 +277,10 @@ Respond to alert families without changing thresholds to hide the symptom:
   dependencies and a representative trace;
 - generation/lookup: identify the fixed stage and dependency, preserve orphan/omission evidence,
   and do not infer retrievability from registration;
+- dependency readiness (`DocumentDatabaseNotReady`, `DocumentObjectStoreNotReady`): confirm
+  `/readyz` is 503 while `/livez` stays 200, read the readiness gauges in check order (gateway,
+  PostgreSQL, object store, registration) because a failed earlier check leaves the later ones
+  stale, then inspect that dependency's cluster or tenant, reader Secret, CA and NetworkPolicy;
 - worker failure/stall/commit: require enabled state, distinguish idle/in-flight/failed, preserve
   bounded offset and stage evidence, and account for possible replay;
 - resource/unavailable/restart: inspect the exact Pod, rollout, readiness, events and image identity

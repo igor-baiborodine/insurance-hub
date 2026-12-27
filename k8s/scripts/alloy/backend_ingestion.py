@@ -1776,7 +1776,9 @@ def validate_document_metrics(prometheus_port: int) -> None:
         ("jsreport", "generate_document", "error"): 1,
         ("object_store", "generate_document", "success"): 2,
         ("object_store", "generate_document", "error"): 1,
-        ("postgresql", "generate_document", "success"): 1,
+        # The existence check before each insert is a metadata call too: the successful
+        # registration checks and inserts, and the metadata failure checks before it fails.
+        ("postgresql", "generate_document", "success"): 3,
         ("postgresql", "generate_document", "error"): 1,
         ("postgresql", "find_documents", "success"): 1,
         ("object_store", "find_documents", "success"): 1,
@@ -1844,6 +1846,17 @@ def validate_document_metrics(prometheus_port: int) -> None:
         results = metric_series(prometheus_port, metric_name, service_name, worker_dimensions)
         if float(results[0]["value"][1]) != expected:
             raise HarnessError(f"{metric_name} is not {expected}")
+    readiness = metric_series(
+        prometheus_port,
+        f"{prefix}dependency_ready",
+        service_name,
+        [
+            {f"{prefix}dependency": dependency}
+            for dependency in ("gateway", "postgresql", "object_store", "registration")
+        ],
+    )
+    if any(float(result["value"][1]) != 1 for result in readiness):
+        raise HarnessError("Document dependency readiness gauges are not one")
     validate_runtime_metrics("document", prometheus_port)
 
 

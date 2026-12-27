@@ -299,7 +299,16 @@ The business HTTP, gRPC and management defaults are `127.0.0.1:8080`, `127.0.0.1
 only after the actual gRPC server is accepting the owned gateway connection and all listeners are
 serving. The owned same-process connection disables grpc-go channel idleness so an inactive but
 healthy gateway cannot become permanently unready. Each readiness request rechecks that the
-connection remains `READY` within `PROBE_TIMEOUT`; liveness stays independent of that dependency.
+connection remains `READY` within `PROBE_TIMEOUT`, then PostgreSQL, MinIO and, when enabled, the
+event worker; liveness stays independent of those dependencies. Each evaluated check records
+`insurance_hub.document.dependency.ready` (1 or 0) for `gateway`, `postgresql`, `object_store` or
+`registration`, so a withdrawal names the failing boundary. A failed startup check stops startup
+before readiness with an error that names PostgreSQL, MinIO or Kafka.
+
+The `go_document_reader` and `go_document_writer` roles also carry a server-side
+`statement_timeout` of `3s`, above `DB_QUERY_TIMEOUT` and below `REQUEST_TIMEOUT`, so it only
+catches a statement the service did not bound. Both pools report the `db.client.connection.*`
+metrics under `document-reader` and `document-writer`.
 
 An interrupt or `SIGTERM` withdraws readiness, stops new business HTTP admission and lets accepted
 HTTP handlers finish before closing the gateway connection. It then gracefully or forcibly stops

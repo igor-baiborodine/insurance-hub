@@ -72,6 +72,22 @@ def test_role_sql_preserves_owner_and_existing_credentials():
     assert "go_document_owner" not in sql
 
 
+def test_role_sql_sets_the_runtime_statement_timeouts():
+    # given
+    target = {"environment": "local-dev", "instanceID": "x", "clusterUID": "test"}
+
+    # when
+    sql = resources.role_sql({role: "a" * 64 for role in resources.ROLES}, set(), target)
+
+    # then the bound sits between the service's DB_QUERY_TIMEOUT (2s) and REQUEST_TIMEOUT (4s)
+    assert "ALTER ROLE go_document_reader SET statement_timeout = '3s'" in sql
+    assert "ALTER ROLE go_document_writer SET statement_timeout = '3s'" in sql
+    assert "ALTER ROLE go_document_migrator SET statement_timeout" not in sql
+    assert sql.index("CREATE ROLE go_document_writer") < sql.index(
+        "ALTER ROLE go_document_writer SET statement_timeout"
+    )
+
+
 def test_minio_foreign_policy_rejected_before_writes(tmp_path):
     # given
     tmp_path.chmod(0o700)
@@ -646,54 +662,86 @@ def test_wrong_explicit_target_rejected_before_contact(monkeypatch, variable, va
 )
 def test_verify_probes_tables_only_after_migration(monkeypatch, table, history_state, probed):
     # given an enrolled target before or after its initialization Job
-    state = {"table": table, "historyState": history_state, "roles": []}
-    ready = {"bucket": True, "user": True, "policy": True, "bound": True}
+    state = {"table": table, "historyState": history_state, "roles": [], **BOUNDED_RUNTIME}
     probes: list[str] = []
+    patch_verify_target(monkeypatch, state)
+    monkeypatch.setattr(resources, "verify_reader", lambda _connection: probes.append("reader"))
+    monkeypatch.setattr(resources, "verify_writer", lambda _connection: probes.append("writer"))
 
-    class Manager:
-        environment = "local-dev"
+    # when
+    resources.execute_action("verify", VerifyManager(), VerifyMinio(), VerifyJSReport())
 
-        def secret_name(self, component):
-            return component
+    # then the logins and the owner role are checked, and the tables only once migrated
+    assert probes == probed
 
-        def secret(self, name):
-            kind = name.removeprefix("minio-")
-            return {
-                "access-key": resources.MINIO_RESOURCES[kind][0].encode(),
-                "secret-key": b"synthetic",
-                "endpoint": b"http://minio",
-                "ca.crt": b"ca",
-            }
 
-        endpoint = "http://minio"
+BOUNDED_RUNTIME = {
+    "statementTimeouts": {"go_document_reader": "3s", "go_document_writer": "3s"},
+}
 
-        def connection(self, role, _password, _ca):
-            class Connection:
-                def __enter__(self):
-                    return lambda sql: "document" if "SET ROLE" in sql else role
 
-                def __exit__(self, *_args):
-                    return False
+class VerifyManager:
+    environment = "local-dev"
+    endpoint = "http://minio"
 
-            return Connection()
+    def __init__(self, session_timeout="3s", cancel_output=""):
+        self.session_timeout = session_timeout
+        self.cancel_output = cancel_output
+        self.sessions: list[str] = []
 
-    class Minio:
-        def inspect(self, _kind):
-            return ready
+    def secret_name(self, component):
+        return component
 
-        def trust(self):
-            return b"ca"
+    def secret(self, name):
+        kind = name.removeprefix("minio-")
+        return {
+            "access-key": resources.MINIO_RESOURCES[kind][0].encode(),
+            "secret-key": b"synthetic",
+            "endpoint": b"http://minio",
+            "ca.crt": b"ca",
+        }
 
-        def verify(self, *_args, **_kwargs):
-            pass
+    def connection(self, role, _password, _ca):
+        manager = self
 
-        def verify_writer(self, *_args, **_kwargs):
-            pass
+        class Connection:
+            def __enter__(self):
+                def execute(sql):
+                    if sql == "SHOW statement_timeout;":
+                        manager.sessions.append(role)
+                        return manager.session_timeout
+                    if sql == resources.SERVER_CANCEL_SQL:
+                        return manager.cancel_output
+                    return "document" if "SET ROLE" in sql else role
 
-    class JSReport:
-        def inspect(self):
-            return {"template": True}
+                return execute
 
+            def __exit__(self, *_args):
+                return False
+
+        return Connection()
+
+
+class VerifyMinio:
+    def inspect(self, _kind):
+        return {"bucket": True, "user": True, "policy": True, "bound": True}
+
+    def trust(self):
+        return b"ca"
+
+    def verify(self, *_args, **_kwargs):
+        pass
+
+    def verify_writer(self, *_args, **_kwargs):
+        pass
+
+
+class VerifyJSReport:
+    def inspect(self):
+        return {"template": True}
+
+
+def patch_verify_target(monkeypatch, state):
     monkeypatch.setattr(resources, "inventory", lambda _manager: state)
     monkeypatch.setattr(resources, "kafka_trust", lambda _manager: (b"ca", True))
     monkeypatch.setattr(
@@ -701,14 +749,47 @@ def test_verify_probes_tables_only_after_migration(monkeypatch, table, history_s
         "inputs",
         lambda *_args, **_kwargs: ({}, dict.fromkeys(resources.ROLES, "synthetic"), b"ca"),
     )
-    monkeypatch.setattr(resources, "verify_reader", lambda _connection: probes.append("reader"))
-    monkeypatch.setattr(resources, "verify_writer", lambda _connection: probes.append("writer"))
+
+
+def test_verify_checks_the_runtime_sessions_statement_timeout(monkeypatch):
+    # given a migrated target whose runtime roles carry the bound
+    state = {"table": True, "historyState": "version=2", "roles": [], **BOUNDED_RUNTIME}
+    patch_verify_target(monkeypatch, state)
+    monkeypatch.setattr(resources, "verify_reader", lambda _connection: None)
+    monkeypatch.setattr(resources, "verify_writer", lambda _connection: None)
+    manager = VerifyManager()
 
     # when
-    resources.execute_action("verify", Manager(), Minio(), JSReport())
+    resources.execute_action("verify", manager, VerifyMinio(), VerifyJSReport())
 
-    # then the logins and the owner role are checked, and the tables only once migrated
-    assert probes == probed
+    # then only the reader and writer sessions are checked; the migrator has the Job deadline
+    assert manager.sessions == ["go_document_reader", "go_document_writer"]
+
+
+@pytest.mark.parametrize(
+    ("timeouts", "session", "cancel_output", "message"),
+    [
+        ({"go_document_reader": "missing", "go_document_writer": "3s"}, "3s", "", "differs"),
+        ({"go_document_reader": "3s", "go_document_writer": "5s"}, "3s", "", "differs"),
+        (BOUNDED_RUNTIME["statementTimeouts"], "0", "", "session statement_timeout differs"),
+        (BOUNDED_RUNTIME["statementTimeouts"], "3s", "NOTICE", "unexpected statement_timeout"),
+    ],
+    ids=["removed", "changed", "not-applied-to-session", "not-enforced"],
+)
+def test_verify_requires_the_runtime_statement_timeouts(
+    monkeypatch, timeouts, session, cancel_output, message
+):
+    # given a runtime role whose server-side statement bound is missing, wrong or not enforced
+    state = {"table": True, "historyState": "version=2", "roles": [], "statementTimeouts": timeouts}
+    patch_verify_target(monkeypatch, state)
+    monkeypatch.setattr(resources, "verify_reader", lambda _connection: None)
+    monkeypatch.setattr(resources, "verify_writer", lambda _connection: None)
+
+    # when / then
+    with pytest.raises(resources.ResourceError, match=message):
+        resources.execute_action(
+            "verify", VerifyManager(session, cancel_output), VerifyMinio(), VerifyJSReport()
+        )
 
 
 def test_failed_child_cannot_leak_input(monkeypatch, capsys):

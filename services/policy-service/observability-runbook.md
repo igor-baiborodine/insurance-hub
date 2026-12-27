@@ -69,7 +69,7 @@ from the broker.
 | --- | --- | --- |
 | Requests | Request rate; Service error rate; Request latency percentiles | `PolicyServiceErrorRate`, `PolicyHighLatency` |
 | Providers | Upstream RPC outcomes; Upstream RPC latency percentiles | `PolicyUpstreamRPCFailure` |
-| PostgreSQL | Database readiness | `PolicyDatabaseNotReady` |
+| PostgreSQL | Database readiness; PostgreSQL call outcomes; PostgreSQL and pool latency; Database pool pressure | `PolicyDatabaseNotReady` |
 | Kafka publication | Event publication outcomes; Event publication latency percentiles; Kafka publisher readiness | `PolicyEventPublicationFailure`, `PolicyKafkaNotReady` |
 | Workload | Readiness and restarts; Pod CPU and memory; Go runtime | `PolicyUnavailable`, `PolicyUnexpectedRestart`, `PolicyResourcePressure`, `PolicyTelemetryMissing` |
 | Collection | Telemetry delivery health | `PolicyTelemetryDeliveryFailure`, `PolicyTelemetryBacklog` |

@@ -98,7 +98,7 @@ func newIntegrationGeneration(
 		t.Fatal(err)
 	}
 	t.Cleanup(uploader.Close)
-	metadata, err := postgres.NewWriter(pool, time.Second, 2*time.Second)
+	metadata, err := postgres.NewWriter(pool, nil, time.Second, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +114,7 @@ func newIntegrationGeneration(
 	t.Cleanup(readerPool.Close)
 	lookup, err := postgres.NewReader(
 		readerPool,
+		nil,
 		time.Second,
 		2*time.Second,
 		configured.MaximumDocumentBytes,

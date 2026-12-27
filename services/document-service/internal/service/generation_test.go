@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/config"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/telemetry"
 )
@@ -12,9 +14,11 @@ func TestNewProductionGeneration_RequiresDependencyObserverAndLookup(t *testing.
 	// when
 	missingObserver, observerErr := newProductionGeneration(
 		context.Background(), config.Events{}, 1, nil, metadataReaderFunc(nil),
+		metricnoop.NewMeterProvider(),
 	)
 	missingLookup, lookupErr := newProductionGeneration(
 		context.Background(), config.Events{}, 1, &telemetry.DependencyObserver{}, nil,
+		metricnoop.NewMeterProvider(),
 	)
 
 	// then

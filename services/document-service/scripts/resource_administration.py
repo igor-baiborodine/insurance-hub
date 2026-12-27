@@ -58,6 +58,27 @@ from scripts.python.process_runner import (  # noqa: E402
 SERVICE = Path(__file__).resolve().parents[1]
 ROLES = ("go_document_reader", "go_document_migrator", "go_document_writer")
 ROLE_COMPONENTS = ("reader", "migrator", "writer")
+# The runtime roles' server-side bound sits above DB_QUERY_TIMEOUT (2s), so the application bound
+# fires first, and below REQUEST_TIMEOUT (4s). It only catches a statement the service missed;
+# the migrator stays bounded by the Job deadline.
+RUNTIME_ROLES = (ROLES[0], ROLES[2])
+RUNTIME_STATEMENT_TIMEOUT = "3s"
+SERVER_CANCEL_SQL = (
+    "BEGIN; DO $$ DECLARE s text := '00000'; BEGIN BEGIN PERFORM pg_sleep(4); "
+    "EXCEPTION WHEN query_canceled THEN GET STACKED DIAGNOSTICS s=RETURNED_SQLSTATE; END; "
+    "IF s<>'57014' THEN RAISE EXCEPTION 'statement_timeout did not cancel the statement'; "
+    "END IF; END $$; ROLLBACK;"
+)
+
+
+def statement_timeout_sql(role: str) -> str:
+    return (
+        "SELECT coalesce((SELECT option_value FROM pg_options_to_table((SELECT setconfig "
+        "FROM pg_db_role_setting WHERE setdatabase = 0 AND setrole = (SELECT oid FROM pg_roles "
+        f"WHERE rolname = '{role}'))) WHERE option_name = 'statement_timeout'), 'missing');"
+    )
+
+
 ATTRIBUTES = {
     "rolcanlogin": True,
     "rolsuper": False,
@@ -224,6 +245,10 @@ def role_sql(passwords: dict[str, str], existing: set[str], target: dict) -> str
             statements.append(
                 f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD {literal(passwords[role])}"
             )
+    statements += [
+        f"ALTER ROLE {role} SET statement_timeout = '{RUNTIME_STATEMENT_TIMEOUT}'"
+        for role in RUNTIME_ROLES
+    ]
     statements += [
         "REVOKE ALL ON DATABASE document FROM PUBLIC",
         "REVOKE CONNECT ON DATABASE postgres,template1 FROM PUBLIC",
@@ -1186,6 +1211,9 @@ def inventory(manager: Kubernetes) -> dict:
         "historyState": history_state,
         "roles": [r["rolname"] for r in roles],
         "memberships": memberships,
+        "statementTimeouts": {
+            role: manager.admin(statement_timeout_sql(role)) for role in RUNTIME_ROLES
+        },
     }
 
 
@@ -1321,6 +1349,14 @@ def verify_writer(execute) -> None:
         require(not result, "unexpected writer probe output")
 
 
+def verify_statement_timeout(execute) -> None:
+    require(
+        execute("SHOW statement_timeout;") == RUNTIME_STATEMENT_TIMEOUT,
+        "runtime session statement_timeout differs",
+    )
+    require(not execute(SERVER_CANCEL_SQL), "unexpected statement_timeout probe output")
+
+
 def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSReport) -> None:
     state = inventory(manager)
     mstates = {kind: minio.inspect(kind) for kind in MINIO_RESOURCES}
@@ -1405,6 +1441,10 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
                 f"MinIO {kind} setup incomplete",
             )
         require(jstate == {"template": True}, "POLICY template setup incomplete")
+        require(
+            state["statementTimeouts"] == dict.fromkeys(RUNTIME_ROLES, RUNTIME_STATEMENT_TIMEOUT),
+            "Document runtime statement_timeout differs",
+        )
         for role in ROLES:
             with manager.connection(role, credentials[role], ca) as connection:
                 require(
@@ -1416,7 +1456,9 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
                         connection("SET ROLE document; SELECT current_user;") == "document",
                         "migrator owner membership failed",
                     )
-                elif state["historyState"] == "version=2":
+                    continue
+                verify_statement_timeout(connection)
+                if state["historyState"] == "version=2":
                     # The initialization Job migrates after the pre-Job check; probe tables only
                     # once migrated.
                     (verify_reader if role == ROLES[0] else verify_writer)(connection)

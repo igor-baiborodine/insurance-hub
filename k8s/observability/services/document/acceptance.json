@@ -108,6 +108,24 @@
       "recovery": "The last partial or failed lookup ages out of the five-minute window.",
       "response": "Separate metadata from object-store lookup, inspect omitted-document and dependency outcomes, and do not infer retrievability from registration alone."
     },
+    "DocumentDatabaseNotReady": {
+      "threshold": 1,
+      "comparison": "<",
+      "for": "2m",
+      "severity": "warning",
+      "suppression": "PostgreSQL readiness stays 1.",
+      "recovery": "PostgreSQL readiness returns to 1.",
+      "response": "Check the Document PostgreSQL cluster, the reader credentials and TLS; object-store and worker readiness are stale until recovery."
+    },
+    "DocumentObjectStoreNotReady": {
+      "threshold": 1,
+      "comparison": "<",
+      "for": "2m",
+      "severity": "warning",
+      "suppression": "Object-store readiness stays 1.",
+      "recovery": "Object-store readiness returns to 1.",
+      "response": "Check the Document MinIO tenant, the reader credentials and TLS; separate readiness from lookup and upload outcomes."
+    },
     "DocumentEventFailure": {
       "basis": "Document-local low-volume partial-effect contract; unlike Dashboard, a ten-event gate would hide one actionable failure",
       "threshold": 0,
