@@ -118,11 +118,11 @@ at least one nonzero character. `git-000000000000`, `unconfigured` and `developm
 templates. Image, deployment and runtime acceptance owners must replace them with the verified
 source-derived version, Pod or process identity and target environment. Wildcard binds are normalized to loopback for the
 process-owned gateway. Readiness requires the gateway channel, read-only visibility of the exact
-Elasticsearch index through the reader and, when the worker is enabled, the writer, and the
-worker's group assignment; liveness remains independent of Elasticsearch and an optional
-collector. Each evaluated check records `insurance_hub.dashboard.dependency.ready` (1 or 0) for
-`gateway`, `elasticsearch` or `registration`, so a withdrawal names the failing boundary. A failed
-earlier check leaves the later gauges at their last value.
+Elasticsearch index through the reader and, when the worker is enabled, the writer's `index`
+privilege on it and the worker's group assignment; liveness remains independent of Elasticsearch
+and an optional collector. Each evaluated check records `insurance_hub.dashboard.dependency.ready`
+(1 or 0) for `gateway`, `elasticsearch` or `registration`, so a withdrawal names the failing
+boundary. A failed earlier check leaves the later gauges at their last value.
 
 ## Development commands
 
