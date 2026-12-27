@@ -17,13 +17,18 @@ import (
 
 const storageCleanupBudget = 5 * time.Second
 
+// statementCreditBudget is the posting allowance for one statement credit: at most one account
+// lookup and one insert, each an in-cluster round trip well below a millisecond.
+const statementCreditBudget = 2 * time.Millisecond
+
 // TxBeginner starts transactions on the process-owned writer pool.
 type TxBeginner interface {
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
 
 // StoreSettings bounds every store operation. Each operation acquires its connection within
-// AcquireTimeout and runs, with its commit, within QueryTimeout.
+// AcquireTimeout and runs, with its commit, within QueryTimeout. Statement posting, whose work
+// grows with the statement, adds a fixed allowance per credit.
 type StoreSettings struct {
 	AcquireTimeout time.Duration
 	QueryTimeout   time.Duration
@@ -204,9 +209,12 @@ func (store *Store) StoreStatement(
 	statement application.BankStatement,
 	creationDate time.Time,
 ) (result application.StatementReceipt, resultErr error) {
-	resultErr = store.write(
+	budget := store.settings.QueryTimeout +
+		time.Duration(len(statement.Credits))*statementCreditBudget
+	resultErr = store.writeWithin(
 		ctx,
 		"store_statement",
+		budget,
 		func(ctx context.Context, queries *dbgen.Queries) error {
 			if err := queries.LockStatementSource(
 				ctx,
@@ -475,7 +483,7 @@ func (store *Store) readOnly(
 	return store.transaction(ctx, operation, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
-	}, "Payment read transaction", work)
+	}, "Payment read transaction", store.settings.QueryTimeout, work)
 }
 
 func (store *Store) write(
@@ -483,19 +491,29 @@ func (store *Store) write(
 	operation string,
 	work func(context.Context, *dbgen.Queries) error,
 ) error {
+	return store.writeWithin(ctx, operation, store.settings.QueryTimeout, work)
+}
+
+func (store *Store) writeWithin(
+	ctx context.Context,
+	operation string,
+	budget time.Duration,
+	work func(context.Context, *dbgen.Queries) error,
+) error {
 	return store.transaction(ctx, operation, pgx.TxOptions{
 		IsoLevel:   pgx.ReadCommitted,
 		AccessMode: pgx.ReadWrite,
-	}, "Payment write transaction", work)
+	}, "Payment write transaction", budget, work)
 }
 
 // transaction acquires a connection within the acquisition bound, then runs work and its commit
-// within the query bound. The rollback has its own budget, even after cancellation.
+// within budget. The rollback has its own budget, even after cancellation.
 func (store *Store) transaction(
 	ctx context.Context,
 	operation string,
 	options pgx.TxOptions,
 	name string,
+	budget time.Duration,
 	work func(context.Context, *dbgen.Queries) error,
 ) (resultErr error) {
 	ctx, finish := store.observe(ctx, operation)
@@ -517,7 +535,7 @@ func (store *Store) transaction(
 			)
 		}
 	}()
-	operationCtx, cancel := context.WithTimeout(ctx, store.settings.QueryTimeout)
+	operationCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	if err := work(operationCtx, dbgen.New(tx)); err != nil {
 		return err

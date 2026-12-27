@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -43,6 +44,11 @@ type stalledTx struct{ pgx.Tx }
 func (stalledTx) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
 	<-ctx.Done()
 	return errorRow{err: ctx.Err()}
+}
+
+func (stalledTx) Exec(ctx context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+	<-ctx.Done()
+	return pgconn.CommandTag{}, ctx.Err()
 }
 
 func (stalledTx) Rollback(context.Context) error { return nil }
@@ -157,6 +163,38 @@ func TestStore_SlowStatementTimesOutWithinTheQueryBound(t *testing.T) {
 	}
 	if fmt.Sprint(calls.calls) != "[postgresql resume_statement deadline_exceeded]" {
 		t.Errorf("observed calls = %v", calls.calls)
+	}
+}
+
+func TestStore_StatementPostingBudgetGrowsWithItsCredits(t *testing.T) {
+	// given a 20ms query bound, and a 2ms allowance per credit
+	store, err := postgres.NewStore(stalledPool{}, postgres.StoreSettings{
+		AcquireTimeout: time.Second, QueryTimeout: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(credits int) (time.Duration, error) {
+		statement := application.BankStatement{
+			Snapshot: application.StatementSnapshot{SourceName: "synthetic"},
+			Credits:  make([]application.StatementCredit, credits),
+		}
+		started := time.Now()
+		_, err := store.StoreStatement(t.Context(), statement, time.Now())
+		return time.Since(started), err
+	}
+
+	// when the importer posts an empty and a 100-credit statement against a stalled database
+	empty, emptyErr := post(0)
+	large, largeErr := post(100)
+
+	// then each stops at its own budget: 20ms, and 20ms plus 200ms
+	if !errors.Is(emptyErr, context.DeadlineExceeded) || empty > 150*time.Millisecond {
+		t.Errorf("empty statement = %v after %s, want the 20ms bound", emptyErr, empty)
+	}
+	if !errors.Is(largeErr, context.DeadlineExceeded) || large < 200*time.Millisecond ||
+		large > time.Second {
+		t.Errorf("100-credit statement = %v after %s, want about 220ms", largeErr, large)
 	}
 }
 

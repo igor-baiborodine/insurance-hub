@@ -245,7 +245,7 @@ do not repeat its supplied value.
 | `DB_MAX_CONNS` | `4` | Integer from 1 through 16; writer pool size. |
 | `DB_CONNECT_TIMEOUT` | `3s` | Positive duration bounding each connection attempt and the startup ping. |
 | `DB_ACQUIRE_TIMEOUT` | `1s` | Positive duration bounding the wait for a pooled connection, on the account API, the registration consumer and the statement importer alike. |
-| `DB_QUERY_TIMEOUT` | `1s` | Positive duration bounding the readiness query and each store operation with its commit. |
+| `DB_QUERY_TIMEOUT` | `1s` | Positive duration bounding the readiness query and each store operation with its commit. Statement posting adds 2 ms per credit, for its account lookups and credit inserts. |
 | `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | required | Fixed HTTP(S) origin and redacted credentials. |
 | `MINIO_BUCKET` | `payments-import` | Must select the fixed `payments-import` bucket. |
 | `MINIO_CA_FILE` | required for HTTPS | CA bundle used with hostname verification; insecure TLS is unavailable. |
