@@ -44,6 +44,28 @@ groups:
     labels:
       service: document-service
       severity: warning
+  - alert: DocumentDatabaseNotReady
+    annotations:
+      description: "The reached PostgreSQL readiness check remained unhealthy for two minutes."
+      runbook_action: "Confirm /readyz is 503 while /livez stays 200, then inspect the Document PostgreSQL cluster, the reader Secret, its CA and the NetworkPolicy; later readiness gauges are stale until PostgreSQL recovers."
+      summary: "Document cannot reach PostgreSQL"
+    expr: >-
+      min(insurance_hub_document_dependency_ready{service_name="document-service",insurance_hub_document_dependency="postgresql"}) < 1
+    for: 2m
+    labels:
+      service: document-service
+      severity: warning
+  - alert: DocumentObjectStoreNotReady
+    annotations:
+      description: "The reached object-store readiness check remained unhealthy for two minutes."
+      runbook_action: "Confirm /readyz is 503 while /livez stays 200, then inspect the Document MinIO tenant, the reader Secret and its CA; separate it from object-store lookup and upload outcomes."
+      summary: "Document cannot reach its object store"
+    expr: >-
+      min(insurance_hub_document_dependency_ready{service_name="document-service",insurance_hub_document_dependency="object_store"}) < 1
+    for: 2m
+    labels:
+      service: document-service
+      severity: warning
   - alert: DocumentEventFailure
     annotations:
       description: "The enabled registration worker completed at least one malformed, error, or cancelled event during the last five minutes."

@@ -277,6 +277,10 @@ Respond to alert families without changing thresholds to hide the symptom:
   dependencies and a representative trace;
 - generation/lookup: identify the fixed stage and dependency, preserve orphan/omission evidence,
   and do not infer retrievability from registration;
+- dependency readiness (`DocumentDatabaseNotReady`, `DocumentObjectStoreNotReady`): confirm
+  `/readyz` is 503 while `/livez` stays 200, read the readiness gauges in check order (gateway,
+  PostgreSQL, object store, registration) because a failed earlier check leaves the later ones
+  stale, then inspect that dependency's cluster or tenant, reader Secret, CA and NetworkPolicy;
 - worker failure/stall/commit: require enabled state, distinguish idle/in-flight/failed, preserve
   bounded offset and stage evidence, and account for possible replay;
 - resource/unavailable/restart: inspect the exact Pod, rollout, readiness, events and image identity

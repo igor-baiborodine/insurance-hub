@@ -21,6 +21,14 @@
         "insurance_hub_document_lookup_outcome=~\"partial|cancelled|deadline_exceeded|limit_exceeded|dependency_unavailable|internal_error\"",
         "> 0"
       ],
+      "DocumentDatabaseNotReady": [
+        "insurance_hub_document_dependency=\"postgresql\"",
+        "< 1"
+      ],
+      "DocumentObjectStoreNotReady": [
+        "insurance_hub_document_dependency=\"object_store\"",
+        "< 1"
+      ],
       "DocumentEventFailure": [
         "insurance_hub_document_event_worker_enabled",
         "insurance_hub_document_outcome=~\"malformed|exhausted|error|cancelled\"",
@@ -76,6 +84,8 @@
       "DocumentHighLatency": "5m",
       "DocumentGenerationStageFailure": null,
       "DocumentLookupFailure": null,
+      "DocumentDatabaseNotReady": "2m",
+      "DocumentObjectStoreNotReady": "2m",
       "DocumentEventFailure": null,
       "DocumentEventStalled": "2m",
       "DocumentEventWorkerFailed": "1m",
@@ -106,7 +116,14 @@
         "DocumentTelemetryBacklog",
         "DocumentUnexpectedRestart"
       ],
-      "dependencies": {},
+      "dependencies": {
+        "object_store": [
+          "DocumentObjectStoreNotReady"
+        ],
+        "postgresql": [
+          "DocumentDatabaseNotReady"
+        ]
+      },
       "workers": {
         "events": [
           "DocumentEventFailure",
