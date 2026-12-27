@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -531,6 +532,114 @@ func TestReadBoundedFile_RejectsOversizedCertificate(t *testing.T) {
 	}
 }
 
+func TestRun_RecordsDependencyReadiness(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = meterProvider.Shutdown(context.Background()) })
+	settings := testSettings(t)
+	settings.Events = config.Events{
+		Enabled:         true,
+		Brokers:         []string{"kafka.example:9093"},
+		Group:           "dashboard-service",
+		RegisteredTopic: "policy-registered",
+		CAFile:          writeTestCA(t),
+		Writer:          settings.Elasticsearch,
+	}
+	search := &fakeSearch{}
+	projection := &fakeProjectionRuntime{}
+	worker := &fakeEventWorker{}
+	deps := productionDependencies()
+	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
+		return &workerMetricTelemetryProvider{meterProvider: meterProvider}, nil
+	}
+	deps.newSearch = func(config.Elasticsearch, *time.Location) (salesReader, searchDependency, error) {
+		return search, search, nil
+	}
+	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+		return projection, nil
+	}
+	deps.newWorker = func(dashboardkafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+		return worker, nil
+	}
+	var listenerMu sync.Mutex
+	addresses := make([]string, 0, 3)
+	deps.listen = func(network, _ string) (net.Listener, error) {
+		listener, err := net.Listen(network, "127.0.0.1:0")
+		if err == nil {
+			listenerMu.Lock()
+			addresses = append(addresses, listener.Addr().String())
+			listenerMu.Unlock()
+		}
+		return listener, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, settings, slog.Default(), deps) }()
+	_, _, healthAddress := waitForAddresses(t, &listenerMu, &addresses)
+	client := &http.Client{Timeout: time.Second}
+	waitForStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusOK)
+	healthy := dependencyReadiness(t, reader)
+
+	// when the projection writer withdraws, then recovers and the worker withdraws
+	projection.failing.Store(true)
+	waitForStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusServiceUnavailable)
+	writerWithdrawn := dependencyReadiness(t, reader)
+	projection.failing.Store(false)
+	worker.failing.Store(true)
+	waitForStatus(t, client, "http://"+healthAddress+"/readyz", http.StatusServiceUnavailable)
+	workerWithdrawn := dependencyReadiness(t, reader)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	// then each withdrawal names its boundary; later checks keep their last value
+	for _, test := range []struct {
+		name string
+		got  map[string]int64
+		want string
+	}{
+		{"healthy", healthy, "map[elasticsearch:1 gateway:1 registration:1]"},
+		{"writer withdrawn", writerWithdrawn, "map[elasticsearch:0 gateway:1 registration:1]"},
+		{"worker withdrawn", workerWithdrawn, "map[elasticsearch:1 gateway:1 registration:0]"},
+	} {
+		if fmt.Sprint(test.got) != test.want {
+			t.Errorf(
+				"%s dependency readiness = %v, want %s",
+				test.name,
+				test.got,
+				test.want,
+			)
+		}
+	}
+}
+
+// dependencyReadiness returns the latest readiness gauge value per dependency name.
+func dependencyReadiness(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	readiness := map[string]int64{}
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			gauge, ok := recorded.Data.(metricdata.Gauge[int64])
+			if recorded.Name != "insurance_hub.dashboard.dependency.ready" || !ok {
+				continue
+			}
+			for _, point := range gauge.DataPoints {
+				dependency, _ := point.Attributes.Value(
+					"insurance_hub.dashboard.dependency",
+				)
+				readiness[dependency.AsString()] = point.Value
+			}
+		}
+	}
+	return readiness
+}
+
 type fakeSearch struct {
 	reads    atomic.Int64
 	checks   atomic.Int64
@@ -594,8 +703,9 @@ func (search *fakeSearch) Check(ctx context.Context) error {
 func (search *fakeSearch) CloseIdleConnections() { search.closed.Store(true) }
 
 type fakeProjectionRuntime struct {
-	checks atomic.Int64
-	closed atomic.Bool
+	checks  atomic.Int64
+	closed  atomic.Bool
+	failing atomic.Bool
 }
 
 func (*fakeProjectionRuntime) ProjectPolicy(context.Context, application.PolicyEvent) error {
@@ -607,6 +717,9 @@ func (projection *fakeProjectionRuntime) Check(ctx context.Context) error {
 		return err
 	}
 	projection.checks.Add(1)
+	if projection.failing.Load() {
+		return errors.New("private writer diagnostic")
+	}
 	return nil
 }
 
@@ -617,11 +730,17 @@ func (projection *fakeProjectionRuntime) CloseIdleConnections() {
 type fakeEventWorker struct {
 	started  atomic.Bool
 	shutdown atomic.Bool
+	failing  atomic.Bool
 }
 
 func (*fakeEventWorker) Preflight(ctx context.Context) error { return ctx.Err() }
 
-func (*fakeEventWorker) Check(ctx context.Context) error { return ctx.Err() }
+func (worker *fakeEventWorker) Check(ctx context.Context) error {
+	if worker.failing.Load() {
+		return errors.New("private worker diagnostic")
+	}
+	return ctx.Err()
+}
 
 func (worker *fakeEventWorker) Run(ctx context.Context) error {
 	worker.started.Store(true)
