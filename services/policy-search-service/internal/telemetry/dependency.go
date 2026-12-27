@@ -109,7 +109,7 @@ func (observer *DependencyObserver) StartElasticsearch(
 ) (context.Context, *DependencyRequest) {
 	ctx, span := observer.tracer.Start(
 		ctx,
-		"Elasticsearch "+string(operation),
+		DependencyElasticsearch+" "+string(operation),
 		trace.WithSpanKind(trace.SpanKindClient),
 	)
 	return ctx, &DependencyRequest{
