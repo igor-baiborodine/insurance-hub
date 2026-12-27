@@ -478,6 +478,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
                 "secret": {
                     "secretName": writer_secret,
                     "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                    "defaultMode": 292,
                 },
             },
             {
@@ -485,7 +486,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
                 "secret": {
                     "secretName": minio_secret,
                     "items": [{"key": "ca.crt", "path": "ca.crt"}],
-                    "defaultMode": 420,
+                    "defaultMode": 292,
                 },
             },
             {
@@ -536,10 +537,11 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
     expected_data.update(
         {
             "KAFKA_BROKERS": (
-                "local-dev-kafka-kafka-bootstrap:9093"
+                "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093"
                 if environment == "local-dev"
-                else "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
+                else "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093"
             ),
+            "KAFKA_GROUP": "payment-service",
             "KAFKA_REGISTERED_TOPIC": "policy-registered",
             "KAFKA_CA_FILE": f"{KAFKA_CA_DIRECTORY}/ca.crt",
         }

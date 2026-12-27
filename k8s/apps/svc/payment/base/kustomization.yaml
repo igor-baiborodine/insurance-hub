@@ -44,5 +44,6 @@ configMapGenerator:
       - MINIO_FETCH_TIMEOUT=3s
       - EVENT_WORKERS_ENABLED=true
       - STATEMENT_IMPORTS_ENABLED=true
+      - KAFKA_GROUP=payment-service
       - KAFKA_REGISTERED_TOPIC=policy-registered
       - KAFKA_CA_FILE=/etc/payment-service/kafka/ca.crt

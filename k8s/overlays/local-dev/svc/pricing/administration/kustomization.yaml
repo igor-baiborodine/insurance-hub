@@ -18,3 +18,7 @@ patches:
     target:
       kind: Job
       name: pricing-init
+  - path: network-policy-patch.yaml
+    target:
+      kind: NetworkPolicy
+      name: pricing-init

@@ -30,10 +30,10 @@ spec:
                   key: password
           volumeMounts:
             - name: elasticsearch-ca
-              mountPath: /etc/policy-search/elasticsearch
+              mountPath: /etc/policy-search-service/elasticsearch
               readOnly: true
             - name: kafka-ca
-              mountPath: /etc/policy-search/kafka
+              mountPath: /etc/policy-search-service/kafka
               readOnly: true
       volumes:
         - name: elasticsearch-ca

@@ -590,6 +590,7 @@ def validate_go_environment(
                 "secret": {
                     "secretName": secret_name,
                     "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                    "defaultMode": 292,
                 },
             }
         ],

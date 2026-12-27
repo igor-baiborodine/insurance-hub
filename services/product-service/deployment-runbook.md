@@ -40,7 +40,7 @@ the selected environment. Merging repository changes does not authorize manual c
 | Reader, migrator, seeder, target marker, and workload Secrets | Product module `resource-*` targets; explicit environment coordinates and administrative cluster access required |
 | Schema/history | `/product-migrate`; the migrator login may `SET ROLE product`, while the API and seeder cannot |
 | Base catalog | `/product-seed` with the packaged `/usr/share/insurance-hub/product/catalogs/base.json`; insert-only and non-production enrollment required |
-| Initialization Job | Product administration overlay; migration init container then seed container, separate credentials, 300-second deadline, no TTL |
+| Initialization Job | Product administration overlay; migration init container then seed container, separate credentials, 300-second deadline, no TTL; its NetworkPolicy admits no ingress and allows egress only to DNS and the Product CNPG Pods on port 5432 |
 | API | Stable local/QA Go Product owner; reader Secret only |
 | QA release tuple | **Go Service Release**; immutable Product source, exact image digest, release-specific prerequisite, and stable API dependency |
 | QA release owner | `./releases/product/release.yaml` in `k8s/flux/qa/kustomization.yaml`; exact source, initialization prerequisite, and stable API owner |

@@ -28,6 +28,7 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+            defaultMode: 292
         - name: kafka-ca
           secret:
             secretName: local-dev-policy-kafka-ca

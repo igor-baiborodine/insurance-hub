@@ -311,7 +311,7 @@ make go-svc-deploy-verify SVC_NAME=dashboard
 QA preflight and verification require `qa-dashboard-elasticsearch-reader-creds` with only the exact
 reader username/password and `qa-dashboard-elasticsearch-ca` with only `ca.crt`. The latter must
 equal the `ca.crt` value in `qa-data/qa-elasticsearch-es-http-certs-public`. The workload verifies
-`qa-elasticsearch-es-http.qa-data.svc` with TLS 1.2 or newer; no insecure or server-name override is
+`qa-elasticsearch-es-http.qa-data.svc.cluster.local` with TLS 1.2 or newer; no insecure or server-name override is
 supported.
 
 Status requires `qa-dashboard-api` to be Ready at the configuration revision, the bundle image to

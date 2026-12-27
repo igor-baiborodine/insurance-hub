@@ -23,7 +23,7 @@ configMapGenerator:
       - SERVICE_VERSION=${PAYMENT_SERVICE_VERSION}
       - MINIO_CA_FILE=/etc/payment-service/minio/ca.crt
       - STATEMENT_IMPORT_INTERVAL=8h
-      - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
+      - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093
 patches:
   - path: deployment-patch.yaml
     target:

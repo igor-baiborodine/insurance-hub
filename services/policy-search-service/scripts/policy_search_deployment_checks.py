@@ -325,7 +325,7 @@ def validate_render(
     }
     kafka_mount = {
         "name": "kafka-ca",
-        "mountPath": "/etc/policy-search/kafka",
+        "mountPath": "/etc/policy-search-service/kafka",
         "readOnly": True,
     }
     if environment == "local-dev":
@@ -351,7 +351,7 @@ def validate_render(
         expected_mounts = [
             {
                 "name": "elasticsearch-ca",
-                "mountPath": "/etc/policy-search/elasticsearch",
+                "mountPath": "/etc/policy-search-service/elasticsearch",
                 "readOnly": True,
             }
         ]
@@ -482,14 +482,14 @@ def validate_render(
         "EVENT_WORKERS_ENABLED": "true",
         "PROBE_TIMEOUT": "2s",
         "KAFKA_BROKERS": (
-            "local-dev-kafka-kafka-bootstrap:9093"
+            "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093"
             if environment == "local-dev"
-            else "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
+            else "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093"
         ),
         "KAFKA_GROUP": "policy-search-service",
         "KAFKA_REGISTERED_TOPIC": "policy-registered",
         "KAFKA_TERMINATED_TOPIC": "policy-terminated",
-        "KAFKA_CA_FILE": "/etc/policy-search/kafka/ca.crt",
+        "KAFKA_CA_FILE": "/etc/policy-search-service/kafka/ca.crt",
     }
     require(
         all(data.get(key) == value for key, value in required_data.items()),
@@ -530,7 +530,7 @@ def validate_render(
         require(
             data.get("OTEL_ENABLED") == "false"
             and data.get("ELASTICSEARCH_URL")
-            == "http://local-dev-elasticsearch-es-http.local-dev-all.svc:9200"
+            == "http://local-dev-elasticsearch-es-http.local-dev-all.svc.cluster.local:9200"
             and "ELASTICSEARCH_CA_FILE" not in data,
             "local dependency configuration differs",
         )
@@ -542,8 +542,10 @@ def validate_render(
             "QA telemetry identity differs",
         )
         require(
-            data.get("ELASTICSEARCH_URL") == "https://qa-elasticsearch-es-http.qa-data.svc:9200"
-            and data.get("ELASTICSEARCH_CA_FILE") == "/etc/policy-search/elasticsearch/ca.crt",
+            data.get("ELASTICSEARCH_URL")
+            == "https://qa-elasticsearch-es-http.qa-data.svc.cluster.local:9200"
+            and data.get("ELASTICSEARCH_CA_FILE")
+            == "/etc/policy-search-service/elasticsearch/ca.crt",
             "QA dependency configuration differs",
         )
     encoded_items = json.dumps(items).lower()

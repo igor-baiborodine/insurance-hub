@@ -319,8 +319,8 @@ anything else.
 
 ### Registration progress and held records
 
-For normal service operation, set `EVENT_WORKERS_ENABLED=true` and leave `KAFKA_GROUP` unset
-to select `payment-service`. Preflight requires the topic and no active group member. The
+For normal service operation, the base sets `EVENT_WORKERS_ENABLED=true` and
+`KAFKA_GROUP=payment-service`, the only accepted group. Preflight requires the topic and no active group member. The
 group needs no prepared progress: without a committed position, with one below the log start, or
 with one beyond the log end that carries no leader epoch, the worker starts from the earliest
 retained offset and logs one fixed `kafka offset reset to earliest` warning for a reset. Replayed

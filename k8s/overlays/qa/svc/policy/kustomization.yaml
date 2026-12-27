@@ -23,7 +23,7 @@ configMapGenerator:
       - SERVICE_VERSION=${POLICY_SERVICE_VERSION}
       - PRODUCT_GRPC_TARGET=qa-product-api.qa-svc.svc.cluster.local:9090
       - PRICING_GRPC_TARGET=qa-pricing-api.qa-svc.svc.cluster.local:9090
-      - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
+      - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093
 patches:
   - path: deployment-patch.yaml
     target:

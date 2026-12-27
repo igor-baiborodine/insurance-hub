@@ -486,7 +486,7 @@ Separate the causes:
   resumes on its own after recovery.
 - **Broker loss.** `kafka` readiness is 0 (`PolicyKafkaNotReady`) or publications end `error`
   (`PolicyEventPublicationFailure`). Check broker availability, the bootstrap address
-  `qa-kafka-kafka-bootstrap.qa-data.svc:9093` and the mounted CA described in
+  `qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093` and the mounted CA described in
   [Kafka producer access](deployment-runbook.md#kafka-producer-access). Keep pending intents intact.
 - **Neither.** Both gauges are 1 and no publication errors appear. Count pending intents with a
   read-only query that returns no keys or payloads. Run it only with authorization for a read-only

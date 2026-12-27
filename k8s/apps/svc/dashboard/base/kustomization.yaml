@@ -42,5 +42,5 @@ configMapGenerator:
       - EVENT_WORKERS_ENABLED=true
       - KAFKA_GROUP=dashboard-service
       - KAFKA_REGISTERED_TOPIC=policy-registered
-      - KAFKA_CA_FILE=/etc/dashboard/kafka/ca.crt
+      - KAFKA_CA_FILE=/etc/dashboard-service/kafka/ca.crt
       - SALES_TRENDS_TIME_ZONE=GMT

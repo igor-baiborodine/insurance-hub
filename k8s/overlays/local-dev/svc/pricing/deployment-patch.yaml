@@ -25,3 +25,4 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+            defaultMode: 292

@@ -18,3 +18,7 @@ patches:
     target:
       kind: Job
       name: product-init
+  - path: network-policy-patch.yaml
+    target:
+      kind: NetworkPolicy
+      name: product-init

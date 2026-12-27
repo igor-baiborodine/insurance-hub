@@ -30,10 +30,10 @@ spec:
                   key: password
           volumeMounts:
             - name: elasticsearch-ca
-              mountPath: /etc/dashboard/elasticsearch
+              mountPath: /etc/dashboard-service/elasticsearch
               readOnly: true
             - name: kafka-ca
-              mountPath: /etc/dashboard/kafka
+              mountPath: /etc/dashboard-service/kafka
               readOnly: true
       volumes:
         - name: elasticsearch-ca

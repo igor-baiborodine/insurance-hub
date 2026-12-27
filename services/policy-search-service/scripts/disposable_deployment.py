@@ -121,6 +121,8 @@ def render(
     config["data"].update(
         {
             "ELASTICSEARCH_INDEX": "policy-views",
+            # The owned Kafka fixture serves this bootstrap only inside the smoke namespace.
+            "KAFKA_BROKERS": "local-dev-kafka-kafka-bootstrap:9093",
             "KAFKA_GROUP": "policy-search-service",
             "KAFKA_REGISTERED_TOPIC": REGISTERED_TOPIC,
             "KAFKA_TERMINATED_TOPIC": TERMINATED_TOPIC,

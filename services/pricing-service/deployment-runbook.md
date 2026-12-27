@@ -91,7 +91,8 @@ semantic and source tags, and resolves the registry digest before calling
 before it writes anything. It records the immutable digest and the runtime version
 `git-<first 12 hex of the image source>` in `k8s/flux/qa/releases/pricing/release.yaml`. Its
 initialization owner runs the target-guarded migrator first and seeder second with
-`backoffLimit: 0`, bounded deadlines and retained failure evidence. Inspect a failed Job and
+`backoffLimit: 0`, bounded deadlines and retained failure evidence. Its NetworkPolicy admits no
+ingress and allows egress only to DNS and the Pricing CNPG Pods on port 5432. Inspect a failed Job and
 prepare an explicit next attempt; do not delete or automatically retry it. The stable API owner
 depends on that exact successful attempt.
 

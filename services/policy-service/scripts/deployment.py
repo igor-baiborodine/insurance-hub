@@ -455,6 +455,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
                 "secret": {
                     "secretName": writer_secret,
                     "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                    "defaultMode": 292,
                 },
             },
             {
@@ -501,9 +502,9 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         {
             "EVENT_PUBLISHER_ENABLED": "true",
             "KAFKA_BROKERS": (
-                "local-dev-kafka-kafka-bootstrap:9093"
+                "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093"
                 if environment == "local-dev"
-                else "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
+                else "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093"
             ),
             "KAFKA_REGISTERED_TOPIC": "policy-registered",
             "KAFKA_TERMINATED_TOPIC": "policy-terminated",
