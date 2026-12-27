@@ -435,9 +435,10 @@ rollback under the writer login.
 ### Refusals and retry
 
 - The migrator refuses a mismatched enrollment, a partial or incompatible schema, or invalid
-  history in `public.policy_schema_version`. It creates the schema, records its version and
-  applies the writer grants in one transaction, so a refused or failed Job changes no schema, data
-  or history. The failed Job is retained; read its logs, fix the reported cause and redeploy.
+  history in goose's `public.goose_db_version`. It checks these under goose's session lock before
+  goose creates its history, so a refused Job changes no schema, data or history. A failed
+  migration rolls back its transaction; the writer grants are applied afterwards and again on
+  every rerun. The failed Job is retained; read its logs, fix the reported cause and redeploy.
   Never repair history by hand.
 - An interrupted ensure has already published its Secrets. Rerun it: it reuses those credentials
   and refuses a role that exists without its Secret. Inspect before acting on any other drift.
