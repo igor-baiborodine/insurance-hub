@@ -34,13 +34,15 @@ def run(argv, *, input_text=None, env=None, timeout=45):
 
 
 def test_deployment_ca_contract() -> None:
-    deployment = (ROOT / "k8s/apps/svc/product/base/deployment.yaml").read_text()
-    match = re.search(r"- name: postgres-ca\n\s+mountPath: (\S+)", deployment)
-    check(match is not None, "Product Deployment has no postgres-ca mount")
-    check(
-        reader.CA_MOUNT == f"{match.group(1)}/ca.crt",
-        "reader URL CA path differs from the Product Deployment mount",
-    )
+    # The environment overlays own the reader Secret volume and its mount.
+    for environment in ("local-dev", "qa"):
+        patch_file = ROOT / f"k8s/overlays/{environment}/svc/product/deployment-patch.yaml"
+        match = re.search(r"- name: postgres-ca\n\s+mountPath: (\S+)", patch_file.read_text())
+        check(match is not None, f"{environment} Product Deployment has no postgres-ca mount")
+        check(
+            reader.CA_MOUNT == f"{match.group(1)}/ca.crt",
+            f"reader URL CA path differs from the {environment} Product Deployment mount",
+        )
 
 
 def test_forward_cleanup() -> None:
