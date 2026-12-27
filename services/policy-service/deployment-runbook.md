@@ -113,8 +113,8 @@ QA is owned by Policy's release bundle, `k8s/flux/qa/releases/policy/release.yam
 an initialization owner `qa-policy-init-<identity>-a<attempt>` for
 `./k8s/overlays/qa/svc/policy/administration`. The owner runs the target-guarded migrator with
 `backoffLimit: 0` under the Job egress policy. The stable `qa-policy-api` owner for
-`./k8s/overlays/qa/svc/policy` depends on that exact attempt, and earlier sources and
-initialization owners stay in the bundle. Both owners pin the image as
+`./k8s/overlays/qa/svc/policy` depends on that exact attempt. Each release replaces the previous
+source and initialization owner, and Flux prunes their Job. Both owners pin the image as
 `<registry>:<version>@<digest>` with pull policy `IfNotPresent`. Merging a change to `main` does
 not change QA; only a new bundle does. Every bundle document records two revisions:
 
@@ -240,7 +240,7 @@ Require all of the following before proposing the bundle:
 - the asset hash matches the migration at `source_commit`;
 - `POLICY_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
 - `qa-policy-api` depends on the new initialization owner;
-- earlier sources and initialization owners remain byte-equivalent.
+- the bundle holds only the new source, its initialization owner and `qa-policy-api`.
 
 Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
 authorized QA activation. After Flux applies it, the new initialization Job reruns against the

@@ -400,37 +400,33 @@ def test_dashboard_release_uses_the_no_initialization_path(tmp_path: Path) -> No
     assert overlay.read_bytes() == before
 
 
-def test_prepare_retains_prior_release_prerequisites_and_replaces_only_api(
-    tmp_path: Path,
-) -> None:
-    # given
+def test_prepare_replaces_the_previous_release_with_only_the_new_one(tmp_path: Path) -> None:
+    # given an initialized bundle from an earlier release
     create_service(tmp_path, "claims", environment="staging", initialization=True)
     [bundle] = release.prepare_release(
         tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
     )
-    initial = list(yaml.safe_load_all(bundle.read_text()))
-    initial_source, initial_prerequisite, initial_api = initial
+    initial_source, initial_prerequisite, initial_api = yaml.safe_load_all(bundle.read_text())
 
     # when
     release.prepare_release(
         tmp_path, "claims", REPOSITORY, "1.2.4", NEXT_SOURCE_COMMIT, IMAGE_DIGEST
     )
 
-    # then
-    documents = list(yaml.safe_load_all(bundle.read_text()))
-    assert len(documents) == 5
-    assert documents[:2] == [initial_source, initial_prerequisite]
-    assert documents[-1]["metadata"]["name"] == initial_api["metadata"]["name"]
-    assert documents[-1] != initial_api
-    assert documents[-1]["spec"]["dependsOn"] == [{"name": documents[-2]["metadata"]["name"]}]
+    # then only the new release remains, so Flux prunes the earlier owners and their Job
+    source, prerequisite, api = yaml.safe_load_all(bundle.read_text())
+    assert source["metadata"]["name"] != initial_source["metadata"]["name"]
+    assert prerequisite["metadata"]["name"] != initial_prerequisite["metadata"]["name"]
+    assert api["metadata"]["name"] == initial_api["metadata"]["name"]
+    assert api["spec"]["dependsOn"] == [{"name": prerequisite["metadata"]["name"]}]
     assert {
         item["metadata"]["annotations"]["insurance-hub.io/source-revision"]
-        for item in documents[:-1]
-    } == {SOURCE_COMMIT, NEXT_SOURCE_COMMIT}
+        for item in (source, prerequisite, api)
+    } == {NEXT_SOURCE_COMMIT}
 
 
-def test_prepare_retains_failed_attempt_and_is_idempotent(tmp_path: Path) -> None:
-    # given
+def test_prepare_retry_replaces_the_failed_attempt_and_is_idempotent(tmp_path: Path) -> None:
+    # given a release whose first attempt failed and was inspected
     create_service(tmp_path, "claims", environment="staging", initialization=True)
     [bundle] = release.prepare_release(
         tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
@@ -443,14 +439,13 @@ def test_prepare_retains_failed_attempt_and_is_idempotent(tmp_path: Path) -> Non
     first_retry = bundle.read_bytes()
     release.prepare_release(tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST)
 
-    # then
+    # then the same release's source stays and the next attempt replaces the failed one
     documents = list(yaml.safe_load_all(bundle.read_text()))
     assert bundle.read_bytes() == first_retry
-    assert len(documents) == 4
+    assert len(documents) == 3
     assert documents[0] == initial[0]
-    assert documents[1] == initial[1]
-    assert documents[2]["metadata"]["name"].endswith("-a2")
-    assert documents[3]["spec"]["dependsOn"] == [{"name": documents[2]["metadata"]["name"]}]
+    assert documents[1]["metadata"]["name"].endswith("-a2")
+    assert documents[2]["spec"]["dependsOn"] == [{"name": documents[1]["metadata"]["name"]}]
 
 
 def test_first_initialized_release_replaces_a_bundle_without_prerequisites(
@@ -479,38 +474,53 @@ def test_first_initialized_release_replaces_a_bundle_without_prerequisites(
     assert api["spec"]["dependsOn"] == [{"name": initialize["metadata"]["name"]}]
 
 
-@pytest.mark.parametrize("corruption", ["unmanaged", "missing-source", "missing-api"])
-def test_prepare_rejects_corrupt_retained_bundle_without_writing(
-    tmp_path: Path, corruption: str
-) -> None:
-    # given
+def test_prepare_rejects_an_unmanaged_bundle_document_without_writing(tmp_path: Path) -> None:
+    # given a bundle that holds a document release preparation does not own
     create_service(tmp_path, "claims", environment="staging", initialization=True)
     [bundle] = release.prepare_release(
         tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
     )
     documents = list(yaml.safe_load_all(bundle.read_text()))
-    if corruption == "unmanaged":
-        documents.insert(
-            -1,
-            {
-                "apiVersion": "v1",
-                "kind": "ConfigMap",
-                "metadata": {"name": "manual", "namespace": "flux-system"},
-            },
-        )
-    elif corruption == "missing-source":
-        documents.pop(0)
-    else:
-        documents.pop()
+    documents.insert(
+        -1,
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": "manual", "namespace": "flux-system"},
+        },
+    )
     bundle.write_text(yaml.safe_dump_all(documents, explicit_start=True, sort_keys=False))
     before = bundle.read_bytes()
 
     # when / then
-    with pytest.raises(release.ReleaseSelectionError):
+    with pytest.raises(release.ReleaseSelectionError, match="unmanaged document"):
         release.prepare_release(
             tmp_path, "claims", REPOSITORY, "1.2.4", NEXT_SOURCE_COMMIT, IMAGE_DIGEST
         )
     assert bundle.read_bytes() == before
+
+
+@pytest.mark.parametrize("missing", ["source", "api"])
+def test_prepare_rebuilds_an_incomplete_bundle(tmp_path: Path, missing: str) -> None:
+    # given a bundle that lost its source or API owner
+    create_service(tmp_path, "claims", environment="staging", initialization=True)
+    [bundle] = release.prepare_release(
+        tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
+    )
+    documents = list(yaml.safe_load_all(bundle.read_text()))
+    documents.pop(0 if missing == "source" else -1)
+    bundle.write_text(yaml.safe_dump_all(documents, explicit_start=True, sort_keys=False))
+
+    # when
+    release.prepare_release(
+        tmp_path, "claims", REPOSITORY, "1.2.4", NEXT_SOURCE_COMMIT, IMAGE_DIGEST
+    )
+
+    # then the new release is complete
+    source, prerequisite, api = yaml.safe_load_all(bundle.read_text())
+    assert source["spec"]["ref"] == {"commit": NEXT_SOURCE_COMMIT}
+    assert prerequisite["spec"]["sourceRef"]["name"] == source["metadata"]["name"]
+    assert api["spec"]["dependsOn"] == [{"name": prerequisite["metadata"]["name"]}]
 
 
 def test_release_normalizes_timeout_and_retry_changes_only_attempt(tmp_path: Path) -> None:
@@ -603,7 +613,9 @@ def test_target_validation_precedes_all_writes(tmp_path: Path) -> None:
     assert overlay.read_bytes() == before
 
 
-def test_collision_rejected_and_read_only_identity_cli(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_read_only_identity_cli_and_canonical_bundle_restoration(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
     # given
     create_service(tmp_path, "claims", environment="staging", initialization=True)
     monkeypatch.setattr(release, "ROOT", tmp_path)
@@ -627,13 +639,12 @@ def test_collision_rejected_and_read_only_identity_cli(tmp_path: Path, monkeypat
     paths = release.prepare_release(
         tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
     )
+    canonical = paths[0].read_bytes()
     docs = list(yaml.safe_load_all(paths[0].read_text()))
     docs[0]["metadata"]["annotations"]["insurance-hub.io/release-identity"] = "f" * 64
     paths[0].write_text(yaml.safe_dump_all(docs))
-    with pytest.raises(release.ReleaseSelectionError, match="collision"):
-        release.prepare_release(
-            tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST
-        )
+    release.prepare_release(tmp_path, "claims", REPOSITORY, "1.2.3", SOURCE_COMMIT, IMAGE_DIGEST)
+    assert paths[0].read_bytes() == canonical
 
 
 def staging_flux(root: Path, change) -> None:

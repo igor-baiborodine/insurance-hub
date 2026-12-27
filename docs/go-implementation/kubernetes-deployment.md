@@ -132,10 +132,10 @@ Every object carries the annotations `insurance-hub.io/release-identity`,
 configuration revision and digest. For a service with initialization, it also covers the
 initialization assets and settings.
 
-A service with initialization keeps its earlier releases' GitRepositories and initialization owners
-in the bundle. Their Jobs are immutable evidence, and only the API owner moves to the new release.
-The first release after a service declares initialization replaces its earlier bundle, which holds
-no prerequisite to keep.
+Each release replaces the whole bundle: the new GitRepository, its initialization owner and the API
+owner that waits for it. Flux then prunes the previous release's owners, and with them their Jobs.
+Release preparation refuses a bundle that holds any other document. Inspect a failed attempt's Job
+and logs before preparing the next attempt, which replaces it.
 An initialization attempt has `backoffLimit: 0`; a failed attempt is inspected and followed by an
 explicit next attempt, never retried automatically.
 
@@ -291,7 +291,11 @@ empty MinIO `ca.crt`, because those dependencies serve plain HTTP there.
 - Resource administration runs separately from deployment, with its own exact confirmation, and
   never as a side effect of a rollout.
 - To roll back QA, merge a reviewed pull request that reverts the bundle change. The previous
-  configuration revision and digest come back, and the dependency Secrets are untouched.
+  configuration revision and digest come back, and the dependency Secrets are untouched. For a
+  service with initialization, the restored owner reruns that release's initialization Job before
+  its API rolls. The rerun is a no-op on an unchanged schema. After a later release migrated the
+  schema, the earlier migrator may refuse it, so check that case before rolling back across a
+  migration, and prefer a forward fix.
 - For QA network, registry or stale Flux symptoms, follow the
   [QA network recovery guide](../../k8s/base-cluster-how-tos.md#qa-network-recovery) before
   changing manifests.

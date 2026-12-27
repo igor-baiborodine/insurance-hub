@@ -644,17 +644,8 @@ def test_release_prepares_initialization_before_stable_api(
 
     # then
     assert paths == [bundle]
-    # Earlier released prerequisites are retained ahead of the new source, init and API owner.
-    *retained, source_owner, initialize, api = list(yaml.safe_load_all(bundle.read_text()))
-    staged = [
-        item
-        for item in retained
-        if item["metadata"]["annotations"].get("insurance-hub.io/staged-predecessor") == "true"
-    ]
-    assert {item["kind"] for item in staged} == {"GitRepository", "Kustomization"}
-    assert all(
-        item["spec"]["suspend"] is True for item in staged if item["kind"] != "GitRepository"
-    )
+    # Only the new release remains: its source, its initialization and the API owner waiting for it.
+    source_owner, initialize, api = list(yaml.safe_load_all(bundle.read_text()))
     assert source_owner["spec"]["ref"] == {"commit": sha}
     assert initialize["spec"]["path"].endswith("/pricing/administration")
     assert initialize["spec"]["postBuild"]["substitute"] == {"MIGRATION_TIMEOUT": "120s"}
