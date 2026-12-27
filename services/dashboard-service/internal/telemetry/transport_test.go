@@ -127,7 +127,7 @@ func TestProvider_ExportsIdentifiedTracesAndCumulativeRuntimeMetrics(t *testing.
 			}
 		}
 		for _, name := range []string{
-			"example", "Kafka policy registration", "Elasticsearch total_sales",
+			"example", "Kafka policy registration", "elasticsearch total_sales",
 		} {
 			if !names[name] {
 				t.Errorf("missing %s span", name)
