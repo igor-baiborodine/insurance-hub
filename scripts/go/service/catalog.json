@@ -159,7 +159,7 @@
             "service": "qa-elasticsearch-es-http",
             "adminSecret": "qa-elasticsearch-es-elastic-user",
             "publicCASecret": "qa-elasticsearch-es-http-certs-public",
-            "serverName": "qa-elasticsearch-es-http.qa-data.svc",
+            "serverName": "qa-elasticsearch-es-http.qa-data.svc.cluster.local",
             "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert"
           }
         }
@@ -336,7 +336,7 @@
             "service": "qa-elasticsearch-es-http",
             "adminSecret": "qa-elasticsearch-es-elastic-user",
             "publicCASecret": "qa-elasticsearch-es-http-certs-public",
-            "serverName": "qa-elasticsearch-es-http.qa-data.svc",
+            "serverName": "qa-elasticsearch-es-http.qa-data.svc.cluster.local",
             "kafkaCluster": "qa-kafka",
             "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert",
             "kafkaReplicas": 3

@@ -779,7 +779,7 @@ def render(
                 "KAFKA_BROKERS": f"{KAFKA_BOOTSTRAP}:9093",
                 "KAFKA_GROUP": selected_group,
                 "KAFKA_REGISTERED_TOPIC": selected_topic,
-                "KAFKA_CA_FILE": "/etc/dashboard/kafka/ca.crt",
+                "KAFKA_CA_FILE": "/etc/dashboard-service/kafka/ca.crt",
             }
         )
         environment[:] = [
@@ -815,7 +815,7 @@ def render(
             )
         container = deployment["spec"]["template"]["spec"]["containers"][0]
         container.setdefault("volumeMounts", []).append(
-            {"name": "kafka-ca", "mountPath": "/etc/dashboard/kafka", "readOnly": True}
+            {"name": "kafka-ca", "mountPath": "/etc/dashboard-service/kafka", "readOnly": True}
         )
         deployment["spec"]["template"]["spec"].setdefault("volumes", []).append(
             {

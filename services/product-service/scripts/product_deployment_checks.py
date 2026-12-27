@@ -96,7 +96,7 @@ def matching_volumes(actual: Any, expected: Any) -> bool:
             current.get("name") != declared.get("name")
             or secret.get("secretName") != desired_secret.get("secretName")
             or secret.get("items") != desired_secret.get("items")
-            or secret.get("defaultMode") not in (None, 420)
+            or secret.get("defaultMode", 420) != desired_secret.get("defaultMode", 420)
             or secret.get("optional") not in (None, False)
             or set(current) != {"name", "secret"}
         ):

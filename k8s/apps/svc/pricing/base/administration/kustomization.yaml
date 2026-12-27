@@ -9,3 +9,4 @@ labels:
       app.kubernetes.io/managed-by: kustomize
 resources:
   - job.yaml
+  - network-policy.yaml

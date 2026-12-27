@@ -31,7 +31,7 @@ spec:
                   key: password
           volumeMounts:
             - name: kafka-ca
-              mountPath: /etc/dashboard/kafka
+              mountPath: /etc/dashboard-service/kafka
               readOnly: true
       volumes:
         - name: kafka-ca

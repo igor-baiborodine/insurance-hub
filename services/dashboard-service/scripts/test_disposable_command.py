@@ -53,7 +53,7 @@ def rendered_items() -> list[dict[str, object]]:
                 "KAFKA_BROKERS": "registration-kafka:9093",
                 "KAFKA_GROUP": "dashboard-service",
                 "KAFKA_REGISTERED_TOPIC": "policy-registered",
-                "KAFKA_CA_FILE": "/etc/dashboard/kafka/ca.crt",
+                "KAFKA_CA_FILE": "/etc/dashboard-service/kafka/ca.crt",
             },
         },
         {
@@ -70,7 +70,7 @@ def rendered_items() -> list[dict[str, object]]:
                                 "volumeMounts": [
                                     {
                                         "name": "kafka-ca",
-                                        "mountPath": "/etc/dashboard/kafka",
+                                        "mountPath": "/etc/dashboard-service/kafka",
                                         "readOnly": True,
                                     }
                                 ],
@@ -244,7 +244,7 @@ def test_registration_enabled_render_uses_only_ordinary_inputs(
         == "local-dev-dashboard-elasticsearch-writer-creds"
     )
     assert container["volumeMounts"] == [
-        {"name": "kafka-ca", "mountPath": "/etc/dashboard/kafka", "readOnly": True}
+        {"name": "kafka-ca", "mountPath": "/etc/dashboard-service/kafka", "readOnly": True}
     ]
     policy = disposable_deployment.checks.resource(
         actual, "NetworkPolicy", "local-dev-dashboard-api"

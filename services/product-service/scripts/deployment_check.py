@@ -19,6 +19,8 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
+from scripts.go.service import release  # noqa: E402
+from scripts.go.service.configuration import service_record, target_record  # noqa: E402
 from scripts.python.process_runner import CommandError, run_command  # noqa: E402
 
 OVERLAYS = {
@@ -27,6 +29,10 @@ OVERLAYS = {
     "qa-aggregate": "k8s/overlays/qa/svc",
     "local-gateway": "k8s/overlays/local-dev/svc/agent-portal-gateway/legacy",
     "qa-gateway": "k8s/overlays/qa/svc/agent-portal-gateway/legacy",
+}
+INIT_SELECTOR = {
+    "app.kubernetes.io/name": "product-init",
+    "app.kubernetes.io/component": "administration",
 }
 QA_FLUX_ROOT = REPOSITORY_ROOT / "k8s/flux/qa/kustomization.yaml"
 QA_RELEASE_BUNDLE = "./releases/product/release.yaml"
@@ -77,6 +83,57 @@ def render_selected(kubectl: str, environment: str) -> None:
             print("---")
         print(f"# Product Go overlay: {name}")
         print(render_text(kubectl, source).rstrip())
+
+
+def expected_init_policy(data_namespace: str, cluster: str) -> dict[str, object]:
+    """The Job admits no ingress and reaches only DNS and its own PostgreSQL cluster."""
+    return {
+        "podSelector": {"matchLabels": INIT_SELECTOR},
+        "policyTypes": ["Ingress", "Egress"],
+        "ingress": [],
+        "egress": [
+            {
+                "to": [
+                    {
+                        "namespaceSelector": {
+                            "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
+                        },
+                        "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+                    }
+                ],
+                "ports": [{"port": 53, "protocol": "UDP"}, {"port": 53, "protocol": "TCP"}],
+            },
+            {
+                "to": [
+                    {
+                        "namespaceSelector": {
+                            "matchLabels": {"kubernetes.io/metadata.name": data_namespace}
+                        },
+                        "podSelector": {"matchLabels": {"cnpg.io/cluster": cluster}},
+                    }
+                ],
+                "ports": [{"port": 5432, "protocol": "TCP"}],
+            },
+        ],
+    }
+
+
+def validate_administration(environment: str, text: str) -> None:
+    """Require the initialization Job's egress policy to allow only DNS and the Product cluster."""
+    record = service_record(REPOSITORY_ROOT, "product")
+    target = target_record(REPOSITORY_ROOT, record, environment)
+    try:
+        _job, network = release.administration_documents(text, record, target)
+    except release.ReleaseSelectionError as error:
+        raise DeploymentCheckError(f"{environment} administration: {error}") from error
+    cluster = target["resourceAdministration"]["postgresCluster"]
+    if network is None or {"ingress": [], "egress": [], **network["spec"]} != (
+        expected_init_policy(target["dataNamespace"], cluster)
+    ):
+        raise DeploymentCheckError(
+            f"{environment} initialization egress must allow only DNS and the Product "
+            "PostgreSQL cluster"
+        )
 
 
 def validate_release_identity(bundle: Path, qa_documents: list[dict[str, object]]) -> None:
@@ -165,6 +222,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not bundle.is_file():
                 raise DeploymentCheckError("active QA Product release bundle is missing")
             validate_release_identity(bundle, rendered["qa-go"])
+            for environment in ("local-dev", "qa"):
+                record = service_record(REPOSITORY_ROOT, "product")
+                overlay = target_record(REPOSITORY_ROOT, record, environment)["initialization"]
+                validate_administration(
+                    environment, render_text(kubectl, REPOSITORY_ROOT / overlay["overlay"])
+                )
             if check_render.main(arguments) != 0:
                 return 1
     except (DeploymentCheckError, OSError, TypeError, ValueError) as error:

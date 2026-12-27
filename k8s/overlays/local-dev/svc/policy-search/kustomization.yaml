@@ -19,8 +19,8 @@ configMapGenerator:
     literals:
       - DEPLOYMENT_ENVIRONMENT=local-dev
       - SERVICE_VERSION=git-000000000000
-      - ELASTICSEARCH_URL=http://local-dev-elasticsearch-es-http.local-dev-all.svc:9200
-      - KAFKA_BROKERS=local-dev-kafka-kafka-bootstrap:9093
+      - ELASTICSEARCH_URL=http://local-dev-elasticsearch-es-http.local-dev-all.svc.cluster.local:9200
+      - KAFKA_BROKERS=local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093
 patches:
   - path: deployment-patch.yaml
     target:

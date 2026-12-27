@@ -46,13 +46,14 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+            defaultMode: 292
         - name: minio-ca
           secret:
             secretName: local-dev-payment-minio-reader-creds
             items:
               - key: ca.crt
                 path: ca.crt
-            defaultMode: 420
+            defaultMode: 292
         - name: kafka-ca
           secret:
             secretName: local-dev-payment-kafka-ca

@@ -31,7 +31,7 @@ spec:
                   key: password
           volumeMounts:
             - name: kafka-ca
-              mountPath: /etc/policy-search/kafka
+              mountPath: /etc/policy-search-service/kafka
               readOnly: true
       volumes:
         - name: kafka-ca

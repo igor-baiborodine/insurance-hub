@@ -545,7 +545,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "secret": {
                 "secretName": prefix + "document-postgres-reader-creds",
                 "items": [{"key": "ca.crt", "path": "ca.crt"}],
-                "defaultMode": 420,
+                "defaultMode": 292,
             },
         },
         {
@@ -553,7 +553,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
             "secret": {
                 "secretName": prefix + "document-minio-reader-creds",
                 "items": [{"key": "ca.crt", "path": "ca.crt"}],
-                "defaultMode": 420,
+                "defaultMode": 292,
             },
         },
     ]

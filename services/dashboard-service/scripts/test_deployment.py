@@ -241,7 +241,7 @@ def test_qualification_pods_bind_reader_case(environment: str) -> None:
     assert "-u " not in script
     assert "ES_PASSWORD" in script
     if environment == "qa":
-        assert "--cacert /etc/dashboard/elasticsearch/ca.crt" in script
+        assert "--cacert /etc/dashboard-service/elasticsearch/ca.crt" in script
         assert any(mount["name"] == "elasticsearch-ca" for mount in reader["volumeMounts"])
     else:
         assert "--cacert" not in script

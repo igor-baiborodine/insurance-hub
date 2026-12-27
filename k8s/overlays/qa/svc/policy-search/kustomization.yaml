@@ -21,9 +21,9 @@ configMapGenerator:
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://qa-alloy.qa-monitoring.svc.cluster.local:4317
       - DEPLOYMENT_ENVIRONMENT=qa
       - SERVICE_VERSION=${POLICY_SEARCH_SERVICE_VERSION}
-      - ELASTICSEARCH_URL=https://qa-elasticsearch-es-http.qa-data.svc:9200
-      - ELASTICSEARCH_CA_FILE=/etc/policy-search/elasticsearch/ca.crt
-      - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc:9093
+      - ELASTICSEARCH_URL=https://qa-elasticsearch-es-http.qa-data.svc.cluster.local:9200
+      - ELASTICSEARCH_CA_FILE=/etc/policy-search-service/elasticsearch/ca.crt
+      - KAFKA_BROKERS=qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093
 patches:
   - path: deployment-patch.yaml
     target:

@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 from scripts.go.service import deployment as lifecycle
+from scripts.go.service import release
 from scripts.go.service.configuration import service_record, target_record
 from scripts.go.service.tooling_contracts import (
     AdministrationError,
@@ -29,6 +30,10 @@ from scripts.python.process_runner import CommandError, run_command
 
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 SELECTOR = {"app.kubernetes.io/name": "pricing-api", "app.kubernetes.io/component": "api"}
+INIT_SELECTOR = {
+    "app.kubernetes.io/name": "pricing-init",
+    "app.kubernetes.io/component": "administration",
+}
 COMMON_LABELS = {
     **SELECTOR,
     "app.kubernetes.io/instance": "insurance-hub-pricing-api",
@@ -141,13 +146,8 @@ def policy_caller(environment: str) -> dict[str, str]:
     return {**GO_POLICY_SELECTOR, "environment": environment}
 
 
-def expected_policy(environment: str, namespace: str) -> dict:
-    destinations = (
-        (DNS_EGRESS, DATABASE_EGRESS[environment], ALLOY_EGRESS)
-        if environment == "qa"
-        else (DNS_EGRESS, DATABASE_EGRESS[environment])
-    )
-    egress = [
+def egress_rules(destinations: tuple) -> list[dict]:
+    return [
         {
             "to": [
                 {
@@ -161,6 +161,14 @@ def expected_policy(environment: str, namespace: str) -> dict:
         }
         for namespace, labels, ports in destinations
     ]
+
+
+def expected_policy(environment: str, namespace: str) -> dict:
+    destinations = (
+        (DNS_EGRESS, DATABASE_EGRESS[environment], ALLOY_EGRESS)
+        if environment == "qa"
+        else (DNS_EGRESS, DATABASE_EGRESS[environment])
+    )
     return {
         "podSelector": {"matchLabels": SELECTOR},
         "policyTypes": ["Ingress", "Egress"],
@@ -177,7 +185,17 @@ def expected_policy(environment: str, namespace: str) -> dict:
                 "ports": [{"port": PORTS["grpc"], "protocol": "TCP"}],
             },
         ],
-        "egress": egress,
+        "egress": egress_rules(destinations),
+    }
+
+
+def expected_init_policy(environment: str) -> dict:
+    """The Job admits no ingress and reaches only DNS and its own PostgreSQL cluster."""
+    return {
+        "podSelector": {"matchLabels": INIT_SELECTOR},
+        "policyTypes": ["Ingress", "Egress"],
+        "ingress": [],
+        "egress": egress_rules((DNS_EGRESS, DATABASE_EGRESS[environment])),
     }
 
 
@@ -341,6 +359,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
                 "secret": {
                     "secretName": f"{environment}-pricing-postgres-reader-creds",
                     "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                    "defaultMode": 292,
                 },
             }
         ]
@@ -454,13 +473,12 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
 
 
 def validate_administration(environment: str, text: str) -> dict:
-    target = target_record(ROOT, service_record(ROOT, "pricing"), environment)
-    documents = list(yaml.safe_load_all(text))
-    require(
-        len(documents) == 1 and documents[0].get("kind") == "Job",
-        "Pricing administration render must contain exactly one Job",
-    )
-    job = documents[0]
+    record = service_record(ROOT, "pricing")
+    target = target_record(ROOT, record, environment)
+    try:
+        job, network = release.administration_documents(text, record, target)
+    except release.ReleaseSelectionError as error:
+        raise lifecycle.DeploymentError(str(error)) from error
     require(
         job["metadata"]["name"] == f"{environment}-pricing-init"
         and job["metadata"]["namespace"] == target["namespace"]
@@ -521,6 +539,10 @@ def validate_administration(environment: str, text: str) -> dict:
         }
         and f"{environment}-pricing-postgres-reader-creds" not in secrets.values(),
         "Pricing administration Secret binding differs",
+    )
+    require(
+        network is not None and policy_spec(network["spec"]) == expected_init_policy(environment),
+        "Pricing initialization egress must allow only DNS and the Pricing PostgreSQL cluster",
     )
     return job
 

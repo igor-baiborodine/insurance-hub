@@ -333,22 +333,22 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         "GRPC_MAX_RECV_BYTES": "1048576",
         "GRPC_MAX_SEND_BYTES": "8388608",
         "ELASTICSEARCH_URL": (
-            "http://local-dev-elasticsearch-es-http.local-dev-all.svc:9200"
+            "http://local-dev-elasticsearch-es-http.local-dev-all.svc.cluster.local:9200"
             if environment == "local-dev"
-            else "https://qa-elasticsearch-es-http.qa-data.svc:9200"
+            else "https://qa-elasticsearch-es-http.qa-data.svc.cluster.local:9200"
         ),
         "ELASTICSEARCH_INDEX": "policy_stats",
         "ELASTICSEARCH_TIMEOUT": "5s",
         "STARTUP_TIMEOUT": "10s",
         "EVENT_WORKERS_ENABLED": "true",
         "KAFKA_BROKERS": (
-            "local-dev-kafka-kafka-bootstrap:9093"
+            "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093"
             if environment == "local-dev"
-            else "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
+            else "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093"
         ),
         "KAFKA_GROUP": "dashboard-service",
         "KAFKA_REGISTERED_TOPIC": "policy-registered",
-        "KAFKA_CA_FILE": "/etc/dashboard/kafka/ca.crt",
+        "KAFKA_CA_FILE": "/etc/dashboard-service/kafka/ca.crt",
         "SALES_TRENDS_TIME_ZONE": "GMT",
         "OTEL_ENABLED": "false" if environment == "local-dev" else "true",
     }
@@ -356,7 +356,7 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         expected_config["OTEL_EXPORTER_OTLP_ENDPOINT"] = (
             "http://qa-alloy.qa-monitoring.svc.cluster.local:4317"
         )
-        expected_config["ELASTICSEARCH_CA_FILE"] = "/etc/dashboard/elasticsearch/ca.crt"
+        expected_config["ELASTICSEARCH_CA_FILE"] = "/etc/dashboard-service/elasticsearch/ca.crt"
     expected_volumes: list[dict[str, Any]] = []
     if environment == "qa":
         expected_volumes.append(
@@ -453,12 +453,12 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
         expected_mounts.append(
             {
                 "name": "elasticsearch-ca",
-                "mountPath": "/etc/dashboard/elasticsearch",
+                "mountPath": "/etc/dashboard-service/elasticsearch",
                 "readOnly": True,
             }
         )
     expected_mounts.append(
-        {"name": "kafka-ca", "mountPath": "/etc/dashboard/kafka", "readOnly": True}
+        {"name": "kafka-ca", "mountPath": "/etc/dashboard-service/kafka", "readOnly": True}
     )
     require(
         container.get("name") == "dashboard-api"
@@ -1181,7 +1181,7 @@ def qualification_pod(
             container["volumeMounts"].append(
                 {
                     "name": "elasticsearch-ca",
-                    "mountPath": "/etc/dashboard/elasticsearch",
+                    "mountPath": "/etc/dashboard-service/elasticsearch",
                     "readOnly": True,
                 }
             )
@@ -1222,11 +1222,13 @@ def qualification_pod(
 
 def permission_probe_script(target: Target) -> str:
     url = (
-        "http://local-dev-elasticsearch-es-http.local-dev-all.svc:9200"
+        "http://local-dev-elasticsearch-es-http.local-dev-all.svc.cluster.local:9200"
         if target.environment == "local-dev"
-        else "https://qa-elasticsearch-es-http.qa-data.svc:9200"
+        else "https://qa-elasticsearch-es-http.qa-data.svc.cluster.local:9200"
     )
-    trust = "--cacert /etc/dashboard/elasticsearch/ca.crt" if target.environment == "qa" else ""
+    trust = (
+        "--cacert /etc/dashboard-service/elasticsearch/ca.crt" if target.environment == "qa" else ""
+    )
     missing_ca = ""
     if target.environment == "qa":
         missing_ca = f"""
