@@ -696,6 +696,11 @@
           "expr": "max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_failed{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})",
           "legendFormat": "{{insurance_hub_document_event_type}} failed",
           "refId": "C"
+        },
+        {
+          "expr": "min(insurance_hub_document_dependency_ready{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"registration\"})",
+          "legendFormat": "registration ready",
+          "refId": "D"
         }
       ],
       "title": "Event worker state",
@@ -899,6 +904,161 @@
     },
     {
       "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 56
+      },
+      "id": 25,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "expr": "min(insurance_hub_document_dependency_ready{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\"})",
+          "legendFormat": "postgresql",
+          "refId": "A"
+        }
+      ],
+      "title": "Database readiness",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 56
+      },
+      "id": 26,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "expr": "min(insurance_hub_document_dependency_ready{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\"})",
+          "legendFormat": "object_store",
+          "refId": "A"
+        }
+      ],
+      "title": "Object-store readiness",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 56
+      },
+      "id": 27,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\",db_client_connection_state=\"used\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} used",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\",db_client_connection_state=\"idle\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} idle",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_max{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} maximum",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\"}[$__rate_interval]))",
+          "legendFormat": "{{db_client_connection_pool_name}} timeouts",
+          "refId": "D"
+        }
+      ],
+      "title": "Database pool pressure",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 56
+      },
+      "id": 28,
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\"}[$__rate_interval])))",
+          "legendFormat": "{{db_client_connection_pool_name}} pool wait p95",
+          "refId": "A"
+        }
+      ],
+      "title": "Database pool wait percentiles",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
         "type": "loki",
         "uid": "loki"
       },
@@ -906,7 +1066,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 56
+        "y": 64
       },
       "id": 22,
       "options": {
@@ -937,7 +1097,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 56
+        "y": 64
       },
       "id": 23,
       "targets": [
@@ -955,7 +1115,7 @@
         "h": 6,
         "w": 24,
         "x": 0,
-        "y": 66
+        "y": 74
       },
       "id": 24,
       "options": {

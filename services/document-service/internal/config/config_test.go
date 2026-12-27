@@ -544,7 +544,7 @@ func TestLoad_EventWorkersUseDocumentOwnedCoordinatesAndWriterCredentials(t *tes
 		t.Fatal(err)
 	}
 	if !got.Events.Enabled || len(got.Events.Brokers) != 1 ||
-		got.Events.Brokers[0] != "local-dev-kafka-kafka-bootstrap:9093" ||
+		got.Events.Brokers[0] != "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093" ||
 		got.Events.Group != "document-service" ||
 		got.Events.RegisteredTopic != "policy-registered" ||
 		got.Events.JSReportOrigin.String() !=
@@ -565,7 +565,7 @@ func TestLoad_EventWorkersAcceptQATargets(t *testing.T) {
 	// given
 	values := validEventSettings()
 	values[kitconfig.EnvDeploymentEnvironment] = "qa"
-	values[EnvKafkaBrokers] = "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
+	values[EnvKafkaBrokers] = "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093"
 	values[EnvJSReportURL] = "http://qa-jsreport.qa-svc.svc.cluster.local:5488"
 
 	// when
@@ -575,7 +575,7 @@ func TestLoad_EventWorkersAcceptQATargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got.Events.Brokers) != 1 ||
-		got.Events.Brokers[0] != "qa-kafka-kafka-bootstrap.qa-data.svc:9093" ||
+		got.Events.Brokers[0] != "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093" ||
 		got.Events.JSReportOrigin.String() !=
 			"http://qa-jsreport.qa-svc.svc.cluster.local:5488" {
 		t.Fatalf("QA event coordinates = %+v", got.Events)
@@ -639,7 +639,7 @@ func validEventSettings() map[string]string {
 		kitconfig.EnvDeploymentEnvironment: "local-dev",
 		kitconfig.EnvServiceVersion:        "git-000000000001",
 		EnvEventWorkersEnabled:             "true",
-		EnvKafkaBrokers:                    "local-dev-kafka-kafka-bootstrap:9093",
+		EnvKafkaBrokers:                    "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093",
 		EnvKafkaCAFile:                     "/var/run/document/kafka/ca.crt",
 		EnvJSReportURL:                     "http://local-dev-jsreport.local-dev-all.svc.cluster.local:5488",
 		EnvWriterDatabaseURL:               "postgres://writer:synthetic@127.0.0.1:5432/document?sslmode=disable",

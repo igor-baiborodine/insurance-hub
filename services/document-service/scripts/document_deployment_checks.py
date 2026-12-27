@@ -485,9 +485,9 @@ def validate_render(environment: str, text: str) -> list[dict[str, Any]]:
     expected_config.update(
         {
             "KAFKA_BROKERS": (
-                "local-dev-kafka-kafka-bootstrap:9093"
+                "local-dev-kafka-kafka-bootstrap.local-dev-all.svc.cluster.local:9093"
                 if environment == "local-dev"
-                else "qa-kafka-kafka-bootstrap.qa-data.svc:9093"
+                else "qa-kafka-kafka-bootstrap.qa-data.svc.cluster.local:9093"
             ),
             "KAFKA_GROUP": "document-service",
             "KAFKA_REGISTERED_TOPIC": "policy-registered",
@@ -1162,8 +1162,11 @@ def resource_snapshot(target: Target) -> dict[str, Any]:
         and set(value) == {"environment", "jsreport", "kafka", "minio", "postgres"}
         and value["environment"] == target.environment
         and isinstance(value["postgres"], dict)
-        and set(value["postgres"]) == {"history", "historyState", "memberships", "roles", "table"}
+        and set(value["postgres"])
+        == {"history", "historyState", "memberships", "roles", "statementTimeouts", "table"}
         and isinstance(value["postgres"]["table"], bool)
+        and isinstance(value["postgres"]["statementTimeouts"], dict)
+        and all(isinstance(item, str) for item in value["postgres"]["statementTimeouts"].values())
         and isinstance(value["postgres"]["history"], bool)
         and value["postgres"]["historyState"] in HISTORY_STATES
         and isinstance(value["postgres"]["roles"], list)
@@ -1538,17 +1541,12 @@ def qa_release_ownership() -> None:
         ),
         "QA Document initialization owners must apply the administration overlay of their source",
     )
-    # Only the one-source bundle prepared before Document declared initialization may lack a
-    # prerequisite. The first initialized release replaces it, and the exception then goes.
     dependencies = api["spec"].get("dependsOn", [])
     prerequisite = owners.get(dependencies[0].get("name")) if len(dependencies) == 1 else None
     require(
-        (not owners and not dependencies and len(sources) == 1)
-        or (
-            prerequisite is not None
-            and prerequisite["spec"].get("suspend") is not True
-            and prerequisite["spec"]["sourceRef"] == api["spec"]["sourceRef"]
-        ),
+        prerequisite is not None
+        and prerequisite["spec"].get("suspend") is not True
+        and prerequisite["spec"]["sourceRef"] == api["spec"]["sourceRef"],
         "QA Document API must depend on its own release initialization",
     )
 

@@ -717,6 +717,158 @@
       "name": "otelcol_exporter_queue_capacity",
       "use_common_labels": false,
       "value": 2048
+    },
+    {
+      "labels": {
+        "insurance_hub_document_dependency": "gateway"
+      },
+      "name": "insurance_hub_document_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_document_dependency": "postgresql"
+      },
+      "name": "insurance_hub_document_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_document_dependency": "object_store"
+      },
+      "name": "insurance_hub_document_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_document_dependency": "registration"
+      },
+      "name": "insurance_hub_document_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-reader",
+        "le": "0.01"
+      },
+      "name": "db_client_connection_wait_time_seconds_bucket",
+      "use_common_labels": true,
+      "value": {
+        "kind": "linear",
+        "initial": 0,
+        "step": 10
+      }
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-reader",
+        "le": "+Inf"
+      },
+      "name": "db_client_connection_wait_time_seconds_bucket",
+      "use_common_labels": true,
+      "value": {
+        "kind": "linear",
+        "initial": 0,
+        "step": 10
+      }
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-reader",
+        "db_client_connection_state": "used"
+      },
+      "name": "db_client_connection_count",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-reader",
+        "db_client_connection_state": "idle"
+      },
+      "name": "db_client_connection_count",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-reader"
+      },
+      "name": "db_client_connection_max",
+      "use_common_labels": true,
+      "value": 4
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-reader"
+      },
+      "name": "db_client_connection_timeouts_total",
+      "use_common_labels": true,
+      "value": 0
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-writer",
+        "le": "0.01"
+      },
+      "name": "db_client_connection_wait_time_seconds_bucket",
+      "use_common_labels": true,
+      "value": {
+        "kind": "linear",
+        "initial": 0,
+        "step": 10
+      }
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-writer",
+        "le": "+Inf"
+      },
+      "name": "db_client_connection_wait_time_seconds_bucket",
+      "use_common_labels": true,
+      "value": {
+        "kind": "linear",
+        "initial": 0,
+        "step": 10
+      }
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-writer",
+        "db_client_connection_state": "used"
+      },
+      "name": "db_client_connection_count",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-writer",
+        "db_client_connection_state": "idle"
+      },
+      "name": "db_client_connection_count",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-writer"
+      },
+      "name": "db_client_connection_max",
+      "use_common_labels": true,
+      "value": 4
+    },
+    {
+      "labels": {
+        "db_client_connection_pool_name": "document-writer"
+      },
+      "name": "db_client_connection_timeouts_total",
+      "use_common_labels": true,
+      "value": 0
     }
   ]
 }

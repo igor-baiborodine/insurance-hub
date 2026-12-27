@@ -87,10 +87,10 @@ type eventWorker interface {
 type dependencies struct {
 	listen         func(string, string) (net.Listener, error)
 	newTelemetry   func(context.Context, string, config.Telemetry) (telemetryProvider, error)
-	newDatabase    func(context.Context, config.Database, int, int) (documentMetadata, managedDependency, error)
+	newDatabase    func(context.Context, config.Database, int, int, metric.MeterProvider) (documentMetadata, managedDependency, error)
 	newObjectStore func(config.ObjectStore, int) (application.ContentReader, managedDependency, error)
 	newLookup      func(application.MetadataReader, application.ContentReader, int, int) (*application.FindDocuments, error)
-	newGeneration  func(context.Context, config.Events, int, *telemetry.DependencyObserver, application.DocumentMetadataLookup) (generationRuntime, error)
+	newGeneration  func(context.Context, config.Events, int, *telemetry.DependencyObserver, application.DocumentMetadataLookup, metric.MeterProvider) (generationRuntime, error)
 	newWorker      func(documentkafka.Settings, generationRuntime, *slog.Logger) (eventWorker, error)
 	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.FindDocumentsExecutor) (grpcServer, error)
 	newConnection  func(string, telemetryProvider, config.Config) (gatewayConnection, error)
@@ -157,36 +157,50 @@ type documentMetadata interface {
 	application.DocumentMetadataLookup
 }
 
-type databaseDependency struct{ pool *pgxpool.Pool }
+type databaseDependency struct {
+	pool         *pgxpool.Pool
+	poolObserver *postgres.PoolObserver
+}
 
 func (dependency *databaseDependency) Check(ctx context.Context) error {
 	return postgres.CheckReadAccess(ctx, dependency.pool)
 }
 
-func (dependency *databaseDependency) Close() { dependency.pool.Close() }
+func (dependency *databaseDependency) Close() {
+	_ = dependency.poolObserver.Close()
+	dependency.pool.Close()
+}
 
 func newDatabaseDependency(
 	ctx context.Context,
 	settings config.Database,
 	maximumDocumentBytes int,
 	maximumResponseBytes int,
+	meterProvider metric.MeterProvider,
 ) (documentMetadata, managedDependency, error) {
 	pool, err := postgres.OpenPool(ctx, settings)
 	if err != nil {
 		return nil, nil, err
 	}
+	poolObserver, err := postgres.NewPoolObserver(pool, meterProvider, postgres.ReaderPoolName)
+	if err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
 	reader, err := postgres.NewReader(
 		pool,
+		poolObserver,
 		settings.AcquireTimeout,
 		settings.QueryTimeout,
 		maximumDocumentBytes,
 		maximumResponseBytes,
 	)
 	if err != nil {
+		_ = poolObserver.Close()
 		pool.Close()
 		return nil, nil, err
 	}
-	return reader, &databaseDependency{pool: pool}, nil
+	return reader, &databaseDependency{pool: pool, poolObserver: poolObserver}, nil
 }
 
 type objectStoreDependency struct{ reader *objectstore.Reader }
@@ -290,24 +304,25 @@ func run(
 		settings.Database,
 		settings.MaximumDocumentBytes,
 		settings.MaximumResponseBytes,
+		provider.MeterProvider(),
 	)
 	if err != nil {
-		return fail(fmt.Errorf("run service: initialize Document database: %w", err))
+		return fail(fmt.Errorf("run service: open PostgreSQL: %w", err))
 	}
 	runtime.database = database
 	if err := runtime.database.Check(startupCtx); err != nil {
-		return fail(fmt.Errorf("run service: verify Document database: %w", err))
+		return fail(fmt.Errorf("run service: verify PostgreSQL: %w", err))
 	}
 	contentReader, objectStore, err := deps.newObjectStore(
 		settings.ObjectStore,
 		settings.MaximumDocumentBytes,
 	)
 	if err != nil {
-		return fail(fmt.Errorf("run service: initialize Document object storage: %w", err))
+		return fail(fmt.Errorf("run service: initialize MinIO: %w", err))
 	}
 	runtime.objectStore = objectStore
 	if err := runtime.objectStore.Check(startupCtx); err != nil {
-		return fail(fmt.Errorf("run service: verify Document object storage: %w", err))
+		return fail(fmt.Errorf("run service: verify MinIO: %w", err))
 	}
 	observer, err := telemetry.NewRequestObserver(logger, provider.MeterProvider())
 	if err != nil {
@@ -341,6 +356,7 @@ func run(
 			dependencyObserver,
 			provider.HTTPPropagator(),
 			metadataReader,
+			provider.MeterProvider(),
 		); err != nil {
 			return fail(fmt.Errorf("run service: %w", err))
 		}
@@ -404,14 +420,23 @@ func run(
 	}
 	readyContext, cancelReady := context.WithTimeout(startupCtx, settings.ProbeTimeout)
 	err = lifecycle.WaitForConnection(readyContext, runtime.connection)
-	if err == nil {
-		err = runtime.database.Check(readyContext)
+	if err != nil {
+		err = fmt.Errorf("gateway connection not ready: %w", err)
 	}
 	if err == nil {
-		err = runtime.objectStore.Check(readyContext)
+		if checkErr := runtime.database.Check(readyContext); checkErr != nil {
+			err = fmt.Errorf("verify PostgreSQL: %w", checkErr)
+		}
+	}
+	if err == nil {
+		if checkErr := runtime.objectStore.Check(readyContext); checkErr != nil {
+			err = fmt.Errorf("verify MinIO: %w", checkErr)
+		}
 	}
 	if err == nil && runtime.worker != nil {
-		err = runtime.worker.Preflight(readyContext)
+		if checkErr := runtime.worker.Preflight(readyContext); checkErr != nil {
+			err = fmt.Errorf("verify Kafka: %w", checkErr)
+		}
 	}
 	if err == nil {
 		runtime.startWorker(ctx)
@@ -419,19 +444,35 @@ func run(
 	}
 	cancelReady()
 	if err != nil {
-		return fail(fmt.Errorf("run service: gateway connection not ready: %w", err))
+		return fail(fmt.Errorf("run service: %w", err))
 	}
+	// Readiness includes PostgreSQL, MinIO and the enabled event worker. Each evaluated dependency
+	// records its result so a withdrawal names the failing boundary.
 	state, err := health.NewState(settings.ProbeTimeout, func(probeCtx context.Context) error {
+		var gatewayErr error
 		if runtime.connection.GetState() != connectivity.Ready {
-			return errors.New("gateway connection is not ready")
+			gatewayErr = errors.New("gateway connection is not ready")
 		}
-		if err := runtime.database.Check(probeCtx); err != nil {
-			return err
+		dependencyObserver.Record(probeCtx, telemetry.ReadinessGateway, gatewayErr)
+		if gatewayErr != nil {
+			return gatewayErr
 		}
-		if err := runtime.objectStore.Check(probeCtx); err != nil {
-			return err
+		databaseErr := runtime.database.Check(probeCtx)
+		dependencyObserver.Record(probeCtx, telemetry.DependencyPostgreSQL, databaseErr)
+		if databaseErr != nil {
+			return databaseErr
 		}
-		return runtime.checkWorker(probeCtx)
+		objectStoreErr := runtime.objectStore.Check(probeCtx)
+		dependencyObserver.Record(probeCtx, telemetry.DependencyObjectStore, objectStoreErr)
+		if objectStoreErr != nil {
+			return objectStoreErr
+		}
+		if runtime.worker == nil {
+			return nil
+		}
+		workerErr := runtime.checkWorker(probeCtx)
+		dependencyObserver.Record(probeCtx, telemetry.ReadinessRegistration, workerErr)
+		return workerErr
 	})
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
@@ -511,6 +552,7 @@ func (runtime *runningService) configureWorker(
 	dependencyObserver *telemetry.DependencyObserver,
 	propagator propagation.TextMapPropagator,
 	lookup application.DocumentMetadataLookup,
+	meterProvider metric.MeterProvider,
 ) error {
 	caCertificate, err := readBoundedFile(settings.CAFile, 1<<20)
 	if err != nil {
@@ -525,6 +567,7 @@ func (runtime *runningService) configureWorker(
 		maximumDocumentBytes,
 		dependencyObserver,
 		lookup,
+		meterProvider,
 	)
 	if err != nil {
 		return err

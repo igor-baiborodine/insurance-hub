@@ -278,6 +278,14 @@ func run(traceIDValue string) error {
 		return errors.Join(errors.New("controlled orphan semantics differ"), shutdown())
 	}
 	eventObserver.RecordCommitFailure(probeContext, "registered")
+	for _, dependency := range []string{
+		telemetry.ReadinessGateway,
+		telemetry.DependencyPostgreSQL,
+		telemetry.DependencyObjectStore,
+		telemetry.ReadinessRegistration,
+	} {
+		dependencyObserver.Record(probeContext, dependency, nil)
+	}
 
 	flushContext, cancel := context.WithTimeout(context.Background(), settings.ExporterTimeout)
 	defer cancel()

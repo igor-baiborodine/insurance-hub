@@ -141,7 +141,7 @@
   "dashboard": {
     "application_selector": "service_name=\"document-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 49,
+    "minimum_prometheus_targets": 57,
     "path": "dashboard.json",
     "refresh": "30s",
     "required_markers": [
@@ -192,13 +192,17 @@
           "Upload outcomes",
           "Upload duration percentiles",
           "Object-store lookup outcomes",
-          "Object-store lookup duration percentiles"
+          "Object-store lookup duration percentiles",
+          "Object-store readiness"
         ],
         "postgresql": [
           "Metadata outcomes",
           "Metadata duration percentiles",
           "PostgreSQL lookup outcomes",
-          "PostgreSQL lookup duration percentiles"
+          "PostgreSQL lookup duration percentiles",
+          "Database readiness",
+          "Database pool pressure",
+          "Database pool wait percentiles"
         ]
       },
       "workers": {

@@ -301,6 +301,7 @@ func TestEventWorkerIntegration_GeneratesRetrievableDocument(t *testing.T) {
 	t.Cleanup(uploader.Close)
 	metadata, err := postgres.NewWriter(
 		writerPool,
+		nil,
 		configured.Events.WriterDatabase.AcquireTimeout,
 		configured.Events.WriterDatabase.QueryTimeout,
 	)
@@ -314,6 +315,7 @@ func TestEventWorkerIntegration_GeneratesRetrievableDocument(t *testing.T) {
 	t.Cleanup(readerPool.Close)
 	lookup, err := postgres.NewReader(
 		readerPool,
+		nil,
 		configured.Database.AcquireTimeout,
 		configured.Database.QueryTimeout,
 		configured.MaximumDocumentBytes,
@@ -359,6 +361,7 @@ func waitForGeneratedDocument(t *testing.T, ctx context.Context, configured conf
 	t.Cleanup(readerPool.Close)
 	metadata, err := postgres.NewReader(
 		readerPool,
+		nil,
 		configured.Database.AcquireTimeout,
 		configured.Database.QueryTimeout,
 		configured.MaximumDocumentBytes,
