@@ -733,7 +733,7 @@ MIGRATED_STATE = {
     "minio": {"bucket": True, "readerSecret": "present"},
     "roles": ["go_payment_migrator", "go_payment_writer"],
     "targetSecret": "present",
-    "writerStatementTimeout": "2s",
+    "statementTimeouts": {"go_payment_writer": "2s"},
 }
 
 

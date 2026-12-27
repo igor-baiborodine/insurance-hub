@@ -438,7 +438,7 @@ MIGRATED_STATE = {
     "migrated": True,
     "roles": ["go_policy_migrator", "go_policy_writer"],
     "targetSecret": "present",
-    "writerStatementTimeout": "2s",
+    "statementTimeouts": {"go_policy_writer": "2s"},
 }
 
 
