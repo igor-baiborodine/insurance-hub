@@ -276,8 +276,8 @@ QA is owned by Document's release bundle, `k8s/flux/qa/releases/document/release
 an initialization owner `qa-document-init-<identity>-a<attempt>` for
 `./k8s/overlays/qa/svc/document/administration`. The owner runs the target-guarded migrator with
 `backoffLimit: 0` under the Job egress policy. The stable `qa-document-api` owner for
-`./k8s/overlays/qa/svc/document` depends on that exact attempt, and earlier sources and
-initialization owners stay in the bundle. Both owners pin the image as
+`./k8s/overlays/qa/svc/document` depends on that exact attempt. Each release replaces the previous
+source and initialization owner, and Flux prunes their Job. Both owners pin the image as
 `document-api:<semver>@sha256:<digest>` with pull policy `IfNotPresent`. Merging a change to `main`
 does not change QA; only a new bundle does. Do not apply the QA overlay directly. Every bundle
 document records two revisions:
@@ -417,7 +417,7 @@ Require all of the following before proposing the bundle:
 - the asset hashes match both migrations at `source_commit`;
 - `DOCUMENT_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
 - `qa-document-api` depends on the new initialization owner;
-- earlier sources and initialization owners remain byte-equivalent.
+- the bundle holds only the new source, its initialization owner and `qa-document-api`.
 
 Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
 authorized QA activation. After Flux applies it, the new initialization Job reruns against the

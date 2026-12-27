@@ -220,7 +220,7 @@ Require all of the following before proposing the bundle:
 - the asset hashes match the files at `source_commit`;
 - `PRICING_SERVICE_VERSION` is `git-<first 12 hex of image_source>`;
 - `qa-pricing-api` depends on the new initialization owner;
-- earlier sources and initialization owners remain byte-equivalent.
+- the bundle holds only the new source, its initialization owner and `qa-pricing-api`.
 
 Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
 authorized QA activation.

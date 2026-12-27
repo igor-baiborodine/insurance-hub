@@ -365,8 +365,7 @@ Require all of the following before proposing the tuple:
   changes intended by the reviewed manifest work;
 - the new full release identity is consistent on its source, init owner, and stable API owner;
 - the stable API owner depends on the new exact initialization owner; and
-- every prior generated source and initialization owner remains byte-equivalent in the bundle,
-  including previous successes and unresolved failures, while exactly one stable API owner exists.
+- the bundle holds only the new source, its initialization owner and the stable API owner.
 
 Regenerating with the same inputs must be idempotent. The emitted NUL-delimited path list is for
 exact Git staging; it is not approval to commit, push, or activate. Those actions remain separately
@@ -390,10 +389,9 @@ make go-svc-release-prepare \
 ```
 
 Take both revisions and the digest from the release being retried: its GitRepository
-`spec.ref.commit`, its `insurance-hub.io/image-source-revision` and its `images[0].digest`. A release
-whose documents lack `insurance-hub.io/image-source-revision` cannot be regenerated
-byte-equivalently. Its retry stops with "release bundle document conflicts" before writing, and the
-correction needs a new promotion or release instead.
+`spec.ref.commit`, its `insurance-hub.io/image-source-revision` and its `images[0].digest`. The
+retry's bundle replaces the failed attempt's owner, and Flux then prunes its Job, so inspect that
+Job and its logs first.
 
 `RELEASE_TARGET` optionally selects one registered target; omitting it uses `releaseTargets`.
 `RELEASE_OUTPUT` receives the exact NUL-delimited path list consumed by Git staging. It is not the
