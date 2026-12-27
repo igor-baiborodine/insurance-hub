@@ -1,6 +1,10 @@
 {
   "alerts": {
     "expression_markers": {
+      "ProductDatabaseNotReady": [
+        "insurance_hub_product_dependency=\"postgresql\"",
+        "< 1"
+      ],
       "ProductDatabasePoolPressure": [
         "db_client_connection_state=\"used\"",
         "> 0.8"
@@ -50,6 +54,7 @@
       ]
     },
     "for": {
+      "ProductDatabaseNotReady": "2m",
       "ProductDatabasePoolPressure": "5m",
       "ProductDatabasePoolTimeouts": null,
       "ProductHighLatency": "5m",
@@ -80,6 +85,7 @@
       ],
       "dependencies": {
         "postgresql": [
+          "ProductDatabaseNotReady",
           "ProductDatabasePoolPressure",
           "ProductDatabasePoolTimeouts"
         ]
@@ -107,7 +113,7 @@
   "dashboard": {
     "application_selector": "service_name=\"product-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 20,
+    "minimum_prometheus_targets": 31,
     "path": "dashboard.json",
     "refresh": "30s",
     "required_markers": [
@@ -145,8 +151,10 @@
       },
       "dependencies": {
         "postgresql": [
-          "Database and pool latency",
-          "Database pool pressure"
+          "PostgreSQL and pool latency",
+          "Database pool pressure",
+          "PostgreSQL call outcomes",
+          "Database readiness"
         ]
       },
       "workers": {}

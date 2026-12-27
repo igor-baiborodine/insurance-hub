@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"reflect"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/telemetry"
 	integrationtest "github.com/igor-baiborodine/insurance-hub/services/product-service/internal/testing"
 )
 
@@ -66,7 +68,7 @@ func TestPostgresReader(t *testing.T) {
 			pool.Close()
 		}
 	})
-	reader, err := NewReader(pool, 2*time.Second, 5*time.Second)
+	reader, err := NewReader(pool, 2*time.Second, 5*time.Second, nil, nil)
 	if err != nil {
 		t.Fatalf("create reader: %v", err)
 	}
@@ -264,7 +266,7 @@ func TestPostgresReader(t *testing.T) {
 		assertNoAcquiredConnections(t, reader)
 	})
 
-	t.Run("real reads emit bounded database and pool signals", func(t *testing.T) {
+	t.Run("real reads emit bounded dependency and pool signals", func(t *testing.T) {
 		if _, loadErr := harness.LoadCatalog(
 			ctx,
 			integrationtest.FixtureQA,
@@ -277,16 +279,24 @@ func TestPostgresReader(t *testing.T) {
 		traceProvider := sdktrace.NewTracerProvider(
 			sdktrace.WithSpanProcessor(spanRecorder),
 		)
-		observer, observerErr := NewObserver(pool, traceProvider, meterProvider)
+		poolObserver, observerErr := NewPoolObserver(pool, meterProvider)
 		if observerErr != nil {
-			t.Fatalf("new observer: %v", observerErr)
+			t.Fatalf("new pool observer: %v", observerErr)
+		}
+		calls, callsErr := telemetry.NewDependencyObserver(
+			slog.New(slog.DiscardHandler), meterProvider, traceProvider,
+		)
+		if callsErr != nil {
+			t.Fatalf("new dependency observer: %v", callsErr)
 		}
 		t.Cleanup(func() {
-			_ = observer.Close()
+			_ = poolObserver.Close()
 			_ = meterProvider.Shutdown(context.Background())
 			_ = traceProvider.Shutdown(context.Background())
 		})
-		observedReader, readerErr := NewReader(pool, time.Second, time.Second, observer)
+		observedReader, readerErr := NewReader(
+			pool, time.Second, time.Second, calls, poolObserver,
+		)
 		if readerErr != nil {
 			t.Fatalf("observed reader: %v", readerErr)
 		}
@@ -310,8 +320,11 @@ func TestPostgresReader(t *testing.T) {
 		}
 		parent.End()
 		spans := spanRecorder.Ended()
-		if len(spans) != 7 {
-			t.Fatalf("ended spans=%d, want parent plus six database spans", len(spans))
+		if len(spans) != 4 {
+			t.Fatalf(
+				"ended spans=%d, want parent plus three PostgreSQL spans",
+				len(spans),
+			)
 		}
 		for _, span := range spans {
 			if span.Name() == "read" {
@@ -399,7 +412,8 @@ func TestPostgresReader(t *testing.T) {
 			closedPool,
 			time.Second,
 			time.Second,
-			observer,
+			calls,
+			poolObserver,
 		)
 		if closedReaderErr != nil {
 			t.Fatalf("create second reader: %v", closedReaderErr)
@@ -424,12 +438,19 @@ func TestPostgresReader(t *testing.T) {
 			}
 		}
 		for _, name := range []string{
-			"insurance_hub.product.database.operations", "db.client.operation.duration",
+			"insurance_hub.product.dependencies", "insurance_hub.product.dependency.duration",
 			"db.client.connection.count", "db.client.connection.max",
 			"db.client.connection.timeouts", "db.client.connection.wait_time",
 		} {
 			if _, exists := metrics[name]; !exists {
 				t.Errorf("missing metric %q", name)
+			}
+		}
+		for _, name := range []string{
+			"insurance_hub.product.database.operations", "db.client.operation.duration",
+		} {
+			if _, exists := metrics[name]; exists {
+				t.Errorf("retired metric %q is still recorded", name)
 			}
 		}
 		if sum, ok := metrics["db.client.connection.timeouts"].Data.(metricdata.Sum[int64]); !ok ||
@@ -440,42 +461,41 @@ func TestPostgresReader(t *testing.T) {
 				metrics["db.client.connection.timeouts"],
 			)
 		}
-		if histogram, ok := metrics["db.client.operation.duration"].Data.(metricdata.Histogram[float64]); !ok ||
-			len(histogram.DataPoints) != 2 ||
-			histogram.DataPoints[0].Count+histogram.DataPoints[1].Count != 4 {
-			t.Errorf("query histogram = %#v", metrics["db.client.operation.duration"])
+		var observedCalls uint64
+		if histogram, ok := metrics["insurance_hub.product.dependency.duration"].Data.(metricdata.Histogram[float64]); ok {
+			for _, point := range histogram.DataPoints {
+				observedCalls += point.Count
+			}
 		}
-		outcomes := map[string]int64{}
-		var getQuerySuccess int64
-		if operations, ok := metrics["insurance_hub.product.database.operations"].Data.(metricdata.Sum[int64]); ok {
-			for _, point := range operations.DataPoints {
+		if observedCalls != 7 {
+			t.Errorf("dependency duration observations = %d, want 7", observedCalls)
+		}
+		observedOutcomes := map[string]int64{}
+		if counter, ok := metrics["insurance_hub.product.dependencies"].Data.(metricdata.Sum[int64]); ok {
+			for _, point := range counter.DataPoints {
 				attrs := map[string]string{}
 				for _, attr := range point.Attributes.ToSlice() {
 					attrs[string(attr.Key)] = attr.Value.AsString()
-					if string(
-						attr.Key,
-					) == "insurance_hub.product.database.outcome" {
-						outcomes[attr.Value.AsString()] += point.Value
-					}
 				}
-				if attrs["insurance_hub.product.operation"] == "get" &&
-					attrs["insurance_hub.product.database.stage"] == "query" &&
-					attrs["insurance_hub.product.database.outcome"] == "success" {
-					getQuerySuccess += point.Value
+				if len(attrs) != 3 ||
+					attrs["insurance_hub.product.dependency"] != "postgresql" {
+					t.Errorf("unexpected dependency attributes: %v", attrs)
 				}
+				observedOutcomes[attrs["insurance_hub.product.operation"]+"/"+
+					attrs["insurance_hub.product.outcome"]] += point.Value
 			}
 		}
-		if getQuerySuccess != 3 || outcomes["not_found"] != 0 {
-			t.Errorf(
-				"missing row database classification: get-query-success=%d outcomes=%v",
-				getQuerySuccess,
-				outcomes,
-			)
+		// The missing code is a successful read; the corrupt row and the closed pool are errors.
+		want := map[string]int64{
+			"list_products/success":           1,
+			"get_product/success":             2,
+			"get_product/error":               1,
+			"list_products/cancelled":         1,
+			"list_products/deadline_exceeded": 1,
+			"list_products/error":             1,
 		}
-		for _, outcome := range []string{"success", "invalid_data", "cancelled", "deadline_exceeded", "storage_unavailable"} {
-			if outcomes[outcome] == 0 {
-				t.Errorf("no %s database outcome: %v", outcome, outcomes)
-			}
+		if !reflect.DeepEqual(observedOutcomes, want) {
+			t.Errorf("dependency calls = %v, want %v", observedOutcomes, want)
 		}
 	})
 

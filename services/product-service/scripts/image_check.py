@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate Product image identity, packaged commands/assets, startup, reads, and shutdown."""
+"""Validate Product image identity, packaged commands, startup, reads, and shutdown."""
 
 from __future__ import annotations
 
@@ -18,19 +18,7 @@ from scripts.go.service.tooling_process import run, run_cli
 from scripts.python.process_runner import CommandError as ProductCommandError
 
 MODULE_ROOT = Path(__file__).resolve().parent.parent
-MIGRATION_ASSET = "usr/share/insurance-hub/product/migrations/00001_product.sql"
-CATALOG_ASSET = "usr/share/insurance-hub/product/catalogs/base.json"
-PACKAGED_FILES = {
-    "product-service",
-    "product-migrate",
-    "product-seed",
-    MIGRATION_ASSET,
-    CATALOG_ASSET,
-}
-EXPECTED_ASSETS = {
-    MIGRATION_ASSET: MODULE_ROOT / "internal/administration/migrations/00001_product.sql",
-    CATALOG_ASSET: MODULE_ROOT / "internal/administration/seeds/base.json",
-}
+PACKAGED_FILES = {"product-service", "product-migrate", "product-seed"}
 
 
 ADMINISTRATION_CASES = tuple(
@@ -73,7 +61,7 @@ def captured(arguments: list[str], activity: str, timeout: float = 30) -> str:
 
 
 def validate_image_contents(names: set[str]) -> None:
-    """Reject incomplete packages and source/development leakage."""
+    """Require all entry points and reject administration files or development leakage."""
     missing = sorted(PACKAGED_FILES - names)
     require(not missing, f"runtime image is missing packaged files: {' '.join(missing)}")
     require("etc/ssl/certs/ca-certificates.crt" in names, "CA certificate bundle is missing")
@@ -86,23 +74,16 @@ def validate_image_contents(names: set[str]) -> None:
         not any(excluded.search(name) for name in names),
         "runtime image contains excluded development or test content",
     )
-    unexpected_sql = sorted(
-        name for name in names if name.endswith(".sql") and name != MIGRATION_ASSET
+    # Migrations and the seed catalog are embedded in the commands, so none ship as files.
+    runtime_files = sorted(
+        name
+        for name in names
+        if name.endswith(".sql") or name.startswith("usr/share/insurance-hub/")
     )
     require(
-        not unexpected_sql,
-        f"runtime image contains unexpected SQL content: {' '.join(unexpected_sql)}",
+        not runtime_files,
+        f"runtime image contains administration files: {' '.join(runtime_files)}",
     )
-
-
-def validate_image_assets(contents: dict[str, bytes]) -> None:
-    """Require packaged administration assets to match their reviewed sources exactly."""
-    for packaged, source in EXPECTED_ASSETS.items():
-        require(source.is_file(), f"reviewed administration asset is missing: {source}")
-        require(
-            contents.get(packaged) == source.read_bytes(),
-            f"packaged administration asset differs from source: {packaged}",
-        )
 
 
 def check_packaged_command(
@@ -177,17 +158,8 @@ def main(_argv: Sequence[str] | None = None) -> int:
                 activity="export Product image filesystem",
             )
             with tarfile.open(rootfs) as archive:
-                members = {
-                    member.name.removeprefix("./"): member for member in archive.getmembers()
-                }
-                names = set(members)
-                assets: dict[str, bytes] = {}
-                for path in EXPECTED_ASSETS:
-                    stream = archive.extractfile(members[path]) if path in members else None
-                    if stream is not None:
-                        assets[path] = stream.read()
+                names = {member.name.removeprefix("./") for member in archive.getmembers()}
             validate_image_contents(names)
-            validate_image_assets(assets)
             captured(["docker", "rm", container], "remove Product image inspection container")
             container = ""
             check_packaged_command(
@@ -199,7 +171,7 @@ def main(_argv: Sequence[str] | None = None) -> int:
             check_packaged_command(
                 image,
                 "/product-seed",
-                [f"--catalog-file=/{CATALOG_ASSET}"],
+                [],
                 '"msg":"administration failed"',
             )
             missing_log = temporary / "missing-config.log"

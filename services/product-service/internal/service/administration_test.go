@@ -83,12 +83,11 @@ func TestRunSeed_OwnsDatabaseLifecycle(t *testing.T) {
 		context.Background(),
 		"synthetic",
 		administration.Target{},
-		"",
 		openTrackedDatabase(&closed),
 	)
 
 	if err == nil {
-		t.Fatal("empty seed catalog path was accepted")
+		t.Fatal("seed without an approved enrollment was accepted")
 	}
 	if !closed.Load() {
 		t.Fatal("seed database was not closed")

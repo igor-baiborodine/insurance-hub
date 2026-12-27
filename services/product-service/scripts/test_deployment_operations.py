@@ -170,6 +170,7 @@ class DeploymentGuardTests(unittest.TestCase):
             "roles": {"roles": [], "memberships": [], "target": {}},
             "secrets": {},
             "productTable": True,
+            "statementTimeouts": {"go_product_reader": "6s"},
             "product": {
                 "rows": 4,
                 "catalog": "a" * 32,
@@ -183,6 +184,12 @@ class DeploymentGuardTests(unittest.TestCase):
             deployment,
             "resource_action",
             return_value=deployment.json.dumps({**safe, "database-url": "synthetic-secret"}),
+        ):
+            with self.assertRaisesRegex(deployment.DeploymentError, "unexpected state"):
+                deployment.resource_snapshot(object())
+        without_timeouts = {key: value for key, value in safe.items() if key != "statementTimeouts"}
+        with patch.object(
+            deployment, "resource_action", return_value=deployment.json.dumps(without_timeouts)
         ):
             with self.assertRaisesRegex(deployment.DeploymentError, "unexpected state"):
                 deployment.resource_snapshot(object())

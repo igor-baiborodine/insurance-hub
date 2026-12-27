@@ -165,22 +165,16 @@ func TestProductTelemetry(t *testing.T) {
 		for _, name := range []string{
 			"GET /products", "GET /products/{productCode}",
 			"product.v1.ProductService/ListProducts", "product.v1.ProductService/GetProduct",
-			"product.list", "product.get", "product.db.acquire",
-			"SELECT products", "SELECT product",
+			"product.list", "product.get",
+			"postgresql list_products", "postgresql get_product",
 		} {
 			want := 1
 			if name == "product.v1.ProductService/ListProducts" ||
 				name == "product.v1.ProductService/GetProduct" {
 				want = 3
-			} else if name == "product.list" || name == "product.get" {
+			} else if name == "product.list" || name == "product.get" ||
+				name == "postgresql list_products" || name == "postgresql get_product" {
 				want = 2
-			}
-			if name == "product.db.acquire" || name == "SELECT products" ||
-				name == "SELECT product" {
-				want = 4
-				if name != "product.db.acquire" {
-					want = 2
-				}
 			}
 			if spanNames[name] != want {
 				t.Fatalf(
@@ -192,7 +186,7 @@ func TestProductTelemetry(t *testing.T) {
 				)
 			}
 		}
-		if len(spanNames) != 9 {
+		if len(spanNames) != 8 {
 			t.Fatalf("unexpected span names: %v", spanNames)
 		}
 		var metricExports []*collectormetric.ExportMetricsServiceRequest
@@ -266,7 +260,10 @@ func TestProductTelemetry(t *testing.T) {
 				for len(collector.metrics) != 0 {
 					exports = append(exports, <-collector.metrics)
 				}
-				instances[index], starts[index] = databaseMetricIdentity(t, exports)
+				instances[index], starts[index] = dependencyMetricIdentity(
+					t,
+					exports,
+				)
 			}
 			if instances[0] == instances[1] || starts[0] == starts[1] {
 				t.Fatalf(
@@ -440,7 +437,8 @@ func assertDatabaseAndRuntimeExports(
 		}
 	}
 	for _, name := range []string{
-		"insurance_hub.product.database.operations", "db.client.operation.duration",
+		"insurance_hub.product.dependencies", "insurance_hub.product.dependency.duration",
+		"insurance_hub.product.dependency.ready",
 		"db.client.connection.wait_time", "go.memory.used", "go.memory.limit",
 		"go.memory.allocated", "go.memory.allocations", "go.memory.gc.goal",
 		"go.memory.gc.cycles", "go.goroutine.count", "go.processor.limit",
@@ -452,19 +450,26 @@ func assertDatabaseAndRuntimeExports(
 	if t.Failed() {
 		return
 	}
-	var operations int64
-	for _, point := range metrics["insurance_hub.product.database.operations"].GetSum().DataPoints {
-		operations += point.GetAsInt()
+	for _, name := range []string{
+		"insurance_hub.product.database.operations", "db.client.operation.duration",
+	} {
+		if metrics[name] != nil {
+			t.Errorf("retired Product metric %q is still exported", name)
+		}
 	}
-	if operations != 12 {
-		t.Errorf("database stage observations=%d, want 12", operations)
+	var calls int64
+	for _, point := range metrics["insurance_hub.product.dependencies"].GetSum().DataPoints {
+		calls += point.GetAsInt()
 	}
-	var queryCount uint64
-	for _, point := range metrics["db.client.operation.duration"].GetHistogram().DataPoints {
-		queryCount += point.Count
+	if calls != 4 {
+		t.Errorf("PostgreSQL call observations=%d, want 4", calls)
 	}
-	if queryCount != 4 {
-		t.Errorf("database query observations=%d, want 4", queryCount)
+	var callDurations uint64
+	for _, point := range metrics["insurance_hub.product.dependency.duration"].GetHistogram().DataPoints {
+		callDurations += point.Count
+	}
+	if callDurations != 4 {
+		t.Errorf("PostgreSQL call durations=%d, want 4", callDurations)
 	}
 	var waitCount uint64
 	for _, point := range metrics["db.client.connection.wait_time"].GetHistogram().DataPoints {
@@ -481,7 +486,7 @@ func assertDatabaseAndRuntimeExports(
 	}
 }
 
-func databaseMetricIdentity(
+func dependencyMetricIdentity(
 	t *testing.T,
 	exports []*collectormetric.ExportMetricsServiceRequest,
 ) (string, uint64) {
@@ -496,7 +501,7 @@ func databaseMetricIdentity(
 			}
 			for _, scope := range resource.ScopeMetrics {
 				for _, measurement := range scope.Metrics {
-					if measurement.Name != "insurance_hub.product.database.operations" {
+					if measurement.Name != "insurance_hub.product.dependencies" {
 						continue
 					}
 					var total int64
@@ -505,9 +510,9 @@ func databaseMetricIdentity(
 						total += point.GetAsInt()
 						start = point.StartTimeUnixNano
 					}
-					if instance == "" || start == 0 || total != 3 {
+					if instance == "" || start == 0 || total != 1 {
 						t.Fatalf(
-							"database counter identity=%q start=%d total=%d",
+							"dependency counter identity=%q start=%d total=%d",
 							instance,
 							start,
 							total,
@@ -518,7 +523,7 @@ func databaseMetricIdentity(
 			}
 		}
 	}
-	t.Fatal("replacement process exported no database counter")
+	t.Fatal("replacement process exported no dependency counter")
 	return "", 0
 }
 

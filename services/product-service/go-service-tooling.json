@@ -70,18 +70,7 @@
         "mode": "0555"
       }
     ],
-    "runtimeCopies": [
-      {
-        "source": "/src/internal/administration/migrations/00001_product.sql",
-        "destination": "/usr/share/insurance-hub/product/migrations/00001_product.sql",
-        "mode": "0444"
-      },
-      {
-        "source": "/src/internal/administration/seeds/base.json",
-        "destination": "/usr/share/insurance-hub/product/catalogs/base.json",
-        "mode": "0444"
-      }
-    ],
+    "runtimeCopies": [],
     "ports": [
       8080,
       8081,

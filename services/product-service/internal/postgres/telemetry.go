@@ -7,50 +7,44 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
-
-	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
 )
+
+const poolName = "product-reader"
 
 var poolAttributes = metric.WithAttributes(
-	attribute.String("db.client.connection.pool.name", "product-reader"),
+	attribute.String("db.client.connection.pool.name", poolName),
 )
 
-// Observer measures only Product reads. The service owns its callback registration.
-type Observer struct {
-	tracer       trace.Tracer
-	operations   metric.Int64Counter
-	queryTime    metric.Float64Histogram
+// CallObserver starts one observed PostgreSQL operation; the returned function records its
+// outcome.
+type CallObserver interface {
+	Start(
+		ctx context.Context,
+		dependency string,
+		operation string,
+	) (context.Context, func(context.Context, string))
+}
+
+// PoolStatter reports the reader pool's connection counts.
+type PoolStatter interface {
+	Stat() *pgxpool.Stat
+}
+
+// PoolObserver reports the reader pool's connections, acquisition waits and acquisition
+// timeouts. The service owns its callback registration.
+type PoolObserver struct {
 	waitTime     metric.Float64Histogram
 	timeouts     metric.Int64Counter
 	registration metric.Registration
 }
 
-func NewObserver(
-	pool *pgxpool.Pool,
-	tracerProvider trace.TracerProvider,
-	meterProvider metric.MeterProvider,
-) (*Observer, error) {
-	if pool == nil || tracerProvider == nil || meterProvider == nil {
-		return nil, errors.New("create PostgreSQL observer: dependencies are required")
+// NewPoolObserver registers the reader pool's connection gauges.
+func NewPoolObserver(pool PoolStatter, meterProvider metric.MeterProvider) (*PoolObserver, error) {
+	if pool == nil || meterProvider == nil {
+		return nil, errors.New("create PostgreSQL pool observer: dependencies are required")
 	}
 	meter := meterProvider.Meter("insurance-hub/product/postgres")
-	operations, err := meter.Int64Counter(
-		"insurance_hub.product.database.operations",
-		metric.WithUnit("{operation}"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	queryTime, err := meter.Float64Histogram(
-		"db.client.operation.duration",
-		metric.WithUnit("s"),
-	)
-	if err != nil {
-		return nil, err
-	}
 	waitTime, err := meter.Float64Histogram(
 		"db.client.connection.wait_time",
 		metric.WithUnit("s"),
@@ -82,28 +76,28 @@ func NewObserver(
 	registration, err := meter.RegisterCallback(
 		func(_ context.Context, observer metric.Observer) error {
 			stats := pool.Stat()
-			observer.ObserveInt64(
-				count,
-				int64(stats.IdleConns()),
-				metric.WithAttributes(
-					attribute.String(
-						"db.client.connection.pool.name",
-						"product-reader",
+			if stats == nil {
+				return nil
+			}
+			for state, connections := range map[string]int32{
+				"idle": stats.IdleConns(),
+				"used": stats.AcquiredConns(),
+			} {
+				observer.ObserveInt64(
+					count,
+					int64(connections),
+					metric.WithAttributes(
+						attribute.String(
+							"db.client.connection.pool.name",
+							poolName,
+						),
+						attribute.String(
+							"db.client.connection.state",
+							state,
+						),
 					),
-					attribute.String("db.client.connection.state", "idle"),
-				),
-			)
-			observer.ObserveInt64(
-				count,
-				int64(stats.AcquiredConns()),
-				metric.WithAttributes(
-					attribute.String(
-						"db.client.connection.pool.name",
-						"product-reader",
-					),
-					attribute.String("db.client.connection.state", "used"),
-				),
-			)
+				)
+			}
 			observer.ObserveInt64(maxCount, int64(stats.MaxConns()), poolAttributes)
 			return nil
 		},
@@ -113,92 +107,40 @@ func NewObserver(
 	if err != nil {
 		return nil, err
 	}
-	return &Observer{
-		tracer:     tracerProvider.Tracer("insurance-hub/product/postgres"),
-		operations: operations, queryTime: queryTime, waitTime: waitTime,
-		timeouts: timeouts, registration: registration,
+	return &PoolObserver{
+		waitTime:     waitTime,
+		timeouts:     timeouts,
+		registration: registration,
 	}, nil
 }
 
-func (observer *Observer) Close() error {
+// Close removes the connection gauge callback.
+func (observer *PoolObserver) Close() error {
 	if observer == nil {
 		return nil
 	}
 	return observer.registration.Unregister()
 }
 
-func (observer *Observer) stage(
+// recordAcquire records the wait for a reader connection, and a timeout only when the
+// acquisition bound expired while the caller still waited.
+func (observer *PoolObserver) recordAcquire(
 	ctx context.Context,
-	operation, stage, name string,
-	kind trace.SpanKind,
-	work func(context.Context) error,
-) error {
-	if observer == nil {
-		return work(ctx)
-	}
-	attrs := []attribute.KeyValue{
-		attribute.String("insurance_hub.product.operation", operation),
-		attribute.String("db.system.name", "postgresql"),
-		attribute.String("db.namespace", "product"),
-		attribute.String("db.collection.name", "public.product"),
-		attribute.String("db.operation.name", "SELECT"),
-		attribute.String("insurance_hub.product.database.stage", stage),
-	}
-	if stage == "query" {
-		summary := "list products"
-		if operation == "get" {
-			summary = "get product"
-		}
-		attrs = append(attrs, attribute.String("db.query.summary", summary))
-	}
-	ctx, span := observer.tracer.Start(
-		ctx,
-		name,
-		trace.WithSpanKind(kind),
-		trace.WithAttributes(attrs...),
-	)
-	started := time.Now()
-	err := work(ctx)
-	outcome := databaseOutcome(err)
-	observer.operations.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("insurance_hub.product.operation", operation),
-		attribute.String("insurance_hub.product.database.stage", stage),
-		attribute.String("insurance_hub.product.database.outcome", outcome),
-	))
-	if stage == "query" {
-		histogramAttrs := append([]attribute.KeyValue{}, attrs[:5]...)
-		if err != nil {
-			histogramAttrs = append(
-				histogramAttrs,
-				attribute.String("error.type", outcome),
-			)
-		}
-		observer.queryTime.Record(
-			ctx,
-			time.Since(started).Seconds(),
-			metric.WithAttributes(histogramAttrs...),
-		)
-	}
-	if err != nil {
-		span.SetAttributes(attribute.String("error.type", outcome))
-		span.SetStatus(codes.Error, "")
-	}
-	span.End()
-	return err
-}
-
-func (observer *Observer) decode(ctx context.Context, operation string, err error) {
+	acquireCtx context.Context,
+	elapsed time.Duration,
+	err error,
+) {
 	if observer == nil {
 		return
 	}
-	observer.operations.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("insurance_hub.product.operation", operation),
-		attribute.String("insurance_hub.product.database.stage", "decode"),
-		attribute.String("insurance_hub.product.database.outcome", databaseOutcome(err)),
-	))
+	observer.waitTime.Record(ctx, elapsed.Seconds(), poolAttributes)
+	if err != nil && errors.Is(acquireCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		observer.timeouts.Add(ctx, 1, poolAttributes)
+	}
 }
 
-func databaseOutcome(err error) string {
+// callOutcome reports the database outcome of one read. A missing product is a successful read.
+func callOutcome(err error) string {
 	switch {
 	case err == nil:
 		return "success"
@@ -206,9 +148,7 @@ func databaseOutcome(err error) string {
 		return "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline_exceeded"
-	case errors.Is(err, application.ErrInvalidDefinition):
-		return "invalid_data"
 	default:
-		return "storage_unavailable"
+		return "error"
 	}
 }

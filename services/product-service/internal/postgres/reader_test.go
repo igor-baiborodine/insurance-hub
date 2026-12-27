@@ -65,7 +65,7 @@ func TestPoolAndReaderConstructors_RejectInvalidDependencies(t *testing.T) {
 		{
 			name: "missing reader pool",
 			run: func() error {
-				_, err := NewReader(nil, time.Second, time.Second)
+				_, err := NewReader(nil, time.Second, time.Second, nil, nil)
 				return err
 			},
 		},
@@ -78,14 +78,14 @@ func TestPoolAndReaderConstructors_RejectInvalidDependencies(t *testing.T) {
 		{
 			name: "non-positive acquire timeout",
 			run: func() error {
-				_, err := NewReader(nil, 0, time.Second)
+				_, err := NewReader(nil, 0, time.Second, nil, nil)
 				return err
 			},
 		},
 		{
 			name: "non-positive query timeout",
 			run: func() error {
-				_, err := NewReader(nil, time.Second, 0)
+				_, err := NewReader(nil, time.Second, 0, nil, nil)
 				return err
 			},
 		},

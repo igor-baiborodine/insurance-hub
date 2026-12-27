@@ -83,11 +83,10 @@ a seed role. `check-sql-drift` also runs this suite to compare the migrated tabl
 issue-131 schema and the sqlc input; this check requires Docker. Run the focused path with
 `make -C services/product-service test-integration INTEGRATION_SUITE=migration`.
 
-The `seed` suite passes the version-1 base catalog explicitly to the generic seeder through the
-restricted seed identity. It checks accepted storage checksums and HTTP/gRPC responses,
-supplemental catalog application through the same engine, missing-only counts, preservation of
-modified and unrelated rows, concurrent replay, cancellation and target rejection against an owned
-disposable database. Run it with
+The `seed` suite applies the embedded version-1 base catalog through the restricted seed
+identity. It checks accepted storage checksums and HTTP/gRPC responses, missing-only counts,
+preservation of modified and unrelated rows, concurrent replay, cancellation and target rejection
+against an owned disposable database. Run it with
 `make -C services/product-service test-integration INTEGRATION_SUITE=seed`.
 
 The `marker-columns` suite checks that status, migration, and seed reject column-level grants
@@ -130,15 +129,13 @@ The marker remains platform-owned and non-writable by the command identities; un
 column ACLs are rejected. Real SQL tests verify the provisioned reader/seeder permissions, but the
 commands do not promise to detect all later permission drift. API requests never run these checks.
 
-`cmd/seed` is the generic catalog administrator. Build it with
+`cmd/seed` applies the base catalog embedded in the binary. Build it with
 `make -C services/product-service build-seeder SEEDER_OUTPUT=<owned-output-path>`. Invoke it with
-explicit `--environment`, `--context`, `--target-file`, `--catalog-file`,
-`--database-url-file` and `--ca-file` arguments. The target must enroll a non-production
-environment for seeding, and the credential URL must use `go_product_seeder` with the same protected
-target and TLS requirements as migration. The command validates the selected catalog before one
-insert-only transaction and prints deterministic `inserted=<n> existing=<n>` counts. Apply the base
-catalog first; a later environment-specific catalog can use the same command and explicit file
-selection without another Go seeder.
+explicit `--environment`, `--context`, `--target-file`, `--database-url-file` and `--ca-file`
+arguments. The target must enroll a non-production environment for seeding, and the credential URL
+must use `go_product_seeder` with the same protected target and TLS requirements as migration. The
+command validates the catalog before one insert-only transaction and prints deterministic
+`inserted=<n> existing=<n>` counts.
 
 Both commands write structured JSON failures to stderr through the service's redacting logger,
 with operation, validated environment, configuration/database stage and failure classification.
@@ -146,13 +143,13 @@ Error text, credentials, URLs and SQL payloads are not emitted. Successful state
 remains on stdout; failures exit with status 1.
 
 The standard `build` target verifies the API server, migrator and seeder executables. The Product
-image keeps `/product-service` as its entry point and also packages `/product-migrate`,
-`/product-seed`, the reviewed migration at
-`/usr/share/insurance-hub/product/migrations/00001_product.sql` and the base catalog at
-`/usr/share/insurance-hub/product/catalogs/base.json`. All three commands run as the image's
-non-root UID/GID `65532:65532`; the administrative binaries still require explicit protected files
-and never run during API startup. `image-check` inspects those paths and exercises migration then
-seeding from the image against its owned disposable PostgreSQL instance. Its required fault suite
+image keeps `/product-service` as its entry point and also packages `/product-migrate` and
+`/product-seed`. The migration and the base catalog are embedded in those binaries, so the image
+carries no administration files. All three commands run as the image's non-root UID/GID
+`65532:65532`; the administrative binaries still require explicit protected files and never run
+during API startup. `image-check` inspects the image contents, rejects SQL or catalog files, and
+exercises migration then seeding from the image against its owned disposable PostgreSQL
+instance. Its required fault suite
 exercises both commands under SIGTERM, the actual advisory-lock deadline, failed startup and
 connection failure, plus lost COMMIT acknowledgements and a seed disconnect after earlier inserts.
 It checks database state, session/lock release, safe replay and diagnostics. Faults use a test-only
@@ -294,18 +291,21 @@ resources and on validated service logs. Alloy adds Kubernetes identity later. Q
 its identity are enabled by the QA overlay: release preparation derives one canonical source
 version for the ConfigMap and workload labels, while the base Deployment supplies the Pod UID. The
 provider uses parent-based root sampling, a bounded trace batch, and a ten-second cumulative metric reader
-with explicit request, database, and pool-wait histogram buckets. Both business listeners now
+with explicit request, dependency, and pool-wait histogram buckets. Both business listeners now
 emit a bounded server span, an application child span for dispatched use cases, one request counter
 and duration observation, and one safe completion log per routed request. After route selection,
 HTTP and gRPC propagate only W3C Trace Context: a valid `traceparent` continues the caller's
 trace, B3 headers alone start a new root trace, and injection writes no B3 headers. gRPC limits
 tracing to the two registered Product methods and disables its automatic meter. Probes, unmatched
-paths, and malformed requests rejected before dispatch have no Product business measurement. Each dispatched read also records pool acquisition and safe SELECT child
-spans, bounded acquire/query/decode outcomes, query and pool-wait durations, and pool
-usage/max/timeout metrics. An owned runtime callback records Go memory, allocation, GC-cycle,
+paths, and malformed requests rejected before dispatch have no Product business measurement. Each
+dispatched read also records one PostgreSQL call: a `postgresql list_products` or
+`postgresql get_product` client span, and `insurance_hub.product.dependencies` and
+`insurance_hub.product.dependency.duration` with a bounded `success`, `error`, `cancelled` or
+`deadline_exceeded` outcome. A missing product is a successful call. The reader pool reports
+`db.client.connection.count`, `.max`, `.wait_time` and `.timeouts` under `product-reader`. An owned runtime callback records Go memory, allocation, GC-cycle,
 goroutine, and processor signals under the shared `insurance-hub/service/runtime` scope. The Go
-memory-limit datapoint is present only when a runtime memory limit is configured. The database and runtime callbacks stop during the shared shutdown
-budget. Request logs remain local JSON when telemetry is disabled.
+memory-limit datapoint is present only when a runtime memory limit is configured. The pool and
+runtime callbacks stop during the shared shutdown budget. Request logs remain local JSON when telemetry is disabled.
 
 Callers with a shorter deadline keep that deadline. Acquisition and query work share the request
 budget rather than starting new clocks. Startup, readiness, and shutdown each use their one
@@ -313,8 +313,14 @@ documented budget. Startup pings PostgreSQL, verifies `SELECT` access to `public
 all listeners before readiness becomes true, then logs one `service started` record with the gRPC,
 HTTP and management listener addresses. `/livez` is process-only; `/readyz` performs a bounded
 read-access check, treats an empty table as healthy, returns `503` during dependency loss or drain,
-and recovers without changing schema or permissions. The composition root closes the singleton pool
-after partial startup or process shutdown.
+and recovers without changing schema or permissions. Each evaluated readiness check records
+`insurance_hub.product.dependency.ready` for `gateway` and `postgresql`, so a withdrawal names the
+failing boundary. The composition root closes the singleton pool after partial startup or process
+shutdown.
+
+The `go_product_reader` role also carries a server-side `statement_timeout` of `6s`, above
+`DB_QUERY_TIMEOUT` and below `REQUEST_TIMEOUT`, so it only catches a statement the service did not
+bound.
 
 
 ## Reusable foundation parity

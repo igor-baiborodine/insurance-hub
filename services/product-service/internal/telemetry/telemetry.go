@@ -56,20 +56,26 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
 		RuntimeScope: "insurance-hub/service/runtime",
-		MetricViews: []sdkmetric.View{
-			kittelemetry.HistogramView(
-				"insurance_hub.product.request.duration",
-				requestBuckets,
-			),
-			kittelemetry.HistogramView("db.client.operation.duration", databaseBuckets),
-			kittelemetry.HistogramView(
-				"db.client.connection.wait_time",
-				databaseBuckets,
-			),
-		},
+		MetricViews:  metricViews(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &Provider{Provider: provider}, nil
+}
+
+// metricViews gives seconds-scale buckets to Product's duration histograms; the SDK default
+// boundaries start at 5 and cannot resolve subsecond requests, dependency calls or pool waits.
+func metricViews() []sdkmetric.View {
+	return []sdkmetric.View{
+		kittelemetry.HistogramView(
+			"insurance_hub.product.request.duration",
+			requestBuckets,
+		),
+		kittelemetry.HistogramView(
+			"insurance_hub.product.dependency.duration",
+			requestBuckets,
+		),
+		kittelemetry.HistogramView("db.client.connection.wait_time", databaseBuckets),
+	}
 }

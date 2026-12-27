@@ -422,6 +422,84 @@ def disposable_database():
             run(["docker", "rm", "-f", name])
 
 
+def test_role_sql_sets_the_runtime_statement_timeout() -> None:
+    # given
+    target = {
+        "environment": "local-dev",
+        "instanceID": "00000000-0000-4000-8000-000000000191",
+        "clusterUID": "test",
+        "seedAllowed": True,
+    }
+
+    # when
+    sql = administration.role_sql({role: "a" * 64 for role in administration.ROLES}, set(), target)
+
+    # then the bound sits between the service's DB_QUERY_TIMEOUT (5s) and REQUEST_TIMEOUT (8s)
+    assert "ALTER ROLE go_product_reader SET statement_timeout = '6s'" in sql
+    assert "ALTER ROLE go_product_migrator SET statement_timeout" not in sql
+    assert "ALTER ROLE go_product_seeder SET statement_timeout" not in sql
+    assert sql.index("CREATE ROLE go_product_reader") < sql.index(
+        "ALTER ROLE go_product_reader SET statement_timeout"
+    )
+
+
+@pytest.mark.parametrize(
+    ("session", "probe", "message"),
+    [
+        ("0", "", "session statement_timeout differs"),
+        ("6s", "NOTICE", "unexpected statement_timeout probe output"),
+    ],
+)
+def test_verify_statement_timeout_requires_the_session_bound_and_cancellation(
+    session: str, probe: str, message: str
+) -> None:
+    # given
+    def execute(sql: str) -> str:
+        return session if sql == "SHOW statement_timeout;" else probe
+
+    # when / then
+    with pytest.raises(administration.reader.RoleError, match=message):
+        administration.verify_statement_timeout(execute)
+
+
+def test_verify_statement_timeout_accepts_the_bounded_session() -> None:
+    # given
+    executed: list[str] = []
+
+    def execute(sql: str) -> str:
+        executed.append(sql)
+        return "6s" if sql == "SHOW statement_timeout;" else ""
+
+    # when
+    administration.verify_statement_timeout(execute)
+
+    # then
+    assert executed == ["SHOW statement_timeout;", administration.SERVER_CANCEL_SQL]
+
+
+def test_verify_rejects_a_missing_runtime_statement_timeout_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    secrets = {role: {"ca.crt": b"ca"} for role in administration.ROLES}
+    monkeypatch.setattr(administration, "read_or_create_inputs", lambda _manager: ({}, secrets, {}))
+    monkeypatch.setattr(administration, "role_inventory", lambda _manager: {})
+    monkeypatch.setattr(administration, "check_role_contract", lambda _state, _target: None)
+    monkeypatch.setattr(
+        administration, "statement_timeouts", lambda _manager: {"go_product_reader": "missing"}
+    )
+
+    class Manager:
+        def ca(self) -> bytes:
+            raise AssertionError("verify contacted the database after the timeout check")
+
+    # when / then
+    with pytest.raises(
+        administration.reader.RoleError, match="Product runtime statement_timeout differs"
+    ):
+        administration.verify(Manager())
+
+
 def test_compensation_sql_is_scoped_to_created_roles_and_exact_marker() -> None:
     # given
     target = {

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
@@ -33,15 +37,24 @@ import (
 func TestRun_TraversesRealGatewayRPCAndReadiness(t *testing.T) {
 	settings := loadTestSettings(t)
 	deps := productionDependencies()
+	metrics := sdkmetric.NewManualReader()
 	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
-		return fakeTelemetry{}, nil
+		return meteredTelemetry{
+			meters: sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics)),
+		}, nil
 	}
 	deps.openPool = func(context.Context, config.Database) (*pgxpool.Pool, error) { return nil, nil }
-	deps.checkDatabase = func(context.Context, *pgxpool.Pool) error { return nil }
-	deps.newDatabaseObserver = func(*pgxpool.Pool, trace.TracerProvider, metric.MeterProvider) (*postgres.Observer, error) {
+	var databaseDown atomic.Bool
+	deps.checkDatabase = func(context.Context, *pgxpool.Pool) error {
+		if databaseDown.Load() {
+			return errors.New("synthetic database withdrawal")
+		}
+		return nil
+	}
+	deps.newPoolObserver = func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error) {
 		return nil, nil
 	}
-	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, *postgres.Observer) (application.ProductReader, error) {
+	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.ProductReader, error) {
 		return fakeProductReader{}, nil
 	}
 	var listenerMu sync.Mutex
@@ -108,7 +121,49 @@ func TestRun_TraversesRealGatewayRPCAndReadiness(t *testing.T) {
 	if err != nil || len(rpcResponse.GetProducts()) != 1 {
 		t.Fatalf("RPC response = (%v, %v)", rpcResponse, err)
 	}
+	if got := readinessGauges(t, metrics); got != "map[gateway:1 postgresql:1]" {
+		t.Errorf("healthy readiness gauges = %s", got)
+	}
+
+	// when the database withdraws, readiness fails and names it
+	databaseDown.Store(true)
+	waitForStatus(t, "http://"+healthAddress+"/readyz", http.StatusServiceUnavailable)
+
+	// then
+	if got := readinessGauges(t, metrics); got != "map[gateway:1 postgresql:0]" {
+		t.Errorf("withdrawn readiness gauges = %s", got)
+	}
 }
+
+func readinessGauges(t *testing.T, reader *sdkmetric.ManualReader) string {
+	t.Helper()
+	var collected metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &collected); err != nil {
+		t.Fatal(err)
+	}
+	gauges := map[string]int64{}
+	for _, scope := range collected.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != "insurance_hub.product.dependency.ready" {
+				continue
+			}
+			for _, point := range recorded.Data.(metricdata.Gauge[int64]).DataPoints {
+				dependency, _ := point.Attributes.Value(
+					"insurance_hub.product.dependency",
+				)
+				gauges[dependency.AsString()] = point.Value
+			}
+		}
+	}
+	return fmt.Sprint(gauges)
+}
+
+type meteredTelemetry struct {
+	fakeTelemetry
+	meters metric.MeterProvider
+}
+
+func (provider meteredTelemetry) MeterProvider() metric.MeterProvider { return provider.meters }
 
 func TestRun_RejectsInvalidProcessDependencies(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -133,11 +188,11 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	}
 	deps.openPool = func(context.Context, config.Database) (*pgxpool.Pool, error) { return nil, nil }
 	deps.checkDatabase = func(context.Context, *pgxpool.Pool) error { return nil }
-	deps.newDatabaseObserver = func(*pgxpool.Pool, trace.TracerProvider, metric.MeterProvider) (*postgres.Observer, error) {
+	deps.newPoolObserver = func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error) {
 		return nil, nil
 	}
 	reader := &stallingProductReader{started: make(chan struct{}), release: make(chan struct{})}
-	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, *postgres.Observer) (application.ProductReader, error) {
+	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.ProductReader, error) {
 		return reader, nil
 	}
 	var listenerMu sync.Mutex

@@ -74,6 +74,8 @@ func TestProductHTTP(t *testing.T) {
 		pool,
 		settings.Database.AcquireTimeout,
 		settings.Database.QueryTimeout,
+		nil,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("create reader: %v", err)

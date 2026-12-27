@@ -38,6 +38,20 @@
     },
     {
       "labels": {
+        "insurance_hub_product_operation": "get",
+        "insurance_hub_product_outcome": "storage_unavailable",
+        "insurance_hub_product_transport": "grpc"
+      },
+      "name": "insurance_hub_product_requests_total",
+      "use_common_labels": true,
+      "value": {
+        "initial": 0,
+        "kind": "linear",
+        "step": 0
+      }
+    },
+    {
+      "labels": {
         "insurance_hub_product_operation": "list",
         "insurance_hub_product_transport": "http",
         "le": "0.1"
@@ -106,10 +120,40 @@
     },
     {
       "labels": {
-        "insurance_hub_product_operation": "list",
+        "insurance_hub_product_dependency": "postgresql",
+        "insurance_hub_product_operation": "list_products",
+        "insurance_hub_product_outcome": "success"
+      },
+      "name": "insurance_hub_product_dependencies_total",
+      "use_common_labels": true,
+      "value": {
+        "initial": 0,
+        "kind": "linear",
+        "step": 10
+      }
+    },
+    {
+      "labels": {
+        "insurance_hub_product_dependency": "postgresql",
+        "insurance_hub_product_operation": "list_products",
+        "insurance_hub_product_outcome": "error"
+      },
+      "name": "insurance_hub_product_dependencies_total",
+      "use_common_labels": true,
+      "value": {
+        "initial": 0,
+        "kind": "linear",
+        "step": 0
+      }
+    },
+    {
+      "labels": {
+        "insurance_hub_product_dependency": "postgresql",
+        "insurance_hub_product_operation": "list_products",
+        "insurance_hub_product_outcome": "success",
         "le": "0.05"
       },
-      "name": "db_client_operation_duration_seconds_bucket",
+      "name": "insurance_hub_product_dependency_duration_seconds_bucket",
       "use_common_labels": true,
       "value": {
         "initial": 0,
@@ -119,10 +163,12 @@
     },
     {
       "labels": {
-        "insurance_hub_product_operation": "list",
+        "insurance_hub_product_dependency": "postgresql",
+        "insurance_hub_product_operation": "list_products",
+        "insurance_hub_product_outcome": "success",
         "le": "+Inf"
       },
-      "name": "db_client_operation_duration_seconds_bucket",
+      "name": "insurance_hub_product_dependency_duration_seconds_bucket",
       "use_common_labels": true,
       "value": {
         "initial": 0,
@@ -132,9 +178,11 @@
     },
     {
       "labels": {
-        "insurance_hub_product_operation": "list"
+        "insurance_hub_product_dependency": "postgresql",
+        "insurance_hub_product_operation": "list_products",
+        "insurance_hub_product_outcome": "success"
       },
-      "name": "db_client_operation_duration_seconds_sum",
+      "name": "insurance_hub_product_dependency_duration_seconds_sum",
       "use_common_labels": true,
       "value": {
         "initial": 0,
@@ -144,15 +192,25 @@
     },
     {
       "labels": {
-        "insurance_hub_product_operation": "list"
+        "insurance_hub_product_dependency": "postgresql",
+        "insurance_hub_product_operation": "list_products",
+        "insurance_hub_product_outcome": "success"
       },
-      "name": "db_client_operation_duration_seconds_count",
+      "name": "insurance_hub_product_dependency_duration_seconds_count",
       "use_common_labels": true,
       "value": {
         "initial": 0,
         "kind": "linear",
         "step": 10
       }
+    },
+    {
+      "labels": {
+        "insurance_hub_product_dependency": "postgresql"
+      },
+      "name": "insurance_hub_product_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
     },
     {
       "labels": {
