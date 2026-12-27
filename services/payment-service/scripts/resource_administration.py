@@ -727,7 +727,7 @@ def inspect(manager: Kubernetes) -> dict[str, object]:
         if target_stored and marker == marker_document(target)
         else "differs",
         "migrated": manager.admin(MIGRATED_SQL) == "t",
-        "writerStatementTimeout": manager.admin(STATEMENT_TIMEOUT_SQL),
+        "statementTimeouts": {WRITER: manager.admin(STATEMENT_TIMEOUT_SQL)},
         "kafkaCA": "missing"
         if stored_kafka_ca is None
         else "matches"

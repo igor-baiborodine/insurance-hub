@@ -1025,9 +1025,10 @@ def resource_snapshot(target: Target) -> dict[str, Any]:
             "minio",
             "roles",
             "targetSecret",
-            "writerStatementTimeout",
+            "statementTimeouts",
         }
-        and isinstance(value["writerStatementTimeout"], str)
+        and isinstance(value["statementTimeouts"], dict)
+        and all(isinstance(item, str) for item in value["statementTimeouts"].values())
         and all(
             isinstance(value[key], bool)
             for key in ("accessMatches", "databaseCompatible", "migrated")

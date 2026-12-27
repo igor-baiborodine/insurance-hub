@@ -533,7 +533,7 @@ def test_inspect_reports_the_migration_state_without_mutation(monkeypatch, state
 
     # then
     assert report["migrated"] is migrated
-    assert report["writerStatementTimeout"] == "2s"
+    assert report["statementTimeouts"] == {"go_payment_writer": "2s"}
     assert target.mutations == []
 
 

@@ -407,7 +407,7 @@ kubectl config use-context kind-local-dev-insurance-hub
 `resource-ensure` sets `statement_timeout = '2s'` on `go_policy_writer`. The value sits above
 `DB_QUERY_TIMEOUT` (`1s`), so the service's own bound fires first, and below `REQUEST_TIMEOUT`
 (`8s`). The migrator stays bounded by the Job deadline. `resource-inspect` reports the role value
-as `writerStatementTimeout`, and `resource-verify` requires it on the role and in a writer session,
+as `statementTimeouts`, and `resource-verify` requires it on the role and in a writer session,
 and requires the server to cancel a writer statement that outlasts it (SQLSTATE 57014). Rerun
 `resource-ensure` on an existing target to apply a changed value; it keeps the credentials.
 
