@@ -290,10 +290,11 @@ goose's `public.goose_db_version` table owned by the service's owner role, and g
 session lock on the service's administration lock key. Under that lock, before goose creates its
 history, the migrator checks the enrolled target identity and the schema, so a refused run leaves
 no history, schema or data behind. Every first migration is plain DDL, and no migrator adopts an
-existing schema without history: it refuses one. The grants run after the migration and again on every rerun,
-under the same key as a transaction lock. `resource-inspect` reports the state from that history:
-`uninitialized`, `pending` or `version=1`, and `unmanaged` for an existing schema without history. `check-migration-schema` (Product, Document) and `check-sql-drift`
-(Product, Policy, Payment) compare the schema with the migrations; Pricing has neither target.
+existing schema without history: inspection refuses one. The grants run after the migration and
+again on every rerun, under the same key as a transaction lock. `resource-inspect` reports the
+state from that history: `uninitialized`, `pending` or `version=<n>`. `check-migration-schema`
+(Product, Document) and `check-sql-drift` (Product, Policy, Payment) compare the schema with the
+migrations; Pricing has neither target.
 
 ## Capabilities only one service has
 

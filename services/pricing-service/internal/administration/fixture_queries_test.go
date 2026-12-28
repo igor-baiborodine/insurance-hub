@@ -76,8 +76,8 @@ var verifyPriorInsertQuery string
 //go:embed testdata/sql/inspect-identity-catalog.sql
 var inspectIdentityCatalogQuery string
 
-//go:embed testdata/sql/setup-unmanaged-tariff.sql
-var setupUnmanagedTariffQuery string
+//go:embed testdata/sql/setup-tariff-without-history.sql
+var setupTariffWithoutHistoryQuery string
 
-//go:embed testdata/sql/drop-unmanaged-tariff.sql
-var dropUnmanagedTariffQuery string
+//go:embed testdata/sql/drop-tariff-without-history.sql
+var dropTariffWithoutHistoryQuery string

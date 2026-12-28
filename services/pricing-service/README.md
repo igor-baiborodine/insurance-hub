@@ -296,8 +296,8 @@ login, `sslmode=verify-full`, and `sslrootcert` set to the selected CA file.
 
 `internal/service` owns the migration connection lifecycle, and `internal/postgres` opens and
 configures the database connection. `internal/administration` verifies the database marker and
-roles and applies the migration. Status reports `uninitialized` for a fresh database, `unmanaged`
-when tariff objects exist without Pricing migration history, and `version=1` after migration. The
+roles and applies the migration. Status reports `uninitialized` for a fresh database and `version=1` after migration; status and
+migration refuse tariff objects without Pricing migration history. The
 version operation reports `uninitialized` or `1`. Both inspect PostgreSQL in a read-only
 transaction. Goose commits the schema and its history together under an advisory lock. The
 installed schema uses PostgreSQL identity columns for tariff and markup-rule IDs and requires an

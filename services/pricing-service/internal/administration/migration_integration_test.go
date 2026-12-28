@@ -180,14 +180,14 @@ func TestRun_PostgreSQLMigrationAndSeed(t *testing.T) {
 
 		checkRefusal(t, "cannot assume Pricing database owner role")
 	})
-	t.Run("unmanaged tariff schema", func(t *testing.T) {
+	t.Run("installed schema without history", func(t *testing.T) {
 		// given
-		t.Cleanup(func() { execSQL(t, ctx, admin, dropUnmanagedTariffQuery) })
-		execSQL(t, ctx, admin, setupUnmanagedTariffQuery)
-		call(t, "status", "unmanaged")
+		t.Cleanup(func() { execSQL(t, ctx, admin, dropTariffWithoutHistoryQuery) })
+		execSQL(t, ctx, admin, setupTariffWithoutHistoryQuery)
+		call(t, "status", "", "installed Pricing schema has no migration history")
 
 		// The refusal comes before Goose creates its history, so nothing is left behind.
-		checkRefusal(t, "refuse unmanaged Pricing tariff schema")
+		checkRefusal(t, "installed Pricing schema has no migration history")
 	})
 
 	// when
