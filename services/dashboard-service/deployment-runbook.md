@@ -93,10 +93,9 @@ Inspection and verification are read-only. Ensure creates only what is absent: t
 mapping, the `go_dashboard_reader` and `go_dashboard_writer` roles and users, their workload
 Secrets and the Kafka CA Secret. In QA it also copies only `ca.crt` from the ECK public CA Secret
 to `qa-dashboard-elasticsearch-ca`. It preserves compatible populated state
-and stored credentials, and rejects foreign ownership or incompatible mappings. Every operation
-requires the `policy-registered` `KafkaTopic` owned by the infra target, Ready and equal to
-`k8s/overlays/<environment>/infra/kafka/topics.yaml`, and fails without creating anything when it is
-absent; run `make kafka-topics-deploy` first.
+and stored credentials, and rejects foreign ownership or incompatible mappings. It creates no Kafka
+topic: the `policy-registered` topic belongs to its infra manifest, and Dashboard's startup
+preflight refuses to start without it.
 
 Set the exact target coordinates and make that context current. Each one must equal the service
 catalog before any cluster contact; the Elasticsearch and Kafka coordinates come from the catalog

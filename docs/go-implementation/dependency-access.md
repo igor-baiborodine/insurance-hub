@@ -320,14 +320,6 @@ These differences are intentional and stay:
   template, which rolls the Pod once after a rotation; Dashboard's runbook restarts its Pod instead.
   The other services have neither: no credential rotation has been required for them, and adding
   one means a guarded rotation target with its recovery path and tests.
-- **Only Dashboard's resource administration verifies a Kafka topic.** Every Dashboard
-  `resource-*` operation requires the infra-owned `policy-registered` `KafkaTopic` to be Ready and
-  equal to its infra manifest, on the cluster and with the replica count of its `kafkaCluster` and
-  `kafkaReplicas` catalog coordinates, and fails without creating anything otherwise. The other
-  consumers leave the topic to its infra manifest and check it only in their startup preflight,
-  which refuses to start without it (see
-  [Kafka messaging](kafka-messaging.md#one-active-member-and-the-startup-preflight)). Document reads
-  `kafkaCluster` only to copy the cluster CA.
 - **Readiness sets differ** because each service checks what its own requests need (see
   [startup and readiness](#startup-and-readiness)).
 - **Payment's MinIO identity is named `reader` but writes.** The importer stores processed copies

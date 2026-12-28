@@ -41,10 +41,7 @@ def test_catalog_target_derives_the_service_first_secret_names(name: str) -> Non
     assert selected.elasticsearch_ca_secret == (
         "" if name == "local-dev" else "qa-dashboard-elasticsearch-ca"
     )
-    assert (selected.kafka_cluster, selected.kafka_replicas) == (
-        f"{name}-kafka",
-        1 if name == "local-dev" else 3,
-    )
+    assert selected.kafka_cluster == f"{name}-kafka"
 
 
 @pytest.mark.parametrize(
@@ -221,101 +218,6 @@ def test_kafka_snapshot_accepts_positions_the_worker_resets_to_earliest(
 
     # then
     assert snapshot == {"partitions": [0], "offsets": offsets, "activeMembers": members}
-
-
-def topic_target(
-    name: str = "local-dev", live: dict[str, object] | None = None
-) -> administration.Target:
-    local = name == "local-dev"
-    selected = object.__new__(administration.Target)
-    selected.environment = name
-    selected.data_namespace = "local-dev-all" if local else "qa-data"
-    selected.kafka_cluster = f"{name}-kafka"
-    selected.kafka_replicas = 1 if local else 3
-    selected.json = Mock(return_value={} if live is None else live)
-    selected.run = Mock()
-    return selected
-
-
-def live_topic(name: str = "local-dev", **changes: object) -> dict[str, object]:
-    local = name == "local-dev"
-    topic: dict[str, object] = {
-        "kind": "KafkaTopic",
-        "metadata": {
-            "name": "policy-registered",
-            "namespace": "local-dev-all" if local else "qa-data",
-            "labels": {"strimzi.io/cluster": f"{name}-kafka", "insurance-hub.io/owner": "infra"},
-        },
-        "spec": {
-            "partitions": 1,
-            "replicas": 1 if local else 3,
-            "config": {
-                "cleanup.policy": "delete",
-                "retention.ms": 604800000,
-                "min.insync.replicas": 1 if local else 2,
-            },
-        },
-        "status": {"conditions": [{"type": "Ready", "status": "True"}]},
-    }
-    return topic | changes
-
-
-@pytest.mark.parametrize("name", ["local-dev", "qa"])
-def test_verify_topic_accepts_the_ready_infra_owned_topic(name: str) -> None:
-    # given
-    selected = topic_target(name, live_topic(name))
-
-    # when
-    selected.verify_topic()
-
-    # then
-    selected.run.assert_not_called()
-
-
-def test_verify_topic_fails_for_an_absent_topic_without_creating_it() -> None:
-    # given
-    selected = topic_target()
-
-    # when / then
-    with pytest.raises(administration.AdministrationError, match="make kafka-topics-deploy"):
-        selected.verify_topic()
-    selected.run.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        (
-            {
-                "metadata": {
-                    "name": "policy-registered",
-                    "namespace": "local-dev-all",
-                    "labels": {
-                        "strimzi.io/cluster": "local-dev-kafka",
-                        "insurance-hub.io/owner": "dashboard",
-                    },
-                }
-            },
-            "differs from the infra manifest",
-        ),
-        ({"spec": {"partitions": 1, "replicas": 1}}, "differs from the infra manifest"),
-        (
-            {"status": {"conditions": [{"type": "Ready", "status": "False"}]}},
-            "is not Ready",
-        ),
-    ],
-    ids=["foreign owner", "missing pinned config", "not ready"],
-)
-def test_verify_topic_rejects_a_foreign_mismatched_or_unready_topic(
-    changes: dict[str, object], message: str
-) -> None:
-    # given
-    selected = topic_target(live=live_topic(**changes))
-
-    # when / then
-    with pytest.raises(administration.AdministrationError, match=message):
-        selected.verify_topic()
-    selected.run.assert_not_called()
 
 
 def test_stable_kafka_progress_accepts_new_arrivals_without_commit_changes() -> None:
