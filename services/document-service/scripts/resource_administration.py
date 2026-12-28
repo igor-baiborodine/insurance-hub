@@ -1089,9 +1089,7 @@ def inventory(manager: Kubernetes) -> dict:
             .read_text()
             .replace("$1", "true" if flags[0] == "t" else "false")
         )
-        require(
-            history_state in {"pending", "version=1", "version=2"}, "inconsistent migration history"
-        )
+        require(history_state in {"pending", "version=1"}, "inconsistent migration history")
     raw = manager.admin(
         "SELECT coalesce(json_agg(row_to_json(r)),'[]') FROM (SELECT rolname,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolinherit,rolreplication,rolbypassrls FROM pg_roles WHERE rolname IN ('go_document_reader','go_document_migrator','go_document_writer')) r;"
     )
@@ -1149,7 +1147,7 @@ def inventory(manager: Kubernetes) -> dict:
             "writer owns resources, can assume owner, or has administrative privileges",
         )
         if flags[0] == "t":
-            expected_writer = history_state == "version=2"
+            expected_writer = history_state == "version=1"
             writer_grants = (
                 "has_table_privilege('go_document_writer','public.policy_document','INSERT') "
                 "AND has_sequence_privilege('go_document_writer','public.hibernate_sequence','USAGE')"
@@ -1458,7 +1456,7 @@ def execute_action(action: str, manager: Kubernetes, minio: Minio, jsreport: JSR
                     )
                     continue
                 verify_statement_timeout(connection)
-                if state["historyState"] == "version=2":
+                if state["historyState"] == "version=1":
                     # The initialization Job migrates after the pre-Job check; probe tables only
                     # once migrated.
                     (verify_reader if role == ROLES[0] else verify_writer)(connection)

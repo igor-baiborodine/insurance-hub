@@ -115,8 +115,8 @@ func (r *catalogRows) Next(values []driver.Value) error {
 
 func catalogDatabase(t *testing.T, state string) (*sql.DB, *catalogConnection) {
 	t.Helper()
-	table := state == "version=1" || state == "version=2"
-	history := state == "pending" || state == "version=1" || state == "version=2"
+	table := state == "version=1"
+	history := state == "pending" || state == "version=1"
 	c := &catalogConnection{rows: map[string][]driver.Value{
 		inspectPlatformQuery:           {true},
 		inspectSchemaObjectsQuery:      {table, table, history, true},
@@ -136,7 +136,7 @@ func catalogDatabase(t *testing.T, state string) (*sql.DB, *catalogConnection) {
 }
 
 func TestStatus_InspectsSupportedStatesWithoutWrites(t *testing.T) {
-	for _, want := range []string{"uninitialized", "pending", "version=1", "version=2"} {
+	for _, want := range []string{"uninitialized", "pending", "version=1"} {
 		t.Run(want, func(t *testing.T) {
 			// given
 			db, connection := catalogDatabase(t, want)
@@ -181,7 +181,7 @@ func TestStatus_RejectsUnsafeCatalogAndRollsBack(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			// given
-			db, connection := catalogDatabase(t, "version=2")
+			db, connection := catalogDatabase(t, "version=1")
 			connection.rows[scenario.query] = scenario.values
 			if scenario.values == nil {
 				connection.failQuery = scenario.query
@@ -209,7 +209,7 @@ func TestApplyGrants_ReplayCommitsAndFailureRollsBack(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("grant failure=%t", fail), func(t *testing.T) {
 			// given
-			db, connection := catalogDatabase(t, "version=2")
+			db, connection := catalogDatabase(t, "version=1")
 			if fail {
 				connection.failQuery = applyWriterGrantsQuery
 			}

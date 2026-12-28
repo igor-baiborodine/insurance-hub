@@ -792,20 +792,24 @@ def test_fresh_refusal_repeat_and_privileges(postgres):
     assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
     # Goose may record only version 0 before a failed first migration. That pending state is
     # inspectable/read-only and retryable; it must not be confused with foreign partial schema.
-    admin("DROP OWNED BY go_document_reader; DROP ROLE go_document_reader;")
+    admin(
+        "CREATE FUNCTION document_admin.reject_document_create() RETURNS event_trigger "
+        "LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT FROM pg_event_trigger_ddl_commands() "
+        "WHERE object_identity='public.policy_document') THEN "
+        "RAISE EXCEPTION 'synthetic Document DDL failure'; END IF; END $$; "
+        "CREATE EVENT TRIGGER reject_document_create ON ddl_command_end "
+        "WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION document_admin.reject_document_create();"
+    )
     migrate(failure=True)
     assert admin("SELECT to_regclass('public.policy_document') IS NULL;") == "t"
     assert migrate("status") == "pending"
     assert migrate("version") == "0"
     admin(
-        resources.role_sql(
-            {role: "a" * 64 for role in resources.ROLES},
-            {"go_document_migrator", "go_document_writer"},
-            target,
-        )
+        "DROP EVENT TRIGGER reject_document_create; "
+        "DROP FUNCTION document_admin.reject_document_create();"
     )
     # when
-    assert migrate() == "version=2"
+    assert migrate() == "version=1"
     # then
     # The accepted schema; an empty table is valid.
     assert (
@@ -820,9 +824,9 @@ def test_fresh_refusal_repeat_and_privileges(postgres):
         )
         == "document"
     )
-    assert migrate() == "version=2"
-    assert migrate("status") == "version=2"
-    assert migrate("version") == "2"
+    assert migrate() == "version=1"
+    assert migrate("status") == "version=1"
+    assert migrate("version") == "1"
     admin(
         "SET ROLE document; INSERT INTO public.policy_document VALUES(nextval('public.hibernate_sequence'),'\\x25504446','SYN-362'),(nextval('public.hibernate_sequence'),NULL,'SYN-362'); SELECT setval('public.hibernate_sequence',35,true);"
     )
@@ -839,7 +843,7 @@ def test_fresh_refusal_repeat_and_privileges(postgres):
     admin(
         "SET ROLE document; ALTER TABLE public.goose_db_version_saved RENAME TO goose_db_version;"
     )
-    assert migrate() == "version=2"
+    assert migrate() == "version=1"
     assert (
         admin(
             "SELECT md5(string_agg(id||':'||coalesce(encode(bytes,'hex'),'null')||':'||policy_number,',' ORDER BY id)) FROM public.policy_document;"
@@ -963,8 +967,15 @@ def test_fresh_refusal_repeat_and_privileges(postgres):
     bad = dict(target, instanceID="00000000-0000-4000-8000-000000000999")
     mismatch = private(root / "wrong-target.json", json.dumps(bad))
     migrate(failure=True, enrollment=mismatch)
-    assert admin("SELECT count(*) FROM public.goose_db_version;") == "3"
-    admin("SET ROLE document; UPDATE public.goose_db_version SET version_id=99 WHERE version_id=2;")
+    assert admin("SELECT count(*) FROM public.goose_db_version;") == "2"
+    # A history with a version beyond the embedded migrations is refused.
+    admin(
+        "SET ROLE document; INSERT INTO public.goose_db_version(version_id,is_applied) VALUES(2,true);"
+    )
+    migrate("status", failure=True)
+    migrate(failure=True)
+    admin("SET ROLE document; DELETE FROM public.goose_db_version WHERE version_id=2;")
+    admin("SET ROLE document; UPDATE public.goose_db_version SET version_id=99 WHERE version_id=1;")
     migrate(failure=True)
 
 
@@ -975,21 +986,21 @@ def test_rejects_unsafe_schema_and_bounded_contention(postgres):
     migrate(failure=True)
     assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
     admin("ALTER DATABASE document OWNER TO document;")
-    assert migrate() == "version=2"
+    assert migrate() == "version=1"
     history = "SELECT string_agg(version_id::text,',' ORDER BY id) FROM public.goose_db_version;"
-    assert admin(history) == "0,1,2"
+    assert admin(history) == "0,1"
     # when / then
     # Schema drift and foreign objects are refused without changing the history.
     admin(
         "SET ROLE document; ALTER TABLE public.policy_document ALTER COLUMN bytes SET DEFAULT '\\x';"
     )
     migrate(failure=True)
-    assert admin(history) == "0,1,2"
+    assert admin(history) == "0,1"
     admin(
         "SET ROLE document; ALTER TABLE public.policy_document ALTER COLUMN bytes DROP DEFAULT; CREATE TABLE public.foreign_fixture(id integer);"
     )
     migrate(failure=True)
-    assert admin(history) == "0,1,2"
+    assert admin(history) == "0,1"
     admin("SET ROLE document; DROP TABLE public.foreign_fixture;")
     # An independent connection holds the actual migration advisory lock.
     proc = subprocess.Popen(
@@ -1014,7 +1025,7 @@ def test_rejects_unsafe_schema_and_bounded_contention(postgres):
         started = time.monotonic()
         migrate(failure=True, timeout="1s")
         assert time.monotonic() - started < 5
-        assert admin(history) == "0,1,2"
+        assert admin(history) == "0,1"
     finally:
         assert resources.terminate_process_group(proc, 5), "owned lock client cleanup failed"
     # The held backend exits when psql/docker is terminated; success must be possible after cleanup.
@@ -1026,7 +1037,7 @@ def test_rejects_unsafe_schema_and_bounded_contention(postgres):
             == "0"
         )
     )
-    assert migrate() == "version=2"
+    assert migrate() == "version=1"
 
 
 def test_minio_reader_preserves_credentials_and_denies_writes(tmp_path, monkeypatch):
@@ -1100,7 +1111,7 @@ def test_minio_reader_preserves_credentials_and_denies_writes(tmp_path, monkeypa
 def test_lookup_traverses_real_rpc_postgres_and_minio(postgres, tmp_path):
     # given
     admin, migrate, _target, root, pg_name = postgres
-    assert migrate() == "version=2"
+    assert migrate() == "version=1"
     pg_port = json.loads(run([DOCKER, "inspect", pg_name]))[0]["NetworkSettings"]["Ports"][
         "5432/tcp"
     ][0]["HostPort"]
@@ -1217,7 +1228,7 @@ def test_lookup_traverses_real_rpc_postgres_and_minio(postgres, tmp_path):
 def test_generation_traverses_real_dependencies(postgres, tmp_path):
     # given
     admin, migrate, _target, root, pg_name = postgres
-    assert migrate() == "version=2"
+    assert migrate() == "version=1"
     writer_password = "a" * 64
     pg_port = json.loads(run([DOCKER, "inspect", pg_name]))[0]["NetworkSettings"]["Ports"][
         "5432/tcp"
@@ -1412,7 +1423,7 @@ def test_event_to_http_lookup_traverses_real_dependencies(postgres, tmp_path):
     # The production configuration remains fixed to the ordinary Document group. Only the
     # integration worker receives the owned qualification group through test-only inputs.
     admin, migrate, _target, root, pg_name = postgres
-    assert migrate() == "version=2"
+    assert migrate() == "version=1"
     pg_port = json.loads(run([DOCKER, "inspect", pg_name]))[0]["NetworkSettings"]["Ports"][
         "5432/tcp"
     ][0]["HostPort"]

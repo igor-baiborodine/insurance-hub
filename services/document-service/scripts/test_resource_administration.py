@@ -655,7 +655,7 @@ def test_wrong_explicit_target_rejected_before_contact(monkeypatch, variable, va
     ("table", "history_state", "probed"),
     [
         (False, "uninitialized", []),
-        (True, "version=2", ["reader", "writer"]),
+        (True, "version=1", ["reader", "writer"]),
     ],
     ids=["fresh", "migrated"],
 )
@@ -752,7 +752,7 @@ def patch_verify_target(monkeypatch, state):
 
 def test_verify_checks_the_runtime_sessions_statement_timeout(monkeypatch):
     # given a migrated target whose runtime roles carry the bound
-    state = {"table": True, "historyState": "version=2", "roles": [], **BOUNDED_RUNTIME}
+    state = {"table": True, "historyState": "version=1", "roles": [], **BOUNDED_RUNTIME}
     patch_verify_target(monkeypatch, state)
     monkeypatch.setattr(resources, "verify_reader", lambda _connection: None)
     monkeypatch.setattr(resources, "verify_writer", lambda _connection: None)
@@ -779,7 +779,7 @@ def test_verify_requires_the_runtime_statement_timeouts(
     monkeypatch, timeouts, session, cancel_output, message
 ):
     # given a runtime role whose server-side statement bound is missing, wrong or not enforced
-    state = {"table": True, "historyState": "version=2", "roles": [], "statementTimeouts": timeouts}
+    state = {"table": True, "historyState": "version=1", "roles": [], "statementTimeouts": timeouts}
     patch_verify_target(monkeypatch, state)
     monkeypatch.setattr(resources, "verify_reader", lambda _connection: None)
     monkeypatch.setattr(resources, "verify_writer", lambda _connection: None)

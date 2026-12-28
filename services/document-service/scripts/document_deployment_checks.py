@@ -65,7 +65,7 @@ INIT_SELECTOR = {
 }
 ADMIN_DIRECTORY = "/etc/document-admin"
 QA_ADMINISTRATION_PATH = "./k8s/overlays/qa/svc/document/administration"
-HISTORY_STATES = {"uninitialized", "pending", "version=1", "version=2"}
+HISTORY_STATES = {"uninitialized", "pending", "version=1"}
 # resource-verify reads this fixed synthetic object; the target must already hold it.
 RESOURCE_PROBE_KEY = "2026/02/SYN-362.pdf"
 DNS_EGRESS = {
@@ -1194,7 +1194,7 @@ def initialization_complete(target: Target) -> None:
     initialization_check(target)
     state = resource_snapshot(target)["postgres"]
     require(
-        state["table"] is True and state["historyState"] == "version=2",
+        state["table"] is True and state["historyState"] == "version=1",
         "Document initialization is absent or differs from target enrollment",
     )
 

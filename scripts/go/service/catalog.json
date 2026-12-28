@@ -198,8 +198,7 @@
       ],
       "administration": {
         "assets": {
-          "migration": "services/document-service/internal/administration/migrations/00001_document.sql",
-          "writer-migration": "services/document-service/internal/administration/migrations/00002_document_writer.sql"
+          "migration": "services/document-service/internal/administration/migrations/00001_document.sql"
         },
         "maxMigrationSeconds": 180,
         "minimumJobReserveSeconds": 60,

@@ -203,7 +203,7 @@ synthetic object `2026/02/SYN-362.pdf` described under
 [Verification and focused disposable smoke](#verification-and-focused-disposable-smoke), then applies
 the Job and its egress policy under one `-<release>-a<attempt>` suffix and waits for the Job. The
 migration is a no-op on a migrated schema. `resource-verify` and `resource-inspect` must then
-report a migrated target (`historyState` `version=2`) before the API Deployment is applied. A
+report a migrated target (`historyState` `version=1`) before the API Deployment is applied. A
 failed Job is retained and stops the deployment, so the previous Pod keeps serving.
 
 For a local-dev replacement, capture the current Go image before preflight and declare it until
@@ -419,7 +419,7 @@ Require all of the following before proposing the bundle:
 
 Commit only the emitted bundle path through a reviewed pull request. Merging it is a separately
 authorized QA activation. After Flux applies it, the new initialization Job reruns against the
-existing QA database and reports `version=2` with no new migration. Then run
+existing QA database and reports `version=1` with no new migration. Then run
 [Observe QA](#observe-qa) with
 `DEPLOY_SOURCE_REVISION="$source_commit"` and `DEPLOY_IMAGE_SOURCE_REVISION="$image_source"`.
 The digest and runtime version must be unchanged, and `qa-document-api` must report
@@ -637,21 +637,19 @@ must be inspected before rerunning.
 The release initialization Job migrates the schema with the enrollment and migrator Secrets:
 `<environment>-document-postgres-admin-target` and `<environment>-document-postgres-migrator-creds`,
 each mounted read-only under `/etc/document-admin`. `resource-inspect` reports the migration
-history read-only as `postgres.historyState`: `uninitialized`, `pending`, `version=1` or
-`version=2`.
+history read-only as `postgres.historyState`: `uninitialized`, `pending` or `version=1`.
 
 For a fresh installation, infrastructure and resource ensure must already exist. The first
 deployment's `<environment>-document-init-<release>-a<attempt>` Job creates the accepted nullable
-bytea/policy-number table and increment-1 sequence as `document`, records Goose versions 1 and 2,
-grants reader SELECT, and grants the separate writer INSERT plus sequence USAGE before the API
-rolls. `resource-inspect` then reports `version=2`.
+bytea/policy-number table and increment-1 sequence as `document` and records Goose version 1. It
+then grants reader SELECT and the separate writer INSERT plus sequence USAGE in one transaction
+before the API rolls. `resource-inspect` then reports `version=1`.
 
 Under Goose's session lock on the Document administration key, and before Goose creates its
 history, the Job validates the target, the complete table/column/constraint/index/owner, the
 sequence shape and the history. An installed schema without migration history, a partial or
 foreign schema and history drift fail the Job. On a migrated schema the Job is a no-op
-that restores the reader grants and reports `version=2`. Writer object grants remain owned by the
-immutable version-2 migration. Applied SQL is immutable; use forward migrations for later changes.
+that reapplies the reader and writer grants and reports `version=1`. Applied SQL is immutable; use forward migrations for later changes.
 No down/reset, reseeding or ownership transfer exists.
 
 A refused Job changes nothing. A failed first migration may leave Goose's `pending` history, which
