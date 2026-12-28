@@ -119,9 +119,9 @@ runtime reader still has no migration or seeding path.
 Administration deliberately uses a small validation boundary: the connected identity and protected
 marker, Product columns/primary key/owner and behavior-affecting features, and logical Goose history.
 Owner-only legacy tables, renamed primary-key constraints and additional ordinary non-unique indexes
-are accepted. Goose owns its history sequence/index/default layout. Migration reapplies explicit
-reader and optional seeder table grants transactionally on every successful run, including replay
-after interrupted grant setup; version-1 migration assets remain unchanged.
+are accepted. Goose owns its history sequence/index/default layout. The version-1 migration is DDL
+only. Migration then applies explicit reader and optional seeder table grants transactionally on
+every successful run, including replay after interrupted grant setup.
 
 Platform provisioning owns role memberships, restricted login attributes and database/schema/default
 permissions. Commands do not enumerate every role or ACL or attempt general permission repair.
