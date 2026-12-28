@@ -26,8 +26,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 ROOT = Path(os.environ.get("INSURANCE_HUB_ROOT", Path(__file__).resolve().parents[3])).resolve()
 sys.path.insert(0, str(ROOT))
 
@@ -45,35 +43,10 @@ WRITER = "go_dashboard_writer"
 TOPIC = "policy-registered"
 GROUP = "dashboard-service"
 ASSET = ROOT / "services/dashboard-service/internal/administration/registration.json"
-TOPIC_OWNER = "infra"
-TOPIC_TARGET = "make kafka-topics-deploy"
 
 
 class AdministrationError(RuntimeError):
     """The ordinary registration boundary differs from the accepted contract."""
-
-
-def infra_topic(environment: str) -> dict[str, Any]:
-    """Return the infra-owned topic resource for one environment's Kafka overlay."""
-    path = ROOT / "k8s/overlays" / environment / "infra/kafka/topics.yaml"
-    try:
-        documents = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
-    except (OSError, yaml.YAMLError) as error:
-        raise AdministrationError("infra topic manifest is unavailable") from error
-    matches = [
-        document
-        for document in documents
-        if isinstance(document, dict)
-        and document.get("kind") == "KafkaTopic"
-        and document.get("metadata", {}).get("name") == TOPIC
-    ]
-    require(len(matches) == 1, f"infra topic manifest does not declare {TOPIC} once")
-    topic = matches[0]
-    require(
-        topic["metadata"].get("labels", {}).get("insurance-hub.io/owner") == TOPIC_OWNER,
-        "infra topic manifest owner differs",
-    )
-    return topic
 
 
 def require(condition: object, message: str) -> None:
@@ -104,7 +77,6 @@ def load_definition(path: Path = ASSET) -> dict[str, Any]:
                 "privileges": ["index"],
             },
             "topic": TOPIC,
-            "topicOwner": TOPIC_OWNER,
             "consumerGroup": GROUP,
             "cleanup": False,
         },
@@ -142,7 +114,6 @@ class Target:
         self.kafka_cluster = selected.coordinate("kafkaCluster")
         self.kafka_public_ca_secret = selected.coordinate("kafkaPublicCASecret")
         self.kafka_ca_secret = selected.trust_secret("kafka")
-        self.kafka_replicas = selected.coordinate("kafkaReplicas")
         self.kubectl = os.environ.get("KUBECTL", "kubectl")
 
     run = shared.Target.run
@@ -317,47 +288,6 @@ class Target:
         except (TypeError, ValueError) as error:
             raise AdministrationError("Elasticsearch trust data is malformed") from error
         require(stored == certificate, "Elasticsearch trust differs from the ECK public CA")
-
-    def verify_topic(self) -> None:
-        """Require the infra-owned topic resource, Ready and equal to its manifest."""
-        topic = self.json(
-            "get",
-            "kafkatopic",
-            TOPIC,
-            "--ignore-not-found",
-            namespace=self.data_namespace,
-        )
-        require(
-            bool(topic),
-            f"KafkaTopic/{TOPIC} is absent; provision it with {TOPIC_TARGET} for "
-            f"{self.environment}",
-        )
-        expected = infra_topic(self.environment)
-        expected_metadata = expected["metadata"]
-        require(
-            expected_metadata.get("namespace") == self.data_namespace
-            and expected_metadata["labels"].get("strimzi.io/cluster") == self.kafka_cluster
-            and expected["spec"].get("replicas") == self.kafka_replicas,
-            "infra topic manifest differs from the catalog",
-        )
-        metadata = topic.get("metadata", {})
-        labels = metadata.get("labels", {})
-        conditions = topic.get("status", {}).get("conditions", [])
-        require(
-            topic.get("kind") == "KafkaTopic"
-            and metadata.get("name") == TOPIC
-            and metadata.get("namespace") == self.data_namespace
-            and all(labels.get(key) == value for key, value in expected_metadata["labels"].items())
-            and topic.get("spec") == expected["spec"],
-            f"KafkaTopic/{TOPIC} differs from the infra manifest",
-        )
-        require(
-            any(
-                condition.get("type") == "Ready" and condition.get("status") == "True"
-                for condition in conditions
-            ),
-            f"KafkaTopic/{TOPIC} is not Ready",
-        )
 
     def kafka_broker(self) -> str:
         pods = self.json(
@@ -845,7 +775,6 @@ def execute(operation: str) -> None:
     require(b"BEGIN CERTIFICATE" in kafka_ca, "Kafka public CA differs")
     if operation == "ensure":
         target.ensure_kafka_trust(kafka_ca)
-    target.verify_topic()
     certificate = (
         target.secret_value(target.data_namespace, target.public_ca_secret, "ca.crt")
         if target.public_ca_secret

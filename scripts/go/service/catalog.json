@@ -314,8 +314,7 @@
             "service": "local-dev-elasticsearch-es-http",
             "adminSecret": "local-dev-elasticsearch-es-elastic-user",
             "kafkaCluster": "local-dev-kafka",
-            "kafkaPublicCASecret": "local-dev-kafka-cluster-ca-cert",
-            "kafkaReplicas": 1
+            "kafkaPublicCASecret": "local-dev-kafka-cluster-ca-cert"
           }
         },
         "qa": {
@@ -338,8 +337,7 @@
             "publicCASecret": "qa-elasticsearch-es-http-certs-public",
             "serverName": "qa-elasticsearch-es-http.qa-data.svc.cluster.local",
             "kafkaCluster": "qa-kafka",
-            "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert",
-            "kafkaReplicas": 3
+            "kafkaPublicCASecret": "qa-kafka-cluster-ca-cert"
           }
         }
       }

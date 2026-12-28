@@ -219,9 +219,9 @@ The operator selects the target with `DASHBOARD_RESOURCE_ENV`, `_CONTEXT`, `_SVC
 `DASHBOARD_RESOURCE_CONFIRM=<operation>-<environment>-dashboard-resources`, as documented in the
 [deployment runbook](deployment-runbook.md). `resource-test-fast` runs the guard tests with fake
 adapters. The targets never seed documents, print
-credentials or place credentials on a host command line. Every operation requires the infra-owned
-`policy-registered` `KafkaTopic`, Ready and equal to the environment's Kafka overlay manifest, and
-never creates it: provision the topic with `make kafka-topics-deploy`.
+credentials or place credentials on a host command line. They create no Kafka topic: the
+`policy-registered` topic belongs to its infra manifest, and Dashboard's startup preflight refuses
+to start without it.
 
 The guarded local-dev sequence uses catalog service `dashboard`, context
 `kind-local-dev-insurance-hub` and namespace coordinate `local-dev-all`:
