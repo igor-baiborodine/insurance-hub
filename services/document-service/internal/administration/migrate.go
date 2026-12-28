@@ -140,6 +140,8 @@ func Status(parent context.Context, db *sql.DB, target Target) (state string, re
 	return state, nil
 }
 
+// validatingLocker checks the target and schema after taking the session lock and before Goose
+// creates its history, so a refused run leaves no history or schema behind.
 type validatingLocker struct {
 	lock.SessionLocker
 	target Target
@@ -149,26 +151,7 @@ func (l validatingLocker) SessionLock(ctx context.Context, conn *sql.Conn) error
 	if err := l.SessionLocker.SessionLock(ctx, conn); err != nil {
 		return err
 	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		var exists bool
-		err = tx.QueryRowContext(ctx, inspectDocumentPresenceQuery).
-			Scan(&exists)
-		if err == nil && exists {
-			_, err = tx.ExecContext(
-				ctx,
-				lockDocumentQuery,
-			)
-		}
-		if err == nil {
-			_, err = inspect(ctx, tx, l.target)
-		}
-		if err == nil {
-			err = tx.Commit()
-		}
-	}
-	if err != nil {
+	if _, err := inspect(ctx, conn, l.target); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
 		defer cancel()
 		return errors.Join(err, l.SessionLocker.SessionUnlock(cleanup, conn))

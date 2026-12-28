@@ -752,7 +752,7 @@ def postgres(tmp_path):
         yield admin, migrate, target, tmp_path, name
 
 
-def test_fresh_adoption_repeat_and_privileges(postgres):
+def test_fresh_refusal_repeat_and_privileges(postgres):
     # given
     admin, migrate, target, root, _name = postgres
     assert migrate("status") == "uninitialized"
@@ -807,7 +807,7 @@ def test_fresh_adoption_repeat_and_privileges(postgres):
     # when
     assert migrate() == "version=2"
     # then
-    # Exact independent legacy schema; an empty table is valid and no JVM is required.
+    # The accepted schema; an empty table is valid.
     assert (
         admin(
             "SELECT string_agg(column_name||':'||data_type||':'||is_nullable,',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema='public' AND table_name='policy_document';"
@@ -829,10 +829,16 @@ def test_fresh_adoption_repeat_and_privileges(postgres):
     baseline = admin(
         "SELECT md5(string_agg(id||':'||coalesce(encode(bytes,'hex'),'null')||':'||policy_number,',' ORDER BY id)) FROM public.policy_document;"
     )
-    # Turn initialized fixture into an independent Java-owned populated schema, then adopt it.
-    admin("SET ROLE document; DROP TABLE public.goose_db_version;")
-    assert migrate("status") == "unmanaged"
-    assert migrate() == "version=2"
+    # An installed schema without migration history is refused before Goose creates its history.
+    admin(
+        "SET ROLE document; ALTER TABLE public.goose_db_version RENAME TO goose_db_version_saved;"
+    )
+    migrate("status", failure=True)
+    migrate(failure=True)
+    assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
+    admin(
+        "SET ROLE document; ALTER TABLE public.goose_db_version_saved RENAME TO goose_db_version;"
+    )
     assert migrate() == "version=2"
     assert (
         admin(
@@ -962,32 +968,28 @@ def test_fresh_adoption_repeat_and_privileges(postgres):
     migrate(failure=True)
 
 
-def test_rejects_unsafe_schema_sequence_and_bounded_contention(postgres):
+def test_rejects_unsafe_schema_and_bounded_contention(postgres):
     # given
     admin, migrate, _target, _root, name = postgres
     admin("ALTER DATABASE document OWNER TO postgres;")
     migrate(failure=True)
     assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
     admin("ALTER DATABASE document OWNER TO document;")
-    # Start with independently stated legacy DDL, not output from the new migration.
-    admin(
-        "SET ROLE document; CREATE TABLE public.policy_document(id bigint PRIMARY KEY,bytes bytea,policy_number varchar(255)); CREATE SEQUENCE public.hibernate_sequence AS bigint; INSERT INTO public.policy_document VALUES(5,'\\x','SYN-362');"
-    )
+    assert migrate() == "version=2"
+    history = "SELECT string_agg(version_id::text,',' ORDER BY id) FROM public.goose_db_version;"
+    assert admin(history) == "0,1,2"
     # when / then
-    # A sequence behind existing rows rejects without history creation or repair.
-    migrate(failure=True)
-    assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
-    assert admin("SELECT last_value||':'||is_called FROM public.hibernate_sequence;") == "1:false"
+    # Schema drift and foreign objects are refused without changing the history.
     admin(
-        "SET ROLE document; SELECT setval('public.hibernate_sequence',35,true); ALTER TABLE public.policy_document ALTER COLUMN bytes SET DEFAULT '\\x';"
+        "SET ROLE document; ALTER TABLE public.policy_document ALTER COLUMN bytes SET DEFAULT '\\x';"
     )
     migrate(failure=True)
-    assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
+    assert admin(history) == "0,1,2"
     admin(
         "SET ROLE document; ALTER TABLE public.policy_document ALTER COLUMN bytes DROP DEFAULT; CREATE TABLE public.foreign_fixture(id integer);"
     )
     migrate(failure=True)
-    assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
+    assert admin(history) == "0,1,2"
     admin("SET ROLE document; DROP TABLE public.foreign_fixture;")
     # An independent connection holds the actual migration advisory lock.
     proc = subprocess.Popen(
@@ -1012,7 +1014,7 @@ def test_rejects_unsafe_schema_sequence_and_bounded_contention(postgres):
         started = time.monotonic()
         migrate(failure=True, timeout="1s")
         assert time.monotonic() - started < 5
-        assert admin("SELECT to_regclass('public.goose_db_version') IS NULL;") == "t"
+        assert admin(history) == "0,1,2"
     finally:
         assert resources.terminate_process_group(proc, 5), "owned lock client cleanup failed"
     # The held backend exits when psql/docker is terminated; success must be possible after cleanup.

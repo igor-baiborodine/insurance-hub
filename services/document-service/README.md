@@ -480,13 +480,13 @@ authorization.
 
 The standalone `cmd/migrate` uses `internal/service/administration.go` for command lifecycle,
 `internal/postgres/administration.go` for connections, and `internal/administration` for migration
-policy/SQL, following Product. These own Document PostgreSQL setup/adoption and read-only
+policy/SQL, following Product. These own Document PostgreSQL setup and read-only
 status/version. The image ships the migrator as `/document-migrate`, and the release
 initialization Job runs it before the API rolls; server startup never migrates. Service-local
 resource tooling owns protected PostgreSQL/MinIO reader and writer credentials plus
 exact-match-only jsreport template provisioning separately. See
 [explicit database, writer and template administration](deployment-runbook.md#explicit-database-writer-and-template-administration)
-for fresh initialization, compatible adoption, target requirements, credential recovery and
+for fresh initialization, refusals, target requirements, credential recovery and
 focused `resource-test-fast`, `test-administration` and `resource-test-integration` commands. The
 runtime mounts only its separate reader/writer Secrets; the migrator and administrative target
 credentials are mounted only by the initialization Job.

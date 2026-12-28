@@ -12,7 +12,7 @@
     - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Monitoring coordinates and guarded QA operation](#monitoring-coordinates-and-guarded-qa-operation)
   - [Explicit database, writer and template administration](#explicit-database-writer-and-template-administration)
-    - [Fresh schema initialization and compatible adoption](#fresh-schema-initialization-and-compatible-adoption)
+    - [Schema initialization and refusals](#schema-initialization-and-refusals)
     - [Verification and focused disposable smoke](#verification-and-focused-disposable-smoke)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -547,7 +547,7 @@ investigation sequence.
 The administrative executable and resource tooling are separate from API startup. Lookup uses the
 restricted reader identities only; the final Go worker uses the separate writer identities and
 owns ordinary registration after the authorized handover.
-`document` owns both fresh and adopted tables/sequences/history. `go_document_migrator` is a
+`document` owns the table, sequence and history. `go_document_migrator` is a
 NOINHERIT login that explicitly assumes `document`; `go_document_reader` has SELECT only.
 `go_document_writer` has INSERT plus sequence USAGE and no read, update, delete, DDL or owner
 membership. `resource-ensure` sets `statement_timeout = '3s'` on the reader and the writer. The
@@ -632,7 +632,7 @@ policy/ownership blocks setup. Inspect the protected state and resolve its prove
 retry by deleting resources or generating replacement credentials. Unexpected/ambiguous outcomes
 must be inspected before rerunning.
 
-### Fresh schema initialization and compatible adoption
+### Schema initialization and refusals
 
 The release initialization Job migrates the schema with the enrollment and migrator Secrets:
 `<environment>-document-postgres-admin-target` and `<environment>-document-postgres-migrator-creds`,
@@ -646,13 +646,10 @@ bytea/policy-number table and increment-1 sequence as `document`, records Goose 
 grants reader SELECT, and grants the separate writer INSERT plus sequence USAGE before the API
 rolls. `resource-inspect` then reports `version=2`.
 
-For populated compatible storage without history, the same Job adopts it. It validates the complete
-table/column/constraint/index/owner, sequence shape/progress and history before Goose can write.
-Under the bounded Document advisory lock, adoption briefly holds a table lock against concurrent
-inserts for sequence safety validation. The migrator never calls nextval/setval on that sequence;
-it checks safety against existing IDs rather than computing a replacement position from them.
-Compatible data, duplicates, IDs, bytes and sequence progress are preserved; partial/foreign schema,
-unsafe/exhausted sequence and history drift fail the Job. On a migrated schema the Job is a no-op
+Under Goose's session lock on the Document administration key, and before Goose creates its
+history, the Job validates the target, the complete table/column/constraint/index/owner, the
+sequence shape and the history. An installed schema without migration history, a partial or
+foreign schema and history drift fail the Job. On a migrated schema the Job is a no-op
 that restores the reader grants and reports `version=2`. Writer object grants remain owned by the
 immutable version-2 migration. Applied SQL is immutable; use forward migrations for later changes.
 No down/reset, reseeding or ownership transfer exists.
@@ -708,8 +705,8 @@ pinned PostgreSQL, Chainguard MinIO, MinIO-client, JSReport, Kafka and Poppler i
 digest.
 The suite creates uniquely named/labeled local containers, temporary PostgreSQL storage and private
 synthetic TLS/credential files; cleanup removes only those containers/files. It proves fresh
-Java-independent setup, compatible adoption/replay, byte/ID/sequence preservation, subsequent safe
-ID allocation, schema/history/target rejection, bounded contention, TLS hostname rejection and
+setup and replay, the refusal of an installed schema without history, byte/ID/sequence
+preservation, schema/history/target rejection, bounded contention, TLS hostname rejection and
 actual PostgreSQL/MinIO read and denied-write/admin behavior. It is not evidence of deployed
 permissions, QA CA distribution or live network policy. Retain bounded logs in the operation's
 private evidence directory when recording a delivery result; do not copy temporary credentials or

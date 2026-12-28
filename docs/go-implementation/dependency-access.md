@@ -289,7 +289,8 @@ Every service records its history the same way: ordered SQL migrations embedded 
 goose's `public.goose_db_version` table owned by the service's owner role, and goose's PostgreSQL
 session lock on the service's administration lock key. Under that lock, before goose creates its
 history, the migrator checks the enrolled target identity and the schema, so a refused run leaves
-no history, schema or data behind. The grants run after the migration and again on every rerun,
+no history, schema or data behind. Every first migration is plain DDL, and no migrator adopts an
+existing schema without history: it refuses one. The grants run after the migration and again on every rerun,
 under the same key as a transaction lock. `resource-inspect` reports the state from that history:
 `uninitialized`, `pending` or `version=1`, and `unmanaged` for an existing schema without history. `check-migration-schema` (Product, Document) and `check-sql-drift`
 (Product, Policy, Payment) compare the schema with the migrations; Pricing has neither target.
@@ -328,10 +329,6 @@ These differences are intentional and stay:
   `kafkaCluster` only to copy the cluster CA.
 - **Readiness sets differ** because each service checks what its own requests need (see
   [startup and readiness](#startup-and-readiness)).
-- **An existing schema without history is adopted by Product and Document only.** Their first
-  migrations guard each `CREATE`, so they skip a table that already exists and record the history
-  for it. Pricing, Policy and Payment write plain DDL and refuse such a schema before goose creates its
-  history (see [schema migration](#schema-migration-and-seed-data)).
 - **Payment's MinIO identity is named `reader` but writes.** The importer stores processed copies
   and removes the exact source version in `payments-import`, so the identity holds those rights.
   The managed name is kept, because renaming it would replace a live identity and its Secret for no

@@ -655,10 +655,9 @@ def test_wrong_explicit_target_rejected_before_contact(monkeypatch, variable, va
     ("table", "history_state", "probed"),
     [
         (False, "uninitialized", []),
-        (True, "uninitialized", []),
         (True, "version=2", ["reader", "writer"]),
     ],
-    ids=["fresh", "compatible-adoption", "migrated"],
+    ids=["fresh", "migrated"],
 )
 def test_verify_probes_tables_only_after_migration(monkeypatch, table, history_state, probed):
     # given an enrolled target before or after its initialization Job
