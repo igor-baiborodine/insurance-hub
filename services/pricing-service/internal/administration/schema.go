@@ -71,7 +71,9 @@ func inspectSchema(ctx context.Context, tx queryRower) (string, error) {
 	}
 	if !hasHistory {
 		if hasTariffObjects {
-			return "unmanaged", nil
+			return "", &operationError{
+				"installed Pricing schema has no migration history",
+			}
 		}
 		return "uninitialized", nil
 	}

@@ -127,11 +127,7 @@ func (l validatingLocker) SessionLock(ctx context.Context, conn *sql.Conn) error
 	if err := l.SessionLocker.SessionLock(ctx, conn); err != nil {
 		return err
 	}
-	status, err := inspect(ctx, conn, l.target)
-	if err == nil && status == "unmanaged" {
-		err = &operationError{"refuse unmanaged Pricing tariff schema"}
-	}
-	if err != nil {
+	if _, err := inspect(ctx, conn, l.target); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
 		defer cancel()
 		return errors.Join(err, l.SessionLocker.SessionUnlock(cleanup, conn))

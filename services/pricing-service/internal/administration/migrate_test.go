@@ -19,13 +19,13 @@ func TestMigrate_RefusesBeforeCreatingHistory(t *testing.T) {
 			want:    "connected role differs from enrollment",
 		},
 		{
-			name: "unmanaged tariff schema",
+			name: "installed schema without history",
 			answers: map[string][]driver.Value{
 				inspectPlatformQuery:       {true},
 				inspectPlatformMarkerQuery: {true},
 				inspectSchemaObjectsQuery:  {true, false},
 			},
-			want: "refuse unmanaged Pricing tariff schema",
+			want: "installed Pricing schema has no migration history",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
