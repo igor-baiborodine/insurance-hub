@@ -2,15 +2,14 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-document-release-13d84306c24a4f04
+  name: qa-document-release-e2c8803b3fcce1a8
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 13d84306c24a4f042d6a545540c66b29c7d8f678fb336fcb6522c1fa309d52f1
-    insurance-hub.io/source-revision: 363ae9a37faac8ad7b417d5baa6adb8a533c0698
-    insurance-hub.io/image-digest: sha256:afbcaffdbe87d2a210737d59467d43432dc0394c4b71fa7973682e9ae07b5ada
-    insurance-hub.io/image-source-revision: 363ae9a37faac8ad7b417d5baa6adb8a533c0698
-    insurance-hub.io/asset-hashes: '{"migration": "8167cb653334470ec4a56c85e4a449aba87ca7679f63dd1a3e05d7e48240715d",
-      "writer-migration": "36a26e28bc7ece83040512e5efeaf42dd1a70fa1450031b920e7b77234bf5a40"}'
+    insurance-hub.io/release-identity: e2c8803b3fcce1a84135f61d16979829dadd85c5da1a95ba602c495aa65d5f98
+    insurance-hub.io/source-revision: f619fa3665fc6319ba6fd47e4f0d603db3d1edbf
+    insurance-hub.io/image-digest: sha256:6bd85241a5ecbc50560eb25d41af18deb5b74381780fdce49ee06b1ba5d393a5
+    insurance-hub.io/image-source-revision: f619fa3665fc6319ba6fd47e4f0d603db3d1edbf
+    insurance-hub.io/asset-hashes: '{"migration": "0da69b120e2828df5ee274dfb7a244c133b53706c4c93f8d87e186f27a76c3e3"}'
     insurance-hub.io/target-revision: '1'
     insurance-hub.io/credential-revision: '1'
     insurance-hub.io/migration-timeout: 120s
@@ -18,20 +17,19 @@ spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: 363ae9a37faac8ad7b417d5baa6adb8a533c0698
+    commit: f619fa3665fc6319ba6fd47e4f0d603db3d1edbf
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: qa-document-init-13d84306c24a4f04-a1
+  name: qa-document-init-e2c8803b3fcce1a8-a1
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 13d84306c24a4f042d6a545540c66b29c7d8f678fb336fcb6522c1fa309d52f1
-    insurance-hub.io/source-revision: 363ae9a37faac8ad7b417d5baa6adb8a533c0698
-    insurance-hub.io/image-digest: sha256:afbcaffdbe87d2a210737d59467d43432dc0394c4b71fa7973682e9ae07b5ada
-    insurance-hub.io/image-source-revision: 363ae9a37faac8ad7b417d5baa6adb8a533c0698
-    insurance-hub.io/asset-hashes: '{"migration": "8167cb653334470ec4a56c85e4a449aba87ca7679f63dd1a3e05d7e48240715d",
-      "writer-migration": "36a26e28bc7ece83040512e5efeaf42dd1a70fa1450031b920e7b77234bf5a40"}'
+    insurance-hub.io/release-identity: e2c8803b3fcce1a84135f61d16979829dadd85c5da1a95ba602c495aa65d5f98
+    insurance-hub.io/source-revision: f619fa3665fc6319ba6fd47e4f0d603db3d1edbf
+    insurance-hub.io/image-digest: sha256:6bd85241a5ecbc50560eb25d41af18deb5b74381780fdce49ee06b1ba5d393a5
+    insurance-hub.io/image-source-revision: f619fa3665fc6319ba6fd47e4f0d603db3d1edbf
+    insurance-hub.io/asset-hashes: '{"migration": "0da69b120e2828df5ee274dfb7a244c133b53706c4c93f8d87e186f27a76c3e3"}'
     insurance-hub.io/target-revision: '1'
     insurance-hub.io/credential-revision: '1'
     insurance-hub.io/migration-timeout: 120s
@@ -43,22 +41,22 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-document-release-13d84306c24a4f04
+    name: qa-document-release-e2c8803b3fcce1a8
   path: ./k8s/overlays/qa/svc/document/administration
   images:
   - name: insurance-hub-document-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/document-api
-    newTag: 1.7.2
-    digest: sha256:afbcaffdbe87d2a210737d59467d43432dc0394c4b71fa7973682e9ae07b5ada
+    newTag: 1.7.3
+    digest: sha256:6bd85241a5ecbc50560eb25d41af18deb5b74381780fdce49ee06b1ba5d393a5
   retryInterval: 1m
-  nameSuffix: -13d84306c24a4f04-a1
+  nameSuffix: -e2c8803b3fcce1a8-a1
   postBuild:
     substitute:
       MIGRATION_TIMEOUT: 120s
   healthChecks:
   - apiVersion: batch/v1
     kind: Job
-    name: qa-document-init-13d84306c24a4f04-a1
+    name: qa-document-init-e2c8803b3fcce1a8-a1
     namespace: qa-svc
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -67,12 +65,11 @@ metadata:
   name: qa-document-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 13d84306c24a4f042d6a545540c66b29c7d8f678fb336fcb6522c1fa309d52f1
-    insurance-hub.io/source-revision: 363ae9a37faac8ad7b417d5baa6adb8a533c0698
-    insurance-hub.io/image-digest: sha256:afbcaffdbe87d2a210737d59467d43432dc0394c4b71fa7973682e9ae07b5ada
-    insurance-hub.io/image-source-revision: 363ae9a37faac8ad7b417d5baa6adb8a533c0698
-    insurance-hub.io/asset-hashes: '{"migration": "8167cb653334470ec4a56c85e4a449aba87ca7679f63dd1a3e05d7e48240715d",
-      "writer-migration": "36a26e28bc7ece83040512e5efeaf42dd1a70fa1450031b920e7b77234bf5a40"}'
+    insurance-hub.io/release-identity: e2c8803b3fcce1a84135f61d16979829dadd85c5da1a95ba602c495aa65d5f98
+    insurance-hub.io/source-revision: f619fa3665fc6319ba6fd47e4f0d603db3d1edbf
+    insurance-hub.io/image-digest: sha256:6bd85241a5ecbc50560eb25d41af18deb5b74381780fdce49ee06b1ba5d393a5
+    insurance-hub.io/image-source-revision: f619fa3665fc6319ba6fd47e4f0d603db3d1edbf
+    insurance-hub.io/asset-hashes: '{"migration": "0da69b120e2828df5ee274dfb7a244c133b53706c4c93f8d87e186f27a76c3e3"}'
     insurance-hub.io/target-revision: '1'
     insurance-hub.io/credential-revision: '1'
     insurance-hub.io/migration-timeout: 120s
@@ -84,15 +81,15 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-document-release-13d84306c24a4f04
+    name: qa-document-release-e2c8803b3fcce1a8
   path: ./k8s/overlays/qa/svc/document
   images:
   - name: insurance-hub-document-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/document-api
-    newTag: 1.7.2
-    digest: sha256:afbcaffdbe87d2a210737d59467d43432dc0394c4b71fa7973682e9ae07b5ada
+    newTag: 1.7.3
+    digest: sha256:6bd85241a5ecbc50560eb25d41af18deb5b74381780fdce49ee06b1ba5d393a5
   postBuild:
     substitute:
-      DOCUMENT_SERVICE_VERSION: git-363ae9a37faa
+      DOCUMENT_SERVICE_VERSION: git-f619fa3665fc
   dependsOn:
-  - name: qa-document-init-13d84306c24a4f04-a1
+  - name: qa-document-init-e2c8803b3fcce1a8-a1
