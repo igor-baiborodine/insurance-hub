@@ -12,7 +12,7 @@
     - [Statement importer operation](#statement-importer-operation)
   - [Dependency access](#dependency-access)
     - [PostgreSQL resources and schema](#postgresql-resources-and-schema)
-    - [MinIO reader](#minio-reader)
+    - [MinIO writer](#minio-writer)
     - [Access checks](#access-checks)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -149,8 +149,8 @@ startup check. Either condition stalls `qa-payment-api`.
 | --- | --- | --- |
 | Login `go_payment_writer` | `qa-postgres-payment` in `qa-data` | `LOGIN`, `CONNECT` on `payment`; role-level `statement_timeout = '2s'`; no ownership, membership or `CREATE` (see [PostgreSQL resources and schema](#postgresql-resources-and-schema)) |
 | Secret `qa-payment-postgres-writer-creds` | `qa-svc` | `database-url`, `ca.crt` from `qa-postgres-payment-ca` |
-| MinIO user and policy `payment-reader` | `qa-minio-payment` tenant | Get, put and delete objects plus list and location on `payments-import` only (see [MinIO reader](#minio-reader)) |
-| Secret `qa-payment-minio-reader-creds` | `qa-svc` | `endpoint`, `access-key`, `secret-key`, `ca.crt` from the tenant namespace `kube-root-ca.crt` |
+| MinIO user and policy `payment-writer` | `qa-minio-payment` tenant | Get, put and delete objects plus list and location on `payments-import` only (see [MinIO reader](#minio-reader)) |
+| Secret `qa-payment-minio-writer-creds` | `qa-svc` | `endpoint`, `access-key`, `secret-key`, `ca.crt` from the tenant namespace `kube-root-ca.crt` |
 | Secret `qa-payment-kafka-ca` | `qa-svc` | `ca.crt` copied from `qa-kafka-cluster-ca-cert` in `qa-data` |
 
 Run the [access checks](#access-checks) against QA and record the results before publishing
@@ -405,7 +405,7 @@ kubectl --context qa-insurance-hub -n qa-svc get job -l app.kubernetes.io/name=p
 The workload reads three Secrets in its service namespace and nothing else. A missing or partial
 Secret blocks deployment; do not start the workload with a substitute credential. The Payment
 resource targets own the PostgreSQL logins, the enrollment, both database Secrets and the Kafka
-trust copy, and the MinIO reader: its policy, user, binding, bucket versioning and Secret.
+trust copy, and the MinIO writer: its policy, user, binding, bucket versioning and Secret.
 
 ### PostgreSQL resources and schema
 
@@ -459,31 +459,31 @@ and requires the server to cancel a writer statement that outlasts it (SQLSTATE 
 `go_payment_writer` connects to `payment` only: it owns no object, holds no role membership and
 cannot create schemas or objects. The database owner `payment` keeps all schema authority.
 
-### MinIO reader
+### MinIO writer
 
-`payment-reader` may list and locate `payments-import`, get and put its objects, and delete exact
+`payment-writer` may list and locate `payments-import`, get and put its objects, and delete exact
 object versions. The pinned MinIO server requires both `s3:DeleteObjectVersion` and
 `s3:DeleteObject` for that exact-version request and does not enforce its `s3:versionid` condition.
 The policy therefore grants both actions on `payments-import/*`. This accepted learning-project
 compatibility risk also permits current-name deletion within that prefix; the Payment importer
 must always send the captured version ID and must never issue a current-name delete. The bucket
 must have versioning enabled so a source replacement cannot be removed by an in-flight archive.
-The same `resource-*` targets own the reader. They reach the tenant as its administrator, read
+The same `resource-*` targets own the writer. They reach the tenant as its administrator, read
 from the tenant's `<tenant namespace>-storage-config` Secret, through an owned loopback
 port-forward to Service `minio`, and never print a credential. In QA they trust the tenant
 namespace `kube-root-ca.crt` with hostname verification.
 
 - `resource-inspect` adds a `minio` section: the `payments-import` bucket, its versioning and
-  privacy, the `payment-reader` policy, user and binding, and the reader Secret.
+  privacy, the `payment-writer` policy, user and binding, and the writer Secret.
 - `resource-ensure` requires the bucket, which the platform tenant provisions, to exist and be
-  private. It then publishes `<environment>-payment-minio-reader-creds` (`endpoint`, `access-key`,
-  `secret-key`, `ca.crt`, labelled `minio-reader`) before it creates the user. Only what is
+  private. It then publishes `<environment>-payment-minio-writer-creds` (`endpoint`, `access-key`,
+  `secret-key`, `ca.crt`, labelled `minio-writer`) before it creates the user. Only what is
   absent is created: versioning, the policy from
   `k8s/apps/svc/payment/minio/s3-policy-payments-import.json`, the user and its binding. An
   existing user is adopted with its stored key and never rotated. A user without its Secret, a
   foreign user or a policy that differs from the file stops before any change.
 - `resource-verify` requires the exact policy, an enabled user bound only to it, a versioned private
-  bucket and a Secret that matches the tenant coordinates. It then authenticates as `payment-reader`
+  bucket and a Secret that matches the tenant coordinates. It then authenticates as `payment-writer`
   and requires access to `payments-import` and authorization denials for an unrelated bucket and
   for administration. It writes no objects.
 
@@ -493,12 +493,12 @@ through `MINIO_CA_FILE`.
 
 ### Access checks
 
-`resource-verify` covers the PostgreSQL logins and the MinIO reader. Read only the key names of the
+`resource-verify` covers the PostgreSQL logins and the MinIO writer. Read only the key names of the
 workload Secrets, never their values:
 
 ```bash
 kubectl --context "$CTX" -n "$SVC_NS" get secret "$ENV-payment-postgres-writer-creds" \
-  "$ENV-payment-minio-reader-creds" "$ENV-payment-kafka-ca" \
+  "$ENV-payment-minio-writer-creds" "$ENV-payment-kafka-ca" \
   -o go-template='{{range .items}}{{.metadata.name}}:{{range $key, $_ := .data}} {{$key}}{{end}}{{"\n"}}{{end}}'
 ```
 

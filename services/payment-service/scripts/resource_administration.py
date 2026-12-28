@@ -20,9 +20,9 @@ The release initialization Job migrates the schema with the enrollment and migra
 CA into a Payment-owned Secret and publishes recoverable database Secrets before it creates or
 updates roles, so an interrupted run is retried with the same credentials, then runs `verify`.
 `verify` compares Kafka trust, reads catalog state and probes each login's denials inside rolled-
-back transactions. The MinIO reader is administered through the tenant administrator over an owned
+back transactions. The MinIO writer is administered through the tenant administrator over an owned
 loopback port-forward: `ensure` creates its policy, user and binding only when absent, enables
-bucket versioning and publishes its Secret first; `verify` authenticates as the reader. Each child command has a 30-second deadline; the CNPG primary is reached
+bucket versioning and publishes its Secret first; `verify` authenticates as the writer. Each child command has a 30-second deadline; the CNPG primary is reached
 through `kubectl exec` (administrator) or an owned loopback port-forward (logins).
 Exit status: 0 success, 1 operational failure, 2 usage error, 130/143 interruption.
 """
@@ -76,7 +76,7 @@ INSPECT_ACCESS_SQL = ADMINISTRATION / "provisioning/inspect-access.sql"
 WRITER_GRANTS_SQL = ADMINISTRATION / "queries/apply-writer-grants.sql"
 MODULE_ROOT = Path(__file__).resolve().parents[1]
 ROOT = MODULE_ROOT.parents[1]
-MINIO_READER = "payment-reader"
+MINIO_WRITER = "payment-writer"
 MINIO_BUCKET = "payments-import"
 MINIO_POLICY_FILE = ROOT / "k8s/apps/svc/payment/minio/s3-policy-payments-import.json"
 MINIO_SECRET_KEYS = {"endpoint", "access-key", "secret-key", "ca.crt"}
@@ -262,7 +262,7 @@ class Kubernetes:
         require(endpoint.hostname and endpoint.port, "MinIO endpoint is incomplete")
         self.minio_host = endpoint.hostname
         self.minio_port = endpoint.port
-        self.minio_reader_secret = target.credential_secret("minio", "reader")
+        self.minio_writer_secret = target.credential_secret("minio", "writer")
 
     def kubectl(self, *args: str, input_text: str | None = None, sensitive=()) -> str:
         argv = [self.kubectl_path, f"--context={self.context}", *args]
@@ -784,7 +784,7 @@ class Minio:
                 "MinIO probe failed without an authorization denial",
             )
         else:
-            raise ResourceError("MinIO reader received forbidden access")
+            raise ResourceError("MinIO writer received forbidden access")
 
 
 def canonical_policy(value: object) -> tuple:
@@ -803,7 +803,7 @@ def canonical_policy(value: object) -> tuple:
 
 
 def minio_state(minio: Minio) -> dict[str, bool]:
-    """Report the reader's bucket, policy, user and binding; refuse foreign or drifted state."""
+    """Report the writer's bucket, policy, user and binding; refuse foreign or drifted state."""
     bucket = f"payment/{MINIO_BUCKET}"
     present = bool(minio.mc("stat", bucket, missing=("does not exist",)))
     versioned = private = False
@@ -813,28 +813,28 @@ def minio_state(minio: Minio) -> dict[str, bool]:
         anonymous = json.loads(minio.mc("anonymous", "get-json", bucket))
         private = anonymous.get("permission") == "private"
     user = minio.mc(
-        "admin", "user", "info", "payment", MINIO_READER, missing=("XMinioAdminNoSuchUser",)
+        "admin", "user", "info", "payment", MINIO_WRITER, missing=("XMinioAdminNoSuchUser",)
     )
     bound = False
     if user:
         record = json.loads(user)
         require(
-            record.get("policyName", "") in ("", MINIO_READER)
+            record.get("policyName", "") in ("", MINIO_WRITER)
             and record.get("userStatus") == "enabled"
             and not record.get("memberOf"),
-            "MinIO reader user is foreign or incompatible",
+            "MinIO writer user is foreign or incompatible",
         )
-        bound = record.get("policyName") == MINIO_READER
+        bound = record.get("policyName") == MINIO_WRITER
     policy = minio.mc(
-        "admin", "policy", "info", "payment", MINIO_READER, missing=("XMinioAdminNoSuchPolicy",)
+        "admin", "policy", "info", "payment", MINIO_WRITER, missing=("XMinioAdminNoSuchPolicy",)
     )
     if policy:
         info = json.loads(policy).get("policyInfo", {})
-        require(info.get("PolicyName") == MINIO_READER, "MinIO reader policy identity differs")
+        require(info.get("PolicyName") == MINIO_WRITER, "MinIO writer policy identity differs")
         require(
             canonical_policy(info.get("Policy"))
             == canonical_policy(json.loads(MINIO_POLICY_FILE.read_text())),
-            "MinIO reader policy differs from the accepted policy",
+            "MinIO writer policy differs from the accepted policy",
         )
     return {
         "bucket": present,
@@ -846,27 +846,27 @@ def minio_state(minio: Minio) -> dict[str, bool]:
     }
 
 
-def minio_reader_values(manager: Kubernetes, secret_key: str, ca: bytes) -> dict[str, bytes]:
+def minio_writer_values(manager: Kubernetes, secret_key: str, ca: bytes) -> dict[str, bytes]:
     return {
         "endpoint": manager.minio_endpoint.encode(),
-        "access-key": MINIO_READER.encode(),
+        "access-key": MINIO_WRITER.encode(),
         "secret-key": secret_key.encode(),
         "ca.crt": ca,
     }
 
 
-def stored_minio_reader(manager: Kubernetes) -> dict[str, bytes] | None:
-    stored = manager.get_secret(manager.minio_reader_secret, manager.svc_ns)
+def stored_minio_writer(manager: Kubernetes) -> dict[str, bytes] | None:
+    stored = manager.get_secret(manager.minio_writer_secret, manager.svc_ns)
     if stored is not None:
-        require(set(stored) == MINIO_SECRET_KEYS, "MinIO reader Secret keys differ")
+        require(set(stored) == MINIO_SECRET_KEYS, "MinIO writer Secret keys differ")
         require(
             stored
-            == minio_reader_values(manager, stored["secret-key"].decode(), manager.minio_ca()),
-            "MinIO reader Secret differs from the tenant coordinates",
+            == minio_writer_values(manager, stored["secret-key"].decode(), manager.minio_ca()),
+            "MinIO writer Secret differs from the tenant coordinates",
         )
         require(
             re.fullmatch(r"[0-9a-f]{40}", stored["secret-key"].decode()),
-            "MinIO reader credential is not canonical",
+            "MinIO writer credential is not canonical",
         )
     return stored
 
@@ -874,46 +874,46 @@ def stored_minio_reader(manager: Kubernetes) -> dict[str, bytes] | None:
 def inspect_minio(manager: Kubernetes) -> dict[str, object]:
     with manager.minio() as minio:
         state: dict[str, object] = dict(minio_state(minio))
-    state["readerSecret"] = "present" if stored_minio_reader(manager) else "missing"
+    state["writerSecret"] = "present" if stored_minio_writer(manager) else "missing"
     return state
 
 
 def ensure_minio(manager: Kubernetes) -> None:
-    """Adopt or create the reader without rotation, publishing its Secret before the user."""
-    stored = stored_minio_reader(manager)
+    """Adopt or create the writer without rotation, publishing its Secret before the user."""
+    stored = stored_minio_writer(manager)
     with manager.minio() as minio:
         state = minio_state(minio)
         require(state["bucket"], f"{MINIO_BUCKET} is missing; the platform tenant provisions it")
         require(state["private"], f"{MINIO_BUCKET} permits anonymous access")
-        require(not state["user"] or stored, "MinIO reader exists without its Secret")
+        require(not state["user"] or stored, "MinIO writer exists without its Secret")
         secret_key = stored["secret-key"].decode() if stored else secrets.token_hex(20)
         if stored is None:
             manager.put_secret(
-                manager.minio_reader_secret,
-                "minio-reader",
-                minio_reader_values(manager, secret_key, manager.minio_ca()),
+                manager.minio_writer_secret,
+                "minio-writer",
+                minio_writer_values(manager, secret_key, manager.minio_ca()),
             )
         if not state["versioned"]:
             minio.mc("version", "enable", f"payment/{MINIO_BUCKET}")
         if not state["policy"]:
-            minio.mc("admin", "policy", "create", "payment", MINIO_READER, str(MINIO_POLICY_FILE))
+            minio.mc("admin", "policy", "create", "payment", MINIO_WRITER, str(MINIO_POLICY_FILE))
         if not state["user"]:
-            minio.mc("admin", "user", "add", "payment", text=f"{MINIO_READER}\n{secret_key}\n")
+            minio.mc("admin", "user", "add", "payment", text=f"{MINIO_WRITER}\n{secret_key}\n")
         if not state["bound"]:
-            minio.mc("admin", "policy", "attach", "payment", MINIO_READER, "--user", MINIO_READER)
+            minio.mc("admin", "policy", "attach", "payment", MINIO_WRITER, "--user", MINIO_WRITER)
     verify_minio(manager)
 
 
 def verify_minio(manager: Kubernetes) -> None:
-    stored = stored_minio_reader(manager)
-    require(stored is not None, "MinIO reader Secret is missing")
+    stored = stored_minio_writer(manager)
+    require(stored is not None, "MinIO writer Secret is missing")
     with manager.minio() as minio:
-        require(all(minio_state(minio).values()), "MinIO reader resources are incomplete")
-    with manager.minio(MINIO_READER, stored["secret-key"].decode()) as reader:
-        reader.mc("stat", f"payment/{MINIO_BUCKET}")
-        reader.denied("stat", "payment/payment-unrelated-probe")
-        reader.denied("admin", "user", "list", "payment")
-    print(f"payment-resources: verified {manager.environment} MinIO reader")
+        require(all(minio_state(minio).values()), "MinIO writer resources are incomplete")
+    with manager.minio(MINIO_WRITER, stored["secret-key"].decode()) as writer:
+        writer.mc("stat", f"payment/{MINIO_BUCKET}")
+        writer.denied("stat", "payment/payment-unrelated-probe")
+        writer.denied("admin", "user", "list", "payment")
+    print(f"payment-resources: verified {manager.environment} MinIO writer")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

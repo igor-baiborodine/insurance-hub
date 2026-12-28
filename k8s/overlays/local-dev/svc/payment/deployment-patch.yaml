@@ -17,17 +17,17 @@ spec:
             - name: MINIO_ENDPOINT
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-payment-minio-reader-creds
+                  name: local-dev-payment-minio-writer-creds
                   key: endpoint
             - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-payment-minio-reader-creds
+                  name: local-dev-payment-minio-writer-creds
                   key: access-key
             - name: MINIO_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: local-dev-payment-minio-reader-creds
+                  name: local-dev-payment-minio-writer-creds
                   key: secret-key
           volumeMounts:
             - name: postgres-ca
@@ -49,7 +49,7 @@ spec:
             defaultMode: 292
         - name: minio-ca
           secret:
-            secretName: local-dev-payment-minio-reader-creds
+            secretName: local-dev-payment-minio-writer-creds
             items:
               - key: ca.crt
                 path: ca.crt
