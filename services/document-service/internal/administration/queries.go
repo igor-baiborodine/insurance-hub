@@ -20,9 +20,6 @@ var inspectHistoryRowsQuery string
 //go:embed queries/inspect-sequence.sql
 var inspectSequenceQuery string
 
-//go:embed queries/inspect-sequence-progress.sql
-var inspectSequenceProgressQuery string
-
 //go:embed queries/acquire-administration-lock.sql
 var acquireAdministrationLockQuery string
 
@@ -31,9 +28,3 @@ var applyReaderGrantsQuery string
 
 //go:embed queries/apply-writer-grants.sql
 var applyWriterGrantsQuery string
-
-//go:embed queries/inspect-document-presence.sql
-var inspectDocumentPresenceQuery string
-
-//go:embed queries/lock-document.sql
-var lockDocumentQuery string

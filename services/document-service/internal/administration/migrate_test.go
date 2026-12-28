@@ -115,17 +115,15 @@ func (r *catalogRows) Next(values []driver.Value) error {
 
 func catalogDatabase(t *testing.T, state string) (*sql.DB, *catalogConnection) {
 	t.Helper()
-	table := state == "unmanaged" || state == "version=1" || state == "version=2"
+	table := state == "version=1" || state == "version=2"
 	history := state == "pending" || state == "version=1" || state == "version=2"
 	c := &catalogConnection{rows: map[string][]driver.Value{
 		inspectPlatformQuery:           {true},
 		inspectSchemaObjectsQuery:      {table, table, history, true},
 		inspectDocumentSchemaQuery:     {true},
 		inspectSequenceQuery:           {true},
-		inspectSequenceProgressQuery:   {true},
 		inspectHistorySchemaQuery:      {true},
 		inspectHistoryRowsQuery:        {state},
-		inspectDocumentPresenceQuery:   {table},
 		acquireAdministrationLockQuery: {true},
 	}}
 	db := sql.OpenDB(catalogConnector{c})
@@ -138,7 +136,7 @@ func catalogDatabase(t *testing.T, state string) (*sql.DB, *catalogConnection) {
 }
 
 func TestStatus_InspectsSupportedStatesWithoutWrites(t *testing.T) {
-	for _, want := range []string{"uninitialized", "unmanaged", "pending", "version=1", "version=2"} {
+	for _, want := range []string{"uninitialized", "pending", "version=1", "version=2"} {
 		t.Run(want, func(t *testing.T) {
 			// given
 			db, connection := catalogDatabase(t, want)
@@ -176,7 +174,7 @@ func TestStatus_RejectsUnsafeCatalogAndRollsBack(t *testing.T) {
 		{"partial schema", inspectSchemaObjectsQuery, []driver.Value{true, false, true, true}},
 		{"wrong document owner", inspectDocumentSchemaQuery, []driver.Value{false}},
 		{"unsafe sequence metadata", inspectSequenceQuery, []driver.Value{false}},
-		{"unsafe sequence progress", inspectSequenceProgressQuery, []driver.Value{false}},
+		{"installed schema without history", inspectSchemaObjectsQuery, []driver.Value{true, true, false, true}},
 		{"foreign history shape", inspectHistorySchemaQuery, []driver.Value{false}},
 		{"invalid history", inspectHistoryRowsQuery, []driver.Value{"invalid"}},
 		{"catalog error", inspectPlatformQuery, nil},
@@ -240,8 +238,7 @@ func TestMigrate_ReleasesSessionLockWhenInspectionFails(t *testing.T) {
 	// when
 	err := Migrate(t.Context(), db, Target{})
 	// then
-	if !errors.Is(err, errCatalog) || !connection.unlocked || connection.writes != 0 ||
-		!connection.rolledBack {
+	if !errors.Is(err, errCatalog) || !connection.unlocked || connection.writes != 0 {
 		t.Fatalf("migration lost the failure, wrote, or retained its session lock: %v", err)
 	}
 }

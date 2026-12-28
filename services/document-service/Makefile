@@ -364,7 +364,7 @@ resource-test-integration: python-toolchain-check build-migrator build-integrati
 		MIGRATOR_OUTPUT="$(MIGRATOR_OUTPUT)" SERVER_OUTPUT="$(SERVER_OUTPUT)" DOCKER="$(DOCKER)" \
 		"$(PYTHON)" -m pytest -q -m integration scripts/test_administration_integration.py $(RESOURCE_TEST_ARGS)
 
-check-migration-schema: RESOURCE_TEST_ARGS := -k 'fresh_adoption or rejects_unsafe'
+check-migration-schema: RESOURCE_TEST_ARGS := -k 'fresh_refusal or rejects_unsafe'
 check-migration-schema: resource-test-integration
 
 .PHONY: test-administration

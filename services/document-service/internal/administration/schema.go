@@ -32,7 +32,7 @@ func inspect(ctx context.Context, db queryRower, target Target) (string, error) 
 	}
 	if !history {
 		if table {
-			return "unmanaged", nil
+			return "", errors.New("installed Document schema has no migration history")
 		}
 		return "uninitialized", nil
 	}
@@ -96,15 +96,6 @@ func inspectSequence(ctx context.Context, db queryRower) error {
 	}
 	if !valid {
 		return errors.New("incompatible Hibernate sequence or owner")
-	}
-	// Do not mutate nextval/setval, or synthesize a new position from max(id).
-	// Java's unpooled increment-1 allocator can only advance this safe position.
-	err = db.QueryRowContext(ctx, inspectSequenceProgressQuery).Scan(&valid)
-	if err != nil {
-		return fmt.Errorf("inspect sequence progress: %w", err)
-	}
-	if !valid {
-		return errors.New("unsafe or exhausted Hibernate sequence; no repair performed")
 	}
 	return nil
 }
