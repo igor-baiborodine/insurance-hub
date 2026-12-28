@@ -698,7 +698,7 @@ def verify(manager: Kubernetes) -> None:
                 )
                 deny(connection, "DELETE FROM public.policy_account WHERE false")
                 deny(connection, "ALTER TABLE public.policy_account ADD COLUMN denied integer")
-                deny(connection, "SELECT count(*) FROM public.payment_schema_version")
+                deny(connection, "SELECT count(*) FROM public.goose_db_version")
     print(f"payment-resources: verified {manager.environment} roles, grants and SQL denials")
 
 

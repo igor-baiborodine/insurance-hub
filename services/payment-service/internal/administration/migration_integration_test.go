@@ -77,8 +77,12 @@ func TestRun_PaymentMigrationFreshTarget(t *testing.T) {
 		t.Fatalf("fresh allocators: got %q", got)
 	}
 	history := fixture.Query(t, ctx, readMigrationHistoryQuery)
-	if !strings.HasPrefix(history, "1:") || strings.Contains(history, ",") {
-		t.Fatalf("expected one applied history row, got %q", history)
+	if entries := strings.Split(history, ","); len(entries) != 2 ||
+		!strings.HasPrefix(
+			entries[0],
+			"0:true:",
+		) || !strings.HasPrefix(entries[1], "1:true:") {
+		t.Fatalf("expected Goose's applied versions 0 and 1, got %q", history)
 	}
 	if got := fixture.Query(t, ctx, readBusinessCountsQuery); got != emptyBusinessTables {
 		t.Fatalf("fresh business tables: got %q", got)
@@ -152,7 +156,7 @@ func snapshot(t *testing.T, ctx context.Context, fixture *postgresfixture.Fixtur
 	t.Helper()
 	state := fixture.Query(t, ctx, readCatalogSnapshotQuery)
 	history, rows := "", ""
-	if strings.Contains(state, "payment_schema_version:r") {
+	if strings.Contains(state, "goose_db_version:r") {
 		history = fixture.Query(t, ctx, readMigrationHistoryQuery)
 	}
 	if strings.Contains(state, "accounting_entry:r") &&

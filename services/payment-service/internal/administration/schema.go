@@ -36,9 +36,15 @@ func inspect(ctx context.Context, db queryRower, target Target) (string, error) 
 			return "", errors.New("partial Payment schema")
 		}
 	}
-	status, err := inspectHistory(ctx, db)
+	status, err := inspectHistory(ctx, db, tables == businessTables)
 	if err != nil {
 		return "", err
+	}
+	if status == "pending" {
+		if tables != 0 {
+			return "", errors.New("partial Payment schema")
+		}
+		return status, nil
 	}
 	if tables != businessTables {
 		return "", errors.New("partial Payment schema")
@@ -75,7 +81,7 @@ func inspectPayment(ctx context.Context, db queryRower) error {
 	return nil
 }
 
-func inspectHistory(ctx context.Context, db queryRower) (string, error) {
+func inspectHistory(ctx context.Context, db queryRower, complete bool) (string, error) {
 	var shape bool
 	if err := db.QueryRowContext(ctx, inspectHistorySchemaQuery).Scan(&shape); err != nil {
 		return "", fmt.Errorf("inspect migration history shape: %w", err)
@@ -84,7 +90,7 @@ func inspectHistory(ctx context.Context, db queryRower) (string, error) {
 		return "", errors.New("incompatible migration history metadata")
 	}
 	var version string
-	if err := db.QueryRowContext(ctx, inspectHistoryRowsQuery, schemaVersion).
+	if err := db.QueryRowContext(ctx, inspectHistoryRowsQuery, complete).
 		Scan(&version); err != nil {
 		return "", fmt.Errorf("inspect migration history rows: %w", err)
 	}

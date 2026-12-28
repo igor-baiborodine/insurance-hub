@@ -1,3 +1,4 @@
+-- +goose Up
 -- One account per registered policy. Timestamps are UTC wall-clock values. The registration
 -- premium and coverage start are both present for an account created from a policy registration,
 -- so a replay can be compared with the original, and both absent otherwise.
@@ -37,9 +38,3 @@ CREATE TABLE public.accounting_entry (
 );
 CREATE INDEX accounting_entry_account_idx
     ON public.accounting_entry (policy_account_id, effective_date);
-
--- Applied schema versions; written only by the migrator in the same transaction as the schema.
-CREATE TABLE public.payment_schema_version (
-    version_id bigint PRIMARY KEY,
-    applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
-);

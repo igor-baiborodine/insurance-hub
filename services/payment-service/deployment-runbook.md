@@ -442,8 +442,9 @@ The release initialization Job migrates the schema with the enrollment and migra
 the first deployment's `<environment>-payment-init-<release>-a<attempt>` Job migrates it to
 `version=1` before the API rolls, and `resource-inspect` then reports `"migrated": true`. The
 migrator refuses a mismatched enrollment, a partial or incompatible schema, or invalid history in
-`public.payment_schema_version`, and applies the schema and writer grants in one transaction, so a
-refused or failed Job changes no schema, data or history. Read the retained Job's logs, fix the
+goose's `public.goose_db_version`, under goose's session lock and before goose creates its history,
+so a refused Job changes no schema, data or history. A failed migration rolls back its transaction;
+the writer grants are applied afterwards and again on every rerun. Read the retained Job's logs, fix the
 reported cause and redeploy; never repair history by hand. All three Secrets must exist before a
 QA release merges. `resource-verify` proves that the migrator can assume `payment` and that the writer reads every
 Payment table and is denied DDL, `DELETE`, history reads and the owner role with SQLSTATE `42501`.

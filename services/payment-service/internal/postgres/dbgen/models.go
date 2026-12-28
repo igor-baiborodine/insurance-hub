@@ -18,11 +18,6 @@ type AccountingEntry struct {
 	StatementReceiptID pgtype.Int8
 }
 
-type PaymentSchemaVersion struct {
-	VersionID int64
-	AppliedAt pgtype.Timestamptz
-}
-
 type PolicyAccount struct {
 	ID                  int64
 	PolicyNumber        string
