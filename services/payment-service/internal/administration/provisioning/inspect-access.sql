@@ -66,8 +66,8 @@ SELECT (SELECT count(*) = 2 AND bool_and(
         JOIN pg_attribute ON attrelid = to_regclass(relation)
             AND attnum > 0 AND NOT attisdropped
         CROSS JOIN column_privilege))
-    AND (to_regclass('public.payment_schema_version') IS NULL OR NOT EXISTS (
-        SELECT FROM login WHERE has_table_privilege(oid, 'public.payment_schema_version',
+    AND (to_regclass('public.goose_db_version') IS NULL OR NOT EXISTS (
+        SELECT FROM login WHERE has_table_privilege(oid, 'public.goose_db_version',
             'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')))
     AND NOT EXISTS (
         SELECT FROM identity_sequence
