@@ -1,15 +1,8 @@
 -- +goose Up
--- +goose StatementBegin
-DO $$
-BEGIN
-    IF to_regclass('public.product') IS NULL THEN
-        CREATE TABLE public.product (
-            code varchar(255) PRIMARY KEY,
-            definition jsonb NOT NULL
-        );
-    END IF;
-END $$;
--- +goose StatementEnd
+CREATE TABLE public.product (
+    code varchar(255) PRIMARY KEY,
+    definition jsonb NOT NULL
+);
 GRANT SELECT ON public.product TO go_product_reader;
 -- +goose StatementBegin
 DO $$

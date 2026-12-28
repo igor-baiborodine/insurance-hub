@@ -47,11 +47,10 @@ TELEMETRY_CASES = (
 )
 MIGRATION_CASES = (
     "grant_failure_is_atomic_and_retryable",
-    "owner-only_adoption_applies_reader_grants",
     "ordinary_indexes_and_constraint_names_are_compatible",
     "replay_restores_intended_grants",
     "fresh_schema_and_read-only_status",
-    "adoption_and_replay_preserve_modified_catalog",
+    "installed_schema_without_history_is_refused",
     "target_mismatch_makes_no_history",
     "managed_history_drift_is_rejected",
     "failed_migration_retains_zero_history_and_retries",

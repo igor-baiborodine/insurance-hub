@@ -77,8 +77,8 @@ Historical evidence paths in the frozen fixture manifest refer to the
 The fixture itself is unchanged.
 
 The `migration` suite exercises the real embedded migration and status path against a separate
-disposable `product` database. It checks empty and populated adoption, modified rows, marker and
-history drift, concurrent replay, cancellation, reader denial and production enrollment without
+disposable `product` database. It checks fresh migration, the refusal of an existing table without
+history, modified rows on replay, marker and history drift, concurrent replay, cancellation, reader denial and production enrollment without
 a seed role. `check-sql-drift` also runs this suite to compare the migrated table with the accepted
 issue-131 schema and the sqlc input; this check requires Docker. Run the focused path with
 `make -C services/product-service test-integration INTEGRATION_SUITE=migration`.
@@ -106,7 +106,7 @@ database, host and seed policy. The credential file contains only the migrator U
 `go_product_migrator`, the enrolled host and database, `sslmode=verify-full`, and the selected
 `sslrootcert` path. The target marker must independently match the enrollment after TLS connects.
 `status` and `version` use a read-only transaction; an absent table/history reports
-`uninitialized`, an accepted unmanaged table reports `unmanaged`, and a valid zero-history
+`uninitialized`, a table without history is refused by both, and a valid zero-history
 recovery state reports `pending` or version `0`. Migration holds Product
 advisory lock `190001`, validates the table and history before Goose can initialize history, and
 applies only version 1. There is no down operation. One migration/inspection deadline starts before
@@ -501,7 +501,7 @@ The concrete package and file responsibilities are:
 | [`cmd/server/main.go`](cmd/server/main.go) | Loads configuration, creates the redacting logger, owns signal handling, and invokes the composition root. |
 | [`cmd/migrate/main.go`](cmd/migrate/main.go) / [`cmd/seed/main.go`](cmd/seed/main.go) | Parse explicit command settings, read the selected protected files, own signals and delegate to the administrative composition roots. |
 | [`internal/service`](internal/service) | Constructs and owns runtime or administrative database resources, injects them into the selected operation, and owns startup and cleanup. |
-| [`internal/administration`](internal/administration) | Owns protected target checks, versioned Product schema creation/adoption, Goose locking, read-only status and generic catalog seeding. |
+| [`internal/administration`](internal/administration) | Owns protected target checks, versioned Product schema creation, Goose locking, read-only status and generic catalog seeding. |
 | [`internal/domain/catalog.go`](internal/domain/catalog.go) | Owns transport-independent Product catalog values and exact decimal tokens. |
 | [`internal/application/catalog.go`](internal/application/catalog.go) | Owns `ProductReader`, `ListProducts`, `GetProduct`, and application errors. |
 | [`internal/postgres`](internal/postgres) | Owns runtime pool and administrative database construction, restricted read execution, sqlc use, JSONB decoding, storage error classification, and safe database/pool telemetry. |
