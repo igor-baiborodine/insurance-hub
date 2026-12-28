@@ -60,8 +60,8 @@ ALLOY_EGRESS = (
     {"app.kubernetes.io/name": "alloy", "app.kubernetes.io/instance": "qa-alloy"},
     [(4317, "TCP")],
 )
-# Each environment reaches its Payment CNPG cluster as the writer, its Payment MinIO tenant as the
-# reader and Kafka for topic metadata.
+# Each environment reaches its Payment CNPG cluster and its Payment MinIO tenant as the writer, and
+# Kafka for topic metadata.
 DATABASE_PORT = 5432
 MINIO_PORT = 9000
 KAFKA_PORT = 9093
@@ -364,7 +364,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         items[role] = matches[0]
 
     writer_secret = f"{environment}-payment-postgres-writer-creds"
-    minio_secret = f"{environment}-payment-minio-reader-creds"
+    minio_secret = f"{environment}-payment-minio-writer-creds"
     kafka_ca_secret = f"{environment}-payment-kafka-ca"
     deployment = items["Deployment"]
     spec = deployment["spec"]
@@ -468,7 +468,7 @@ def validate_render(environment: str, text: str) -> dict[str, dict]:
         },
         "Payment container security, ports, resources or identity binding differs",
     )
-    # Only the writer and reader credentials and the three public trust roots reach the Pod.
+    # Only the two writer credentials and the three public trust roots reach the Pod.
     require(
         container["volumeMounts"]
         == [

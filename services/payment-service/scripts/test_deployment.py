@@ -446,7 +446,7 @@ def test_render_scopes_the_payment_kafka_client(environment: str, defect: str) -
 @pytest.mark.parametrize(
     "defect", ["legacy credential", "other tenant egress", "wrong bucket", "QA trust toggled"]
 )
-def test_render_scopes_the_payment_minio_reader(environment: str, defect: str) -> None:
+def test_render_scopes_the_payment_minio_writer(environment: str, defect: str) -> None:
     # given
     items = payment.validate_render(environment, payment.render(environment))
     container = items["Deployment"]["spec"]["template"]["spec"]["containers"][0]
@@ -730,7 +730,7 @@ MIGRATED_STATE = {
     "kafkaCA": "matches",
     "marker": "matches",
     "migrated": True,
-    "minio": {"bucket": True, "readerSecret": "present"},
+    "minio": {"bucket": True, "writerSecret": "present"},
     "roles": ["go_payment_migrator", "go_payment_writer"],
     "targetSecret": "present",
     "statementTimeouts": {"go_payment_writer": "2s"},
@@ -1480,7 +1480,7 @@ def test_payment_in_owned_disposable_kind_namespace(monkeypatch: pytest.MonkeyPa
     secrets = []
     for name, keys in (
         (
-            f"{target.environment}-payment-minio-reader-creds",
+            f"{target.environment}-payment-minio-writer-creds",
             {"endpoint", "access-key", "secret-key", "ca.crt"},
         ),
         (f"{target.environment}-payment-kafka-ca", {"ca.crt"}),
@@ -1503,7 +1503,7 @@ def test_payment_in_owned_disposable_kind_namespace(monkeypatch: pytest.MonkeyPa
     }
     postgres_resources, writer_secret = disposable_postgres_resources(target)
     secrets.append(writer_secret)
-    # The object-store reader and public Kafka CA are copied into the owned namespace. PostgreSQL
+    # The object-store writer and public Kafka CA are copied into the owned namespace. PostgreSQL
     # runs there with the C04 schema and synthetic account fixture. Every resource and credential
     # is removed with the namespace; the Payment workload only performs business reads.
     for item in items.values():

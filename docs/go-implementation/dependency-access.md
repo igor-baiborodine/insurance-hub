@@ -67,7 +67,7 @@ flowchart LR
 | Chat | none | none |
 | Dashboard | Elasticsearch `policy_stats` (reader, writer) | `policy-registered` consumer |
 | Document | PostgreSQL (reader, writer), MinIO `policies` (reader, writer), JSReport | `policy-registered` consumer |
-| Payment | PostgreSQL (writer), MinIO `payments-import` (reader) | `policy-registered` consumer |
+| Payment | PostgreSQL (writer), MinIO `payments-import` (writer) | `policy-registered` consumer |
 | Policy | PostgreSQL (writer), Product and Pricing gRPC | outbox producer |
 | Policy Search | Elasticsearch `policy-views` (reader, writer) | `policy-registered` and `policy-terminated` consumer |
 | Pricing | PostgreSQL (reader) | none |
@@ -322,10 +322,6 @@ These differences are intentional and stay:
   one means a guarded rotation target with its recovery path and tests.
 - **Readiness sets differ** because each service checks what its own requests need (see
   [startup and readiness](#startup-and-readiness)).
-- **Payment's MinIO identity is named `reader` but writes.** The importer stores processed copies
-  and removes the exact source version in `payments-import`, so the identity holds those rights.
-  The managed name is kept, because renaming it would replace a live identity and its Secret for no
-  behavioral change.
 - **Two in-cluster calls are not encrypted.** Policy calls Product and Pricing over plaintext gRPC,
   and Document calls JSReport over plain HTTP. Both stay inside the service namespace, and each
   callee's NetworkPolicy restricts that port: Product and Pricing admit only Policy on gRPC 9090,

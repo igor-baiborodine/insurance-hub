@@ -162,7 +162,7 @@ For a domain named `<service>`:
 | Service directory and logical application | `<service>-service` | `policy-search-service` |
 | Kubernetes application label | `<service>-api` | `policy-search-api` |
 | PostgreSQL or Elasticsearch role and user | `go_<service>_<access>`, hyphens changed to underscores | `go_payment_writer`, `go_policy_search_reader` |
-| MinIO policy and user | `<service>-<access>` | `document-writer`, `payment-reader` |
+| MinIO policy and user | `<service>-<access>` | `document-reader`, `payment-writer` |
 | Kafka consumer group | `<service>-service` | `dashboard-service` |
 | Credential Secret | `<environment>-<service>-<dependency>-<access>-creds` | `qa-pricing-postgres-seeder-creds` |
 | Trust Secret | `<environment>-<service>-<dependency>-ca` | `qa-dashboard-elasticsearch-ca` |
@@ -325,7 +325,7 @@ exercise privileged administration.
 | --- | --- | --- | --- |
 | Dashboard | Elasticsearch `policy_stats` index, reader and writer; Elasticsearch and Kafka trust | `resource-rotate` | [README](../../services/dashboard-service/README.md), [Prepare ordinary resources](../../services/dashboard-service/deployment-runbook.md#prepare-ordinary-resources) |
 | Document | PostgreSQL reader, migrator and writer; MinIO reader and writer; JSReport template; Kafka trust | `resource-test-integration` | [README](../../services/document-service/README.md), [Explicit database, writer and template administration](../../services/document-service/deployment-runbook.md#explicit-database-writer-and-template-administration) |
-| Payment | PostgreSQL migrator and writer; MinIO reader; Kafka trust | — | [README](../../services/payment-service/README.md), [Dependency access](../../services/payment-service/deployment-runbook.md#dependency-access) |
+| Payment | PostgreSQL migrator and writer; MinIO writer; Kafka trust | — | [README](../../services/payment-service/README.md), [Dependency access](../../services/payment-service/deployment-runbook.md#dependency-access) |
 | Policy | PostgreSQL migrator and writer; Kafka trust | — | [README](../../services/policy-service/README.md), [PostgreSQL storage](../../services/policy-service/deployment-runbook.md#postgresql-storage) |
 | Policy Search | Elasticsearch `policy-views` index, reader and writer; Elasticsearch and Kafka trust | — | [README](../../services/policy-search-service/README.md), [Provision and verify dependency resources](../../services/policy-search-service/deployment-runbook.md#provision-and-verify-dependency-resources) |
 | Pricing | PostgreSQL reader, migrator and seeder | — | [README](../../services/pricing-service/README.md), [PostgreSQL resource administration](../../services/pricing-service/deployment-runbook.md#postgresql-resource-administration) |

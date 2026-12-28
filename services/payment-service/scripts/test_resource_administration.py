@@ -171,7 +171,7 @@ def test_catalog_target_selects_coordinates_and_secret_names(environment):
     assert target.minio_ns == f"{environment}-minio-payment"
     assert target.minio_host == f"minio.{environment}-minio-payment.svc.cluster.local"
     assert target.minio_port == (443 if environment == "qa" else 80)
-    assert target.minio_reader_secret == f"{environment}-payment-minio-reader-creds"
+    assert target.minio_writer_secret == f"{environment}-payment-minio-writer-creds"
 
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
@@ -549,19 +549,19 @@ MINIO_PRESENT = {
 
 
 class FakeMinioTarget:
-    """A Payment tenant whose reader Secret and administrator commands are recorded in memory."""
+    """A Payment tenant whose writer Secret and administrator commands are recorded in memory."""
 
     environment = "local-dev"
     svc_ns = "local-dev-all"
     minio_endpoint = "http://minio.local-dev-minio-payment.svc.cluster.local:80"
-    minio_reader_secret = "local-dev-payment-minio-reader-creds"
+    minio_writer_secret = "local-dev-payment-minio-writer-creds"
 
     def __init__(self, stored: dict[str, bytes] | None = None):
         self.stored = stored
         self.events: list[tuple] = []
 
     def get_secret(self, name, namespace):
-        assert (name, namespace) == (self.minio_reader_secret, self.svc_ns)
+        assert (name, namespace) == (self.minio_writer_secret, self.svc_ns)
         return self.stored
 
     def put_secret(self, name, component, values):
@@ -583,14 +583,14 @@ class FakeMinioTarget:
         yield Minio()
 
 
-def reader_secret(target: FakeMinioTarget, **changes: bytes) -> dict[str, bytes]:
-    return {**resources.minio_reader_values(target, MINIO_KEY, b""), **changes}
+def writer_secret(target: FakeMinioTarget, **changes: bytes) -> dict[str, bytes]:
+    return {**resources.minio_writer_values(target, MINIO_KEY, b""), **changes}
 
 
-def test_existing_minio_reader_is_adopted_without_rotation(monkeypatch):
-    # given the reader and its copied Secret already exist
+def test_existing_minio_writer_is_adopted_without_rotation(monkeypatch):
+    # given the writer and its copied Secret already exist
     target = FakeMinioTarget()
-    target.stored = reader_secret(target)
+    target.stored = writer_secret(target)
     monkeypatch.setattr(resources, "minio_state", lambda _minio: dict(MINIO_PRESENT))
     monkeypatch.setattr(resources, "verify_minio", lambda _manager: None)
 
@@ -601,8 +601,8 @@ def test_existing_minio_reader_is_adopted_without_rotation(monkeypatch):
     assert target.events == []
 
 
-def test_absent_minio_reader_publishes_its_secret_before_the_user(monkeypatch):
-    # given a private bucket and no reader
+def test_absent_minio_writer_publishes_its_secret_before_the_user(monkeypatch):
+    # given a private bucket and no writer
     target = FakeMinioTarget()
     absent = {**MINIO_PRESENT, "versioned": False, "user": False, "policy": False, "bound": False}
     monkeypatch.setattr(resources, "minio_state", lambda _minio: dict(absent))
@@ -615,7 +615,7 @@ def test_absent_minio_reader_publishes_its_secret_before_the_user(monkeypatch):
     secret_key = target.stored["secret-key"].decode()
     assert len(secret_key) == 40
     assert target.events == [
-        ("put", target.minio_reader_secret, "minio-reader", sorted(resources.MINIO_SECRET_KEYS)),
+        ("put", target.minio_writer_secret, "minio-writer", sorted(resources.MINIO_SECRET_KEYS)),
         ("mc", "version", "enable", "payment/payments-import", None),
         (
             "mc",
@@ -623,27 +623,27 @@ def test_absent_minio_reader_publishes_its_secret_before_the_user(monkeypatch):
             "policy",
             "create",
             "payment",
-            "payment-reader",
+            "payment-writer",
             str(resources.MINIO_POLICY_FILE),
             None,
         ),
-        ("mc", "admin", "user", "add", "payment", f"payment-reader\n{secret_key}\n"),
+        ("mc", "admin", "user", "add", "payment", f"payment-writer\n{secret_key}\n"),
         (
             "mc",
             "admin",
             "policy",
             "attach",
             "payment",
-            "payment-reader",
+            "payment-writer",
             "--user",
-            "payment-reader",
+            "payment-writer",
             None,
         ),
     ]
 
 
-def test_minio_reader_without_its_secret_stops_before_any_change(monkeypatch):
-    # given a reader user whose credential cannot be recovered
+def test_minio_writer_without_its_secret_stops_before_any_change(monkeypatch):
+    # given a writer user whose credential cannot be recovered
     target = FakeMinioTarget()
     monkeypatch.setattr(resources, "minio_state", lambda _minio: dict(MINIO_PRESENT))
 
@@ -653,8 +653,8 @@ def test_minio_reader_without_its_secret_stops_before_any_change(monkeypatch):
     assert target.events == []
 
 
-def test_minio_reader_policy_must_equal_the_accepted_policy():
-    # given a tenant whose payment-reader policy grants more than the accepted file
+def test_minio_writer_policy_must_equal_the_accepted_policy():
+    # given a tenant whose payment-writer policy grants more than the accepted file
     accepted = json.loads(resources.MINIO_POLICY_FILE.read_text())
     widened = json.loads(json.dumps(accepted))
     widened["Statement"][0]["Resource"].append("arn:aws:s3:::policies/*")
@@ -662,8 +662,8 @@ def test_minio_reader_policy_must_equal_the_accepted_policy():
         "stat": "{}",
         "version": json.dumps({"versioning": {"status": "Enabled"}}),
         "anonymous": json.dumps({"permission": "private"}),
-        "user": json.dumps({"policyName": "payment-reader", "userStatus": "enabled"}),
-        "policy": json.dumps({"policyInfo": {"PolicyName": "payment-reader", "Policy": widened}}),
+        "user": json.dumps({"policyName": "payment-writer", "userStatus": "enabled"}),
+        "policy": json.dumps({"policyInfo": {"PolicyName": "payment-writer", "Policy": widened}}),
     }
 
     class Minio:
@@ -674,18 +674,18 @@ def test_minio_reader_policy_must_equal_the_accepted_policy():
     with pytest.raises(resources.ResourceError, match="differs from the accepted policy"):
         resources.minio_state(Minio())
     outputs["policy"] = json.dumps(
-        {"policyInfo": {"PolicyName": "payment-reader", "Policy": accepted}}
+        {"policyInfo": {"PolicyName": "payment-writer", "Policy": accepted}}
     )
     assert all(resources.minio_state(Minio()).values())
 
 
-def test_minio_reader_secret_must_match_the_tenant_coordinates():
+def test_minio_writer_secret_must_match_the_tenant_coordinates():
     # given a Secret that points the workload at another endpoint
     target = FakeMinioTarget()
-    target.stored = reader_secret(target, endpoint=b"http://minio.elsewhere.svc:80")
+    target.stored = writer_secret(target, endpoint=b"http://minio.elsewhere.svc:80")
 
     # when / then
     with pytest.raises(resources.ResourceError, match="differs from the tenant coordinates"):
-        resources.stored_minio_reader(target)
-    target.stored = reader_secret(target)
-    assert resources.stored_minio_reader(target) == target.stored
+        resources.stored_minio_writer(target)
+    target.stored = writer_secret(target)
+    assert resources.stored_minio_writer(target) == target.stored
