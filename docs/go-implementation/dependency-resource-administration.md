@@ -294,9 +294,8 @@ Schema migration and seed data run outside resource administration, after it has
 roles and Secrets. For Document, Payment, Policy, Pricing and Product, migration runs as the
 initialization Job of the service's release, followed by the seed for Pricing and Product. The Job
 uses the enrollment and migrator Secrets, and the seeder Secret where it seeds, that resource
-administration publishes. `resource-inspect` reports the migration state read-only, from the
-service's history table: `goose_db_version` for Product and Document, `<service>_schema_version`
-for Pricing, Policy and Payment (see
+administration publishes. `resource-inspect` reports the migration state read-only, from goose's
+`goose_db_version` history, which every service uses (see
 [dependency access](dependency-access.md#schema-migration-and-seed-data)).
 
 ## Focused tests

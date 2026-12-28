@@ -285,17 +285,14 @@ nothing. A failing or timed-out Job blocks the API owner, and the previous API P
 The [Kubernetes deployment guide](kubernetes-deployment.md) describes the initialization owner and
 its budget, and `resource-inspect` reports the migration state read-only.
 
-The migrations record their history in one of two forms:
-
-| Form | Services | History table |
-| --- | --- | --- |
-| goose versioning | Product, Document | `public.goose_db_version` |
-| Service-owned history, goose versioning disabled | Pricing, Policy, Payment | `public.<service>_schema_version` |
-
-Both forms are kept. The history table belongs to the schema, so moving a service to the other form
-would be a schema change, with its own migration and checks, for no behavioral gain.
-`check-migration-schema` (Product, Document) and `check-sql-drift` (Product, Policy, Payment)
-compare the schema with the migrations; Pricing has neither target.
+Every service records its history the same way: ordered SQL migrations embedded in the image,
+goose's `public.goose_db_version` table owned by the service's owner role, and goose's PostgreSQL
+session lock on the service's administration lock key. Under that lock, before goose creates its
+history, the migrator checks the enrolled target identity and the schema, so a refused run leaves
+no history, schema or data behind. The grants run after the migration and again on every rerun,
+under the same key as a transaction lock. `resource-inspect` reports the state from that history:
+`uninitialized`, `pending` or `version=1`, and `unmanaged` for an existing schema without history. `check-migration-schema` (Product, Document) and `check-sql-drift`
+(Product, Policy, Payment) compare the schema with the migrations; Pricing has neither target.
 
 ## Capabilities only one service has
 
@@ -331,7 +328,10 @@ These differences are intentional and stay:
   `kafkaCluster` only to copy the cluster CA.
 - **Readiness sets differ** because each service checks what its own requests need (see
   [startup and readiness](#startup-and-readiness)).
-- **Two migration history forms remain** (see [schema migration](#schema-migration-and-seed-data)).
+- **An existing schema without history is adopted by Product and Document only.** Their first
+  migrations guard each `CREATE`, so they skip a table that already exists and record the history
+  for it. Pricing, Policy and Payment write plain DDL and refuse such a schema before goose creates its
+  history (see [schema migration](#schema-migration-and-seed-data)).
 - **Payment's MinIO identity is named `reader` but writes.** The importer stores processed copies
   and removes the exact source version in `payments-import`, so the identity holds those rights.
   The managed name is kept, because renaming it would replace a live identity and its Secret for no
