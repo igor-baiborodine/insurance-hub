@@ -143,6 +143,8 @@ func Status(parent context.Context, db *sql.DB, target Target) (state string, re
 	return state, nil
 }
 
+// validatingLocker checks the target and schema after taking the session lock and before Goose
+// creates its history, so a refused run leaves no history or schema behind.
 type validatingLocker struct {
 	lock.SessionLocker
 	target Target

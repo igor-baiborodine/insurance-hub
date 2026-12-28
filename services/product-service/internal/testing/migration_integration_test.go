@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,6 +123,20 @@ environment text NOT NULL, instance_id uuid NOT NULL, cluster_uid text NOT NULL,
 			}
 		}
 	}
+	// insertRows inserts the fixture catalog through a connection that holds the Product owner role.
+	insertRows := func(t *testing.T, conn *sql.Conn) {
+		t.Helper()
+		for _, row := range fixture.Rows {
+			if _, err := conn.ExecContext(
+				ctx,
+				`INSERT INTO public.product VALUES($1,$2::jsonb)`,
+				row.Code,
+				row.RawLosslessDefinitionJSON,
+			); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	legacy := func(t *testing.T) {
 		t.Helper()
 		conn, err := productAdmin.Conn(ctx)
@@ -145,16 +160,21 @@ environment text NOT NULL, instance_id uuid NOT NULL, cluster_uid text NOT NULL,
 		); err != nil {
 			t.Fatal(err)
 		}
-		for _, row := range fixture.Rows {
-			if _, err := conn.ExecContext(
-				ctx,
-				`INSERT INTO public.product VALUES($1,$2::jsonb)`,
-				row.Code,
-				row.RawLosslessDefinitionJSON,
-			); err != nil {
-				t.Fatal(err)
-			}
+		insertRows(t, conn)
+	}
+	// populate adds the fixture rows to a migrated catalog, as the Product owner.
+	populate := func(t *testing.T) {
+		t.Helper()
+		conn, err := productAdmin.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer func() { _ = conn.Close() }()
+		if _, err := conn.ExecContext(ctx, `SET ROLE product`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = conn.ExecContext(ctx, `RESET ROLE`) }()
+		insertRows(t, conn)
 	}
 	productFingerprint := func(t *testing.T) []string {
 		t.Helper()
@@ -241,73 +261,55 @@ environment text NOT NULL, instance_id uuid NOT NULL, cluster_uid text NOT NULL,
 			t.Fatal("migration and sqlc schema differ")
 		}
 	})
-	t.Run("adoption and replay preserve modified catalog", func(t *testing.T) {
+	t.Run("installed schema without history is refused", func(t *testing.T) {
 		// given
 		reset(t)
 		legacy(t)
-		if state, err := administration.Status(
-			ctx,
-			migrator,
-			target,
-		); err != nil ||
-			state != "unmanaged" {
-			t.Fatalf("unexpected unmanaged status %q: %v", state, err)
-		}
-		if _, err := productAdmin.ExecContext(
-			ctx,
-			`UPDATE public.product SET definition='{"modified":true,"amount":1.2300}' WHERE code='CAR'`,
-		); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := productAdmin.ExecContext(
-			ctx,
-			`INSERT INTO public.product VALUES('EXTRA','{"retained":true}')`,
-		); err != nil {
-			t.Fatal(err)
+		if _, err := administration.Status(ctx, migrator, target); err == nil ||
+			!strings.Contains(
+				err.Error(),
+				"installed Product schema has no migration history",
+			) {
+			t.Fatalf("status accepted a schema without history: %v", err)
 		}
 		before := productFingerprint(t)
 
 		// when
-		if err := administration.Migrate(ctx, migrator, target); err != nil {
-			t.Fatal(err)
-		}
-		if err := administration.Migrate(ctx, migrator, target); err != nil {
-			t.Fatal(err)
-		}
+		err := administration.Migrate(ctx, migrator, target)
 
-		// then
+		// then the schema is refused before Goose creates its history
+		if err == nil ||
+			!strings.Contains(
+				err.Error(),
+				"installed Product schema has no migration history",
+			) {
+			t.Fatalf("schema without history was not refused: %v", err)
+		}
 		if after := productFingerprint(t); !reflect.DeepEqual(before, after) {
-			t.Fatalf("adoption changed Product: %v -> %v", before, after)
+			t.Fatalf("refusal changed Product: %v -> %v", before, after)
 		}
 		if got := queryScalar(
 			t,
 			ctx,
 			productAdmin,
-			`SELECT string_agg(version_id::text,',' ORDER BY id) FROM public.goose_db_version`,
-		); got != "0,1" {
-			t.Fatalf("unexpected history %s", got)
+			`SELECT (to_regclass('public.goose_db_version') IS NULL)::text`,
+		); got != "true" {
+			t.Fatal("refusal created migration history")
 		}
 	})
 	for _, scenario := range []struct {
 		name, prepare string
 	}{
-		{"owner-only adoption applies reader grants", `REVOKE ALL ON public.product FROM go_product_reader`},
 		{"ordinary indexes and constraint names are compatible", `ALTER TABLE public.product RENAME CONSTRAINT product_pkey TO catalog_code_key; CREATE INDEX catalog_code_lookup ON public.product(code)`},
 		{"replay restores intended grants", `REVOKE SELECT ON public.product FROM go_product_reader`},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			// given
 			reset(t)
-			legacy(t)
-			if scenario.name == "replay restores intended grants" {
-				if err := administration.Migrate(
-					ctx,
-					migrator,
-					target,
-				); err != nil {
-					t.Fatal(err)
-				}
+			if err := administration.Migrate(ctx, migrator, target); err != nil {
+				t.Fatal(err)
 			}
+			populate(t)
 			execSQL(t, ctx, productAdmin, scenario.prepare)
 			before := productFingerprint(t)
 
@@ -588,10 +590,10 @@ WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION product_admin.reject_product_creat
 	t.Run("grant failure is atomic and retryable", func(t *testing.T) {
 		// given
 		reset(t)
-		legacy(t)
 		if err := administration.Migrate(ctx, migrator, target); err != nil {
 			t.Fatal(err)
 		}
+		populate(t)
 		execSQL(
 			t,
 			ctx,

@@ -235,10 +235,11 @@ make go-svc-deploy-status SVC_NAME=product
 make go-svc-deploy-verify SVC_NAME=product
 ```
 
-For a fresh database, expect migration history version 1 and the four base products. For adoption,
-expect the compatible table and every existing row/definition to remain while missing base products
-are inserted. Extra or modified rows are preserved. Incompatible schema/history, target mismatch,
-or unexpected permissions must abort before API rollout.
+For a fresh database, expect migration history version 1 and the four base products. On a migrated
+database, a rerun keeps every existing row and definition and inserts only missing base products;
+extra or modified rows are preserved. An existing table without migration history, an
+incompatible schema or history, a target mismatch or unexpected permissions must abort before API
+rollout.
 
 ## Publish and stage the QA release
 

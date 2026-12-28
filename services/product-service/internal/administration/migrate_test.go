@@ -32,8 +32,10 @@ type failingConnection struct {
 	lock       bool
 	unlocked   bool
 	emptyState bool
-	committed  bool
-	deadline   time.Time
+	// schemaWithoutHistory reports an accepted Product table without Goose history.
+	schemaWithoutHistory bool
+	committed            bool
+	deadline             time.Time
 }
 
 func (*failingConnection) Prepare(string) (driver.Stmt, error) {
@@ -86,6 +88,12 @@ func (c *failingConnection) QueryContext(
 	}
 	if c.lock && strings.Contains(query, "pg_advisory_unlock") {
 		c.unlocked = true
+		return &syntheticRows{values: []driver.Value{true}}, nil
+	}
+	if c.schemaWithoutHistory {
+		if query == inspectSchemaObjectsQuery {
+			return &syntheticRows{values: []driver.Value{true, false}}, nil
+		}
 		return &syntheticRows{values: []driver.Value{true}}, nil
 	}
 	if c.emptyState {
@@ -169,6 +177,26 @@ func TestStatus_ReportsUninitializedWithoutWrite(t *testing.T) {
 	if err != nil || state != "uninitialized" || !connection.readOnly ||
 		!connection.committed || connection.rolledBack {
 		t.Fatalf("read-only empty inspection failed: state=%q, error=%v", state, err)
+	}
+}
+
+func TestStatus_RefusesInstalledSchemaWithoutHistory(t *testing.T) {
+	// given
+	connection := &failingConnection{schemaWithoutHistory: true}
+	db := sql.OpenDB(failingConnector{connection: connection})
+	defer func() { _ = db.Close() }()
+
+	// when
+	_, err := Status(context.Background(), db, Target{})
+
+	// then
+	if err == nil ||
+		!strings.Contains(
+			err.Error(),
+			"installed Product schema has no migration history",
+		) ||
+		!connection.rolledBack {
+		t.Fatalf("schema without history was accepted: %v", err)
 	}
 }
 

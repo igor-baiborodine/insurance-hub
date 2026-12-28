@@ -29,7 +29,7 @@ func inspect(ctx context.Context, db queryRower, target Target) (string, error) 
 	}
 	if !history {
 		if product {
-			return "unmanaged", nil
+			return "", errors.New("installed Product schema has no migration history")
 		}
 		return "uninitialized", nil
 	}
