@@ -76,7 +76,7 @@ MIGRATED_STATE = {
     "minio": {"reader": {"bucket": True}, "writer": {"bucket": True}},
     "postgres": {
         "history": True,
-        "historyState": "version=2",
+        "historyState": "version=1",
         "memberships": [],
         "roles": ["go_document_migrator", "go_document_reader", "go_document_writer"],
         "statementTimeouts": {"go_document_reader": "3s", "go_document_writer": "3s"},
@@ -89,7 +89,7 @@ MIGRATED_STATE = {
     "change",
     [
         {},
-        {"postgres": {**MIGRATED_STATE["postgres"], "historyState": "version=1"}},
+        {"postgres": {**MIGRATED_STATE["postgres"], "historyState": "pending"}},
         {"postgres": {**MIGRATED_STATE["postgres"], "historyState": "invalid"}},
         {"environment": "qa"},
         {"unexpected": True},
