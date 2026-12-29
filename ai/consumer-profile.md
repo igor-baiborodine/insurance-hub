@@ -73,8 +73,12 @@ module checks; a new module requires explicit inventory/CI onboarding. A topolog
 prove layering within a service. Preserve service/module boundaries and never import another
 service's private implementation or the scaffold as a runtime library.
 
-Adopt the shared Go architecture package responsibilities within the existing layout. The local
-Product reference and migration requirements below remain normative for this repository.
+Adopt the shared Go architecture package responsibilities within the existing layout. The
+[service architecture guide](../docs/go-implementation/service-architecture.md) is the Go
+architecture reference for this repository: it records how the services apply those
+responsibilities, the dependency rule, the use-case and port shapes, the permitted variations and
+how to inspect a module. The local Product reference and migration requirements below remain
+normative for this repository.
 For persistence choices, the migration analysis proposes GORM; example code's pgx/database/sql
 and Goose choices do not authorize an implicit stack switch. Follow each service ticket,
 PostgreSQL integration requirements and Java-owned schema boundaries.
@@ -113,8 +117,10 @@ Phase 4 and the 8-May-2026 Alloy update.
 
 ## Repository reference and adaptation limits
 
-The [Product catalog architecture](../services/product-service/README.md#product-catalog-architecture)
-is the committed reference for the composition and handoff lessons delivered in issue 132.
+The [service architecture guide](../docs/go-implementation/service-architecture.md) is the shared
+Go architecture reference. The
+[Product catalog architecture](../services/product-service/README.md#product-catalog-architecture)
+is its worked example for the composition and handoff lessons delivered in issue 132.
 Its [application](../services/product-service/internal/application/catalog.go) owns `ProductReader`
 and the named list/get use cases; its
 [composition root](../services/product-service/internal/service/service.go) injects those use
