@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -105,6 +106,42 @@ func StatementSourceDate(sourceName string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return date, true
+}
+
+// EligibleStatementSources returns the valid daily statement names dated on or before the
+// business date's UTC day, once each, oldest first and then by name. A later statement waits.
+func EligibleStatementSources(sourceNames []string, businessDate time.Time) []string {
+	cutoff := time.Date(
+		businessDate.UTC().Year(),
+		businessDate.UTC().Month(),
+		businessDate.UTC().Day(),
+		0,
+		0,
+		0,
+		0,
+		time.UTC,
+	)
+	dates := make(map[string]time.Time)
+	for _, sourceName := range sourceNames {
+		date, valid := StatementSourceDate(sourceName)
+		if !valid || date.After(cutoff) {
+			continue
+		}
+		dates[sourceName] = date
+	}
+	sources := make([]string, 0, len(dates))
+	for sourceName := range dates {
+		sources = append(sources, sourceName)
+	}
+	sort.Slice(sources, func(left, right int) bool {
+		leftDate := dates[sources[left]]
+		rightDate := dates[sources[right]]
+		if leftDate.Equal(rightDate) {
+			return sources[left] < sources[right]
+		}
+		return leftDate.Before(rightDate)
+	})
+	return sources
 }
 
 func numeric19Scale2(value string) (string, bool) {
