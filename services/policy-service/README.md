@@ -504,7 +504,7 @@ analysis and consumer recovery.
 | `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated PolicyService registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
-| `internal/application` | `CreateOffer`, `IssuePolicy`, `GetPolicy` and `TerminatePolicy` use cases, their `ProductCatalog`, `QuoteCalculator`, `OfferStore`, `PolicyRepository` and `PolicyWrites` ports, the `EventIntentStore` outbox port, and their failures. |
+| `internal/application` | `CreateOffer`, `IssuePolicy`, `GetPolicy` and `TerminatePolicy` use cases, their `ProductCatalog`, `QuoteCalculator`, `OfferStore`, `PolicyRepository` and `PolicyWrites` ports and their failures, and the `EventIntentStore` outbox port that `internal/kafka` drains. |
 | `internal/domain` | Offer and policy values; NEW status, keyed answers, exact amounts, 30-day offer validity, latest-version selection, exact termination arithmetic and lifecycle events. |
 | `internal/providers` | Product and Pricing gRPC adapters with bounded calls and status translation. |
 | `internal/postgres` | Writer pool, readiness, aggregate reads, the transactional offer, issuance and version-append writes, and the keyed outbox record of each lifecycle event. |
@@ -554,7 +554,8 @@ flowchart TD
     gateway --> generated
     gateway --> telemetry
     application -.->|"catalog and quote ports"| providers
-    application -.->|"store and outbox ports"| postgres
+    application -.->|"store ports"| postgres
+    kafka -.->|"runtime: EventIntentStore"| postgres
     telemetry --> config
     telemetry --> logger["internal/logger"]
     telemetry --> sharedTelemetry

@@ -144,9 +144,13 @@ type ListAccounts func(context.Context) ([]domain.Account, error)
 
 ## Ports and adapters
 
-- **Ports** are interfaces declared in `internal/application`, the package that consumes them, with
-  only the operations their use cases call. They are named for their business purpose:
-  `ProductReader`, `TariffReader`, `StatementObjects`, `PolicyRenderer`.
+- **Ports** are interfaces declared in `internal/application`, with only the operations their
+  consumers call. They are named for their business purpose: `ProductReader`, `TariffReader`,
+  `StatementObjects`, `PolicyRenderer`. A use case consumes most ports. A port may also serve an
+  adapter-driven worker: Policy's `internal/kafka` publisher drains committed event intents
+  through `application.EventIntentStore`, which `internal/postgres` satisfies. The port stays in
+  `application` because it carries the application's `EventIntent` value, and it keeps the two
+  adapters from importing each other.
 - **Outbound adapters** satisfy a port implicitly and return their concrete type from their
   constructor. They map storage and external formats to core values, for example Payment's object
   store decodes the bank's CSV file into rows for `domain.NewBankStatement`.
