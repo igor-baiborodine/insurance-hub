@@ -12,12 +12,12 @@ import (
 
 var ErrSearcherRequired = errors.New("policy searcher is required")
 
-// PolicySearcher returns at most the selected legacy hit window in Elasticsearch hit order.
+// PolicySearcher returns at most one bounded hit window, in Elasticsearch hit order.
 type PolicySearcher interface {
 	SearchPolicies(context.Context, string) ([]domain.Policy, error)
 }
 
-// SearchPolicies performs the legacy query and orders only its selected hit window.
+// SearchPolicies runs the policy query and orders only the returned hit window.
 type SearchPolicies struct{ searcher PolicySearcher }
 
 func NewSearchPolicies(searcher PolicySearcher) (SearchPolicies, error) {

@@ -10,7 +10,7 @@ import (
 
 var ErrPolicyViewWriterRequired = errors.New("policy view writer is required")
 
-// PolicyEvent contains the received event values used by the legacy projection.
+// PolicyEvent contains the received event values that the projection stores.
 type PolicyEvent struct {
 	Number       string
 	From         *domain.Date

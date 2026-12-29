@@ -470,7 +470,7 @@ func startHandoverInstance(
 			Brokers: []string{environment.Broker}, Group: group, Topic: topics[index],
 			ClientID: "policy-" + eventType + "-listener", EventType: eventType,
 			CACert: environment.KafkaCA,
-		}, projection, logger)
+		}, projection.ProjectPolicy, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -589,7 +589,7 @@ func verifyHandlerFailureRedelivery(
 		Topic: environment.RegisteredTopic, ClientID: "policy-registered-listener",
 		EventType: "registered",
 		CACert:    environment.KafkaCA,
-	}, projection, slog.Default())
+	}, projection.ProjectPolicy, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,7 +642,7 @@ func verifyHandlerFailureRedelivery(
 		Topic: environment.RegisteredTopic, ClientID: "policy-registered-listener",
 		EventType: "registered",
 		CACert:    environment.KafkaCA,
-	}, eventProjection{useCase: useCase}, slog.Default())
+	}, eventProjection{useCase: useCase}.ProjectPolicy, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,7 +742,11 @@ func verifyEventWorkers(
 		{Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup, Topic: environment.RegisteredTopic, ClientID: "policy-registered-listener", EventType: "registered", CACert: environment.KafkaCA},
 		{Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup, Topic: environment.TerminatedTopic, ClientID: "policy-terminated-listener", EventType: "terminated", CACert: environment.KafkaCA},
 	} {
-		worker, workerErr := policykafka.NewWorker(settings, projection, slog.Default())
+		worker, workerErr := policykafka.NewWorker(
+			settings,
+			projection.ProjectPolicy,
+			slog.Default(),
+		)
 		if workerErr != nil {
 			t.Fatal(workerErr)
 		}

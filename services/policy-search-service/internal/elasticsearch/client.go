@@ -36,7 +36,8 @@ type Config struct {
 }
 
 // New constructs the official 8.19 client without performing network or index operations.
-// The Java gateway owns retries, so the Elasticsearch client's retry layer is disabled.
+// A failed search is returned to the API caller without a retry, and the event worker retries a
+// failed projection, so the Elasticsearch client's retry layer is disabled.
 func New(settings Config) (*Client, error) {
 	if settings.Index == "" {
 		settings.Index = PolicyIndex

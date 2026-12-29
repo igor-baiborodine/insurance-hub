@@ -8,7 +8,7 @@ import (
 
 var ErrInvalidDate = errors.New("invalid policy date")
 
-// Date preserves the legacy calendar-date value without adding a time zone or timestamp.
+// Date holds a calendar date without adding a time zone or timestamp.
 type Date struct{ value time.Time }
 
 func ParseDate(value string) (Date, error) {

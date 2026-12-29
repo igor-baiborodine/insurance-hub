@@ -38,7 +38,7 @@ type Settings struct {
 	Observer       *telemetry.RequestObserver
 }
 
-// NewHandler registers the generated client while retaining the accepted legacy HTTP contract.
+// NewHandler registers the generated client and serves the accepted HTTP response and error shapes.
 func NewHandler(
 	client policysearchv1.PolicySearchServiceClient,
 	settings Settings,
@@ -46,12 +46,7 @@ func NewHandler(
 	if client == nil || !validSettings(settings) {
 		return nil, errors.New("create gateway: all dependencies and limits are required")
 	}
-	marshaler := &compactJSON{
-		JSONPb: runtime.JSONPb{
-			MarshalOptions:   protojson.MarshalOptions{},
-			UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: false},
-		},
-	}
+	marshaler := newPolicySearchMarshaler()
 	mux := runtime.NewServeMux(
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, marshaler),
 		runtime.WithIncomingHeaderMatcher(denyHeader),
@@ -77,9 +72,16 @@ func NewHandler(
 	return handler, nil
 }
 
-type compactJSON struct{ runtime.JSONPb }
+type policySearchMarshaler struct{ *runtime.JSONPb }
 
-func (marshaler *compactJSON) Marshal(value any) ([]byte, error) {
+func newPolicySearchMarshaler() *policySearchMarshaler {
+	return &policySearchMarshaler{JSONPb: &runtime.JSONPb{
+		MarshalOptions:   protojson.MarshalOptions{},
+		UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: false},
+	}}
+}
+
+func (marshaler *policySearchMarshaler) Marshal(value any) ([]byte, error) {
 	data, err := marshaler.JSONPb.Marshal(value)
 	if err != nil {
 		return nil, err
@@ -91,7 +93,7 @@ func (marshaler *compactJSON) Marshal(value any) ([]byte, error) {
 	return compact.Bytes(), nil
 }
 
-func (marshaler *compactJSON) NewEncoder(writer io.Writer) runtime.Encoder {
+func (marshaler *policySearchMarshaler) NewEncoder(writer io.Writer) runtime.Encoder {
 	return runtime.EncoderFunc(func(value any) error {
 		data, err := marshaler.Marshal(value)
 		if err != nil {
@@ -113,7 +115,7 @@ func NewUnavailableHandler(settings Settings) (http.Handler, error) {
 	return handler.instrument(
 		"unmatched",
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-			writeLegacyError(
+			writeJSONError(
 				writer,
 				http.StatusServiceUnavailable,
 				"Service Unavailable",
@@ -180,12 +182,12 @@ func (handler *Handler) instrument(route string, next http.Handler) http.Handler
 func (handler *Handler) serveSearch(writer http.ResponseWriter, request *http.Request) {
 	query, err := url.ParseQuery(request.URL.RawQuery)
 	if err != nil {
-		writeLegacyError(writer, http.StatusBadRequest, "Bad Request", "", "/policies")
+		writeJSONError(writer, http.StatusBadRequest, "Bad Request", "", "/policies")
 		return
 	}
 	values, present := query["q"]
 	if !present || len(values) == 0 {
-		writeLegacyError(
+		writeJSONError(
 			writer,
 			http.StatusBadRequest,
 			"Required QueryValue [q] not specified",
@@ -204,7 +206,7 @@ func (handler *Handler) serveUnmatched(writer http.ResponseWriter, request *http
 	facts, _ := request.Context().Value(factsKey{}).(requestFacts)
 	if isSearchPath(facts.originalPath) {
 		writer.Header().Set("Allow", http.MethodGet)
-		writeLegacyError(
+		writeJSONError(
 			writer,
 			http.StatusMethodNotAllowed,
 			"Method Not Allowed",
@@ -213,7 +215,7 @@ func (handler *Handler) serveUnmatched(writer http.ResponseWriter, request *http
 		)
 		return
 	}
-	writeLegacyError(writer, http.StatusNotFound, "Not Found", "", facts.originalPath)
+	writeJSONError(writer, http.StatusNotFound, "Not Found", "", facts.originalPath)
 }
 
 func isSearchPath(path string) bool { return path == "/policies" || path == "/policies/" }
@@ -266,13 +268,13 @@ func safeGatewayError(
 	href := request.URL.Path
 	switch status.Code(err) {
 	case codes.InvalidArgument:
-		writeLegacyError(writer, http.StatusBadRequest, "Bad Request", "", href)
+		writeJSONError(writer, http.StatusBadRequest, "Bad Request", "", href)
 	case codes.Canceled:
-		writeLegacyError(writer, 499, "Request Canceled", "", href)
+		writeJSONError(writer, 499, "Request Canceled", "", href)
 	case codes.DeadlineExceeded:
-		writeLegacyError(writer, http.StatusGatewayTimeout, "Gateway Timeout", "", href)
+		writeJSONError(writer, http.StatusGatewayTimeout, "Gateway Timeout", "", href)
 	case codes.Unavailable:
-		writeLegacyError(
+		writeJSONError(
 			writer,
 			http.StatusServiceUnavailable,
 			"Service Unavailable",
@@ -280,7 +282,7 @@ func safeGatewayError(
 			href,
 		)
 	default:
-		writeLegacyError(
+		writeJSONError(
 			writer,
 			http.StatusInternalServerError,
 			"Internal Server Error",
@@ -290,32 +292,32 @@ func safeGatewayError(
 	}
 }
 
-type legacyError struct {
-	Message string      `json:"message"`
-	Path    string      `json:"path,omitempty"`
-	Links   legacyLinks `json:"_links"`
+type errorBody struct {
+	Message string     `json:"message"`
+	Path    string     `json:"path,omitempty"`
+	Links   errorLinks `json:"_links"`
 }
 
-type legacyLinks struct {
-	Self legacyLink `json:"self"`
+type errorLinks struct {
+	Self errorLink `json:"self"`
 }
 
-type legacyLink struct {
+type errorLink struct {
 	Href      string `json:"href"`
 	Templated bool   `json:"templated"`
 }
 
-func writeLegacyError(
+func writeJSONError(
 	writer http.ResponseWriter,
 	statusCode int,
 	message string,
 	path string,
 	href string,
 ) {
-	payload, _ := json.Marshal(legacyError{
+	payload, _ := json.Marshal(errorBody{
 		Message: message,
 		Path:    path,
-		Links:   legacyLinks{Self: legacyLink{Href: href}},
+		Links:   errorLinks{Self: errorLink{Href: href}},
 	})
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(statusCode)

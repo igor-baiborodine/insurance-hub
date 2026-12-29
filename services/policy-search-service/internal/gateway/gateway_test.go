@@ -299,9 +299,9 @@ func newTestHandler(
 	return handler
 }
 
-func TestLegacyErrorJSONShape(t *testing.T) {
+func TestWriteJSONError_WritesMessageAndPath(t *testing.T) {
 	recorder := httptest.NewRecorder()
-	writeLegacyError(recorder, 400, "message", "/path", "/policies")
+	writeJSONError(recorder, 400, "message", "/path", "/policies")
 	var value map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &value); err != nil {
 		t.Fatal(err)
