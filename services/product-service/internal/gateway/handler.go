@@ -36,7 +36,7 @@ func NewHandler(client productv1.ProductServiceClient, settings Settings) (http.
 	if settings.RequestTimeout <= 0 {
 		return nil, errors.New("create Product gateway: request timeout must be positive")
 	}
-	marshaler := newLegacyMarshaler()
+	marshaler := newProductMarshaler()
 	mux := runtime.NewServeMux(
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, marshaler),
 		runtime.WithIncomingHeaderMatcher(denyHeader),
@@ -237,7 +237,7 @@ func (writer *statusResponseWriter) Write(body []byte) (int, error) {
 	return written, err
 }
 
-// WriteNotFound preserves the incoming encoded path in the legacy self link.
+// WriteNotFound writes the accepted 404 body, whose self link is the incoming encoded path.
 func WriteNotFound(writer http.ResponseWriter, request *http.Request) {
 	writeJSONError(writer, http.StatusNotFound, "Page Not Found", request.URL.EscapedPath())
 }
@@ -271,16 +271,16 @@ func jsonErrorBody(message, href string) []byte {
 	return body
 }
 
-type legacyMarshaler struct{ *runtime.JSONPb }
+type productMarshaler struct{ *runtime.JSONPb }
 
-func newLegacyMarshaler() *legacyMarshaler {
-	return &legacyMarshaler{JSONPb: &runtime.JSONPb{
+func newProductMarshaler() *productMarshaler {
+	return &productMarshaler{JSONPb: &runtime.JSONPb{
 		MarshalOptions:   protojson.MarshalOptions{},
 		UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: true},
 	}}
 }
 
-func (marshaler *legacyMarshaler) Marshal(value any) ([]byte, error) {
+func (marshaler *productMarshaler) Marshal(value any) ([]byte, error) {
 	mapped, handled, err := mapGatewayResponse(context.Background(), value)
 	if err != nil {
 		return nil, err
@@ -291,7 +291,7 @@ func (marshaler *legacyMarshaler) Marshal(value any) ([]byte, error) {
 	return marshaler.JSONPb.Marshal(value)
 }
 
-func (marshaler *legacyMarshaler) NewEncoder(writer io.Writer) runtime.Encoder {
+func (marshaler *productMarshaler) NewEncoder(writer io.Writer) runtime.Encoder {
 	return encoderFunc(func(value any) error {
 		data, err := marshaler.Marshal(value)
 		if err != nil {
