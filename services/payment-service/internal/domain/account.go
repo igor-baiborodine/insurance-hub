@@ -1,5 +1,5 @@
-// Package domain contains Payment account and bank statement values independent of storage and
-// transport types.
+// Package domain contains Payment account, bank statement and policy registration values and rules
+// independent of storage and transport types.
 package domain
 
 import "time"
