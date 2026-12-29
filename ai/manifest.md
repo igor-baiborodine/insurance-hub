@@ -17,9 +17,7 @@ selected components and command capabilities; [consumer-profile.md](consumer-pro
 Insurance Hub conventions, migration context, tool owners and language selections.
 
 The [local infrastructure rules](rules/infrastructure-rules.md) select this repository's
-operational runbooks. Java guidance comes from the shared framework and the consumer profile's
-[legacy Java selection](consumer-profile.md#legacy-java-selection). Local rules may extend shared
-guidance or select supported conventions. Resolve apparent conflicts under the root guide before work.
+operational runbooks. Local rules may extend shared guidance or select supported conventions. Resolve apparent conflicts under the root guide before work.
 
 ## Shared source and client discovery
 
