@@ -390,7 +390,7 @@ The response contains an optional `policies` array. Each policy may contain `num
 `dateTo` and `policyHolder`; zero matches serialize as `{}`. The HTTP adapter uses the first
 duplicate `q`, preserves explicit empty and whitespace values, ignores unknown query parameters,
 and rejects absent or malformed query values before RPC. Unknown routes and wrong methods receive
-legacy JSON error envelopes; `POST /policies` also returns `Allow: GET`.
+JSON error bodies; `POST /policies` also returns `Allow: GET`.
 The generated Swagger 2.0 document is
 `gen/openapiv2/policysearch/v1/policy_search_service.swagger.json`;
 `testdata/http-contract.json` is the
