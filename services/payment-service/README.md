@@ -422,10 +422,10 @@ primitives.
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
 | `internal/service` | Construct the one provider, dependency clients, three listeners, owned gateway connection and servers; own dependency-aware readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `cmd/migrate`, `internal/administration` | Initialization-Job `migrate` (and `status`) against one protected target enrollment: target identity checks, an advisory lock, the versioned schema and its history in one transaction, and exact schema inspection. |
-| `internal/domain` | Account and balance values, and the bank statement snapshot, credit and daily source-name rules. |
-| `internal/application` | The `ListAccounts`, `GetAccountBalance` (current UTC business date), `RegisterPolicy` (idempotent), `ImportStatement` (whole-file validation and archive recovery) and `PostStatement` use cases, plus their storage ports and classified failures. |
-| `internal/postgres`, `internal/objectstore` | sqlc-backed account reads, atomic registration/debit and statement receipt/credit state transitions on the verified PostgreSQL writer pool, plus bounded `payments-import` snapshots and digest-guarded processed-copy/source reconciliation. |
-| `internal/kafka` | TLS registration-topic metadata client and opt-in group worker with an inactive-group preflight, earliest start, strict event decoding, the injected `RegisterPolicy` function and commit-after-storage ordering. |
+| `internal/domain` | Account and balance values; the bank statement snapshot, credits and daily source-name rules, and `NewBankStatement`, which applies the ISO date and numeric(19,2) amount rules and rejects the whole file on one bad row; and the registration premium and coverage-start rules. |
+| `internal/application` | The `ListAccounts`, `GetAccountBalance` (current UTC business date), `RegisterPolicy` (idempotent), `ImportStatement` (posting and archive recovery) and `PostStatement` use cases, plus their storage ports and classified failures. |
+| `internal/postgres`, `internal/objectstore` | sqlc-backed account reads, atomic registration/debit and statement receipt/credit state transitions on the verified PostgreSQL writer pool, plus bounded `payments-import` snapshots, CSV statement decoding after the observed read, and digest-guarded processed-copy/source reconciliation. |
+| `internal/kafka` | TLS registration-topic metadata client and opt-in group worker with an inactive-group preflight, earliest start, strict envelope decoding with the domain premium and coverage-start rules, the injected `RegisterPolicy` function and commit-after-storage ordering. |
 | `internal/importer` | One non-overlapping UTC scheduler that resumes durable postings from processed objects, discovers eligible source keys through the current business date, invokes the injected `ImportStatement` function, and emits bounded tick outcomes. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated Payment registration, the injected `ListAccounts` and `GetAccountBalance` functions, account projection, request validation, deadlines, size limits, safe status mapping and final-status observation. |
@@ -464,7 +464,9 @@ flowchart TD
     grpc --> domain["internal/domain"]
     application --> domain
     kafka --> application
+    kafka --> domain
     importer --> application
+    importer --> domain
     postgres --> application
     postgres --> domain
     objectstore --> application
@@ -500,7 +502,8 @@ readiness and drains accepted HTTP work before connection and gRPC teardown, the
 management and MinIO idle connections, stops the worker without a final commit, closes the
 PostgreSQL pool and finally telemetry within the shared deadline.
 
-The statement-import path validates one bounded snapshot, commits its review or posted outcome, then
+The statement-import path reads one bounded snapshot, decodes it in the object-store adapter and
+validates it as a whole file in the domain, commits its review or posted outcome, then
 creates or verifies the matching processed object, removes only matching source bytes and advances
 the receipt to archived. Matching retries can resume from the source or processed copy without new
 credits. See [statement recovery](observability-runbook.md#statement-review-and-archive-recovery)

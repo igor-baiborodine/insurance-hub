@@ -151,6 +151,27 @@ func TestImportStatement_PreservesReviewAndRetryBoundaries(t *testing.T) {
 	}
 }
 
+func TestImportStatement_RejectsInvalidStatementWithoutPostingOrArchiving(t *testing.T) {
+	// given
+	objects := &fakeStatementObjects{sourceErr: domain.ErrStatementInvalid}
+	poster := &fakeStatementPoster{}
+	receipts := &fakeStatementReceipts{}
+	imports := newImportStatement(t, objects, poster, receipts)
+
+	// when
+	receipt, err := imports.Execute(t.Context(), importSnapshot().SourceName)
+
+	// then
+	if !errors.Is(err, domain.ErrStatementInvalid) || receipt != (StatementReceipt{}) {
+		t.Fatalf("Execute() = (%+v, %v), want invalid statement", receipt, err)
+	}
+	if poster.calls != 0 || objects.archived || receipts.resumeCalls != 0 ||
+		receipts.archiveCalls != 0 {
+		t.Fatalf("calls = post:%d archived:%t resume:%d archive:%d",
+			poster.calls, objects.archived, receipts.resumeCalls, receipts.archiveCalls)
+	}
+}
+
 func TestNewImportStatement_RequiresDependencies(t *testing.T) {
 	objects := &fakeStatementObjects{}
 	poster := &fakeStatementPoster{}
@@ -209,15 +230,21 @@ type fakeStatementObjects struct {
 func (objects *fakeStatementObjects) ReadStatement(
 	context.Context,
 	string,
-) (domain.StatementSnapshot, error) {
-	return objects.source, objects.sourceErr
+) (domain.BankStatement, error) {
+	if objects.sourceErr != nil {
+		return domain.BankStatement{}, objects.sourceErr
+	}
+	return domain.BankStatement{Snapshot: objects.source}, nil
 }
 
 func (objects *fakeStatementObjects) ReadProcessedStatement(
 	context.Context,
 	string,
-) (domain.StatementSnapshot, error) {
-	return objects.processed, objects.processedErr
+) (domain.BankStatement, error) {
+	if objects.processedErr != nil {
+		return domain.BankStatement{}, objects.processedErr
+	}
+	return domain.BankStatement{Snapshot: objects.processed}, nil
 }
 
 func (objects *fakeStatementObjects) ArchiveStatement(

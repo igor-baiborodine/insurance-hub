@@ -416,14 +416,14 @@ type archiveFault struct {
 func (fault *archiveFault) ReadStatement(
 	ctx context.Context,
 	key string,
-) (domain.StatementSnapshot, error) {
+) (domain.BankStatement, error) {
 	return fault.objects.ReadStatement(ctx, key)
 }
 
 func (fault *archiveFault) ReadProcessedStatement(
 	ctx context.Context,
 	key string,
-) (domain.StatementSnapshot, error) {
+) (domain.BankStatement, error) {
 	return fault.objects.ReadProcessedStatement(ctx, key)
 }
 
@@ -452,14 +452,14 @@ type archiveMutation struct {
 func (mutation *archiveMutation) ReadStatement(
 	ctx context.Context,
 	key string,
-) (domain.StatementSnapshot, error) {
+) (domain.BankStatement, error) {
 	return mutation.objects.ReadStatement(ctx, key)
 }
 
 func (mutation *archiveMutation) ReadProcessedStatement(
 	ctx context.Context,
 	key string,
-) (domain.StatementSnapshot, error) {
+) (domain.BankStatement, error) {
 	return mutation.objects.ReadProcessedStatement(ctx, key)
 }
 

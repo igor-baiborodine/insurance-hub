@@ -1383,15 +1383,15 @@ func (dependency *fakeManagedDependency) Close() { dependency.closed.Store(true)
 func (*fakeManagedDependency) ReadStatement(
 	context.Context,
 	string,
-) (domain.StatementSnapshot, error) {
-	return domain.StatementSnapshot{}, application.ErrStatementNotFound
+) (domain.BankStatement, error) {
+	return domain.BankStatement{}, application.ErrStatementNotFound
 }
 
 func (*fakeManagedDependency) ReadProcessedStatement(
 	context.Context,
 	string,
-) (domain.StatementSnapshot, error) {
-	return domain.StatementSnapshot{}, application.ErrStatementNotFound
+) (domain.BankStatement, error) {
+	return domain.BankStatement{}, application.ErrStatementNotFound
 }
 
 func (*fakeManagedDependency) ArchiveStatement(

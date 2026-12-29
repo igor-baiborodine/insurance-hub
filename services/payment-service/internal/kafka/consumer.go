@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"math/big"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 const (
@@ -720,9 +720,6 @@ var (
 	errMalformedRegistration = errors.New("malformed policy registration")
 	errMissingPolicyNumber   = errors.New("missing policy number")
 	errPolicyKeyMismatch     = errors.New("policy registration key mismatch")
-	errInvalidPremium        = errors.New("invalid policy registration premium")
-	errInvalidCoverageStart  = errors.New("invalid policy registration coverage start")
-	numeric19Scale2Limit     = new(big.Int).Exp(big.NewInt(10), big.NewInt(19), nil)
 )
 
 type registrationEnvelope struct {
@@ -756,44 +753,15 @@ func decodeRegistration(key, value []byte) (application.PolicyRegistration, erro
 	if string(key) != policy.Number {
 		return application.PolicyRegistration{}, errPolicyKeyMismatch
 	}
-	premium, err := exactNumeric19Scale2(policy.TotalPremium)
+	premium, err := domain.ParsePremium(policy.TotalPremium.String())
 	if err != nil {
 		return application.PolicyRegistration{}, err
 	}
-	coverageStart, err := calendarDate(policy.From)
+	coverageStart, err := domain.ParseCoverageStart(policy.From)
 	if err != nil {
 		return application.PolicyRegistration{}, err
 	}
 	return application.PolicyRegistration{
 		PolicyNumber: policy.Number, Premium: premium, CoverageStart: coverageStart,
 	}, nil
-}
-
-func exactNumeric19Scale2(number json.Number) (string, error) {
-	text := number.String()
-	value, ok := new(big.Rat).SetString(text)
-	if !ok {
-		return "", errInvalidPremium
-	}
-	scaled := new(big.Rat).Mul(value, big.NewRat(100, 1))
-	if scaled.Denom().Cmp(big.NewInt(1)) != 0 {
-		return "", errInvalidPremium
-	}
-	absCents := new(big.Int).Abs(scaled.Num())
-	if absCents.Cmp(numeric19Scale2Limit) >= 0 {
-		return "", errInvalidPremium
-	}
-	return text, nil
-}
-
-func calendarDate(parts []int) (time.Time, error) {
-	if len(parts) != 3 || parts[0] < 1 {
-		return time.Time{}, errInvalidCoverageStart
-	}
-	year, month, day := parts[0], time.Month(parts[1]), parts[2]
-	date := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
-	if date.Year() != year || date.Month() != month || date.Day() != day {
-		return time.Time{}, errInvalidCoverageStart
-	}
-	return date, nil
 }

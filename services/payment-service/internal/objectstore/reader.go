@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
@@ -216,33 +217,66 @@ func (reader *Reader) DiscoverStatements(
 	return sources, nil
 }
 
-// ReadStatement captures and hashes one bounded source object without retrying the payload read.
+// ReadStatement captures and hashes one bounded source object without retrying the payload read,
+// then decodes it after the observed call.
 func (reader *Reader) ReadStatement(
 	ctx context.Context,
 	key string,
-) (domain.StatementSnapshot, error) {
+) (domain.BankStatement, error) {
 	if reader == nil || reader.client == nil || !domain.ValidStatementSourceName(key) {
-		return domain.StatementSnapshot{}, application.ErrStatementUnavailable
+		return domain.BankStatement{}, application.ErrStatementUnavailable
 	}
 	ctx, finish := reader.observe(ctx, "read_statement")
 	snapshot, err := reader.readObject(ctx, key, key)
 	finish(ctx, callOutcome(err))
-	return snapshot, err
+	if err != nil {
+		return domain.BankStatement{}, err
+	}
+	return decodeStatement(snapshot)
 }
 
-// ReadProcessedStatement reads accepted bytes only for durable-receipt recovery.
+// ReadProcessedStatement reads and decodes accepted bytes only for durable-receipt recovery.
 func (reader *Reader) ReadProcessedStatement(
 	ctx context.Context,
 	sourceName string,
-) (domain.StatementSnapshot, error) {
+) (domain.BankStatement, error) {
 	if reader == nil || reader.client == nil ||
 		!domain.ValidStatementSourceName(sourceName) {
-		return domain.StatementSnapshot{}, application.ErrStatementUnavailable
+		return domain.BankStatement{}, application.ErrStatementUnavailable
 	}
 	ctx, finish := reader.observe(ctx, "read_processed_statement")
 	snapshot, err := reader.readObject(ctx, processedName(sourceName), sourceName)
 	finish(ctx, callOutcome(err))
-	return snapshot, err
+	if err != nil {
+		return domain.BankStatement{}, err
+	}
+	return decodeStatement(snapshot)
+}
+
+// decodeStatement reads the bank's headered RFC 4180 file. The third, fourth and fifth columns of
+// each row hold the effective date, account number and amount; the domain validates their values.
+func decodeStatement(snapshot domain.StatementSnapshot) (domain.BankStatement, error) {
+	records := csv.NewReader(bytes.NewReader(snapshot.Content))
+	header, err := records.Read()
+	if err != nil || len(header) < 5 {
+		return domain.BankStatement{}, domain.ErrStatementInvalid
+	}
+	rows := make([]domain.StatementRow, 0)
+	for {
+		record, err := records.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || len(record) < 5 {
+			return domain.BankStatement{}, domain.ErrStatementInvalid
+		}
+		rows = append(rows, domain.StatementRow{
+			EffectiveDate: record[2],
+			AccountNumber: record[3],
+			Amount:        record[4],
+		})
+	}
+	return domain.NewBankStatement(snapshot, rows)
 }
 
 func (reader *Reader) readObject(
@@ -265,7 +299,7 @@ func (reader *Reader) ArchiveStatement(
 ) (resultErr error) {
 	if reader == nil || reader.client == nil || reader.deleteAccepted == nil ||
 		!validSnapshot(snapshot) {
-		return application.ErrStatementInvalid
+		return domain.ErrStatementInvalid
 	}
 	ctx, finish := reader.observe(ctx, "archive_statement")
 	defer func() { finish(ctx, callOutcome(resultErr)) }()

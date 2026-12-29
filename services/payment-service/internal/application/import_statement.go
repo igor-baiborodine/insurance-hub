@@ -8,16 +8,20 @@ import (
 )
 
 var (
+	// ErrStatementLimit reports a statement that exceeds the configured snapshot bound.
+	ErrStatementLimit = errors.New("bank statement exceeds the accepted size")
+	// ErrStatementUnavailable reports a failed object-store snapshot read.
+	ErrStatementUnavailable = errors.New("bank statement is unavailable")
 	// ErrStatementNotFound reports an absent source or processed statement object.
 	ErrStatementNotFound = errors.New("bank statement is not found")
 	// ErrStatementConflict preserves bytes that differ from the durable receipt.
 	ErrStatementConflict = errors.New("bank statement requires review")
 )
 
-// StatementObjects owns source reads and digest-guarded object archival.
+// StatementObjects owns decoded source reads and digest-guarded object archival.
 type StatementObjects interface {
-	ReadStatement(context.Context, string) (domain.StatementSnapshot, error)
-	ReadProcessedStatement(context.Context, string) (domain.StatementSnapshot, error)
+	ReadStatement(context.Context, string) (domain.BankStatement, error)
+	ReadProcessedStatement(context.Context, string) (domain.BankStatement, error)
 	ArchiveStatement(context.Context, domain.StatementSnapshot) error
 }
 
@@ -61,22 +65,18 @@ func (useCase *ImportStatement) Execute(
 	sourceName string,
 ) (StatementReceipt, error) {
 	if !domain.ValidStatementSourceName(sourceName) {
-		return StatementReceipt{}, ErrStatementInvalid
+		return StatementReceipt{}, domain.ErrStatementInvalid
 	}
-	snapshot, err := useCase.objects.ReadStatement(ctx, sourceName)
+	statement, err := useCase.objects.ReadStatement(ctx, sourceName)
 	processedOnly := false
 	if errors.Is(err, ErrStatementNotFound) {
 		processedOnly = true
-		snapshot, err = useCase.objects.ReadProcessedStatement(ctx, sourceName)
+		statement, err = useCase.objects.ReadProcessedStatement(ctx, sourceName)
 	}
 	if err != nil {
 		return StatementReceipt{}, err
 	}
-
-	statement, err := ParseBankStatement(snapshot)
-	if err != nil {
-		return StatementReceipt{}, err
-	}
+	snapshot := statement.Snapshot
 
 	var receipt StatementReceipt
 	if processedOnly {

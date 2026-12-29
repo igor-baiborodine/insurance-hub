@@ -171,7 +171,7 @@ func TestReader_DiscoverStatements_ReturnsEligibleDailySourcesInDateOrder(t *tes
 
 func TestReader_ReadStatement_CapturesOneBoundedSnapshotAndDigest(t *testing.T) {
 	// given
-	content := []byte("header\r\naccepted,bytes\r\n")
+	content := []byte(statementHeader + "1,A,2018-08-01,231232132131,10.21\r\n")
 	fake := &fakeMinIO{content: content}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
@@ -179,15 +179,19 @@ func TestReader_ReadStatement_CapturesOneBoundedSnapshotAndDigest(t *testing.T) 
 	const key = "bankStatements_2018_8_2.csv"
 
 	// when
-	snapshot, err := reader.ReadStatement(t.Context(), key)
+	statement, err := reader.ReadStatement(t.Context(), key)
 	// then
 	if err != nil {
 		t.Fatalf("ReadStatement: %v; requests: %+v", err, fake.requests())
 	}
 	wantDigest := sha256.Sum256(content)
+	snapshot := statement.Snapshot
 	if snapshot.SourceName != key || snapshot.SHA256 != fmt.Sprintf("%x", wantDigest) ||
 		string(snapshot.Content) != string(content) {
 		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	if len(statement.Credits) != 1 || statement.Credits[0].Amount != "10.21" {
+		t.Fatalf("credits = %+v, want the one decoded row", statement.Credits)
 	}
 	objectReads := 0
 	for _, request := range fake.requests() {
@@ -210,14 +214,110 @@ func TestReader_ReadStatement_RejectsOversizedSnapshot(t *testing.T) {
 	reader := newTestReader(t, settings)
 
 	// when
-	snapshot, err := reader.ReadStatement(t.Context(), "bankStatements_2018_8_2.csv")
+	statement, err := reader.ReadStatement(t.Context(), "bankStatements_2018_8_2.csv")
 
 	// then
 	if !errors.Is(err, application.ErrStatementLimit) {
 		t.Fatalf("error = %v, want statement limit; requests: %+v", err, fake.requests())
 	}
-	if len(snapshot.Content) != 0 || snapshot.SHA256 != "" {
-		t.Fatalf("oversized snapshot returned: %+v", snapshot)
+	if len(statement.Snapshot.Content) != 0 || statement.Snapshot.SHA256 != "" {
+		t.Fatalf("oversized snapshot returned: %+v", statement.Snapshot)
+	}
+}
+
+func TestReader_ReadStatement_RejectsMalformedFileAfterSuccessfulRead(t *testing.T) {
+	// given
+	fake := &fakeMinIO{
+		content: []byte(statementHeader + "1,A,2018-08-32,DATE-MARKER,10.21\r\n"),
+	}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	calls := &recordingCalls{}
+	reader, err := NewReader(settingsFor(t, server.URL, nil), calls)
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	t.Cleanup(reader.Close)
+
+	// when
+	statement, err := reader.ReadStatement(t.Context(), "bankStatements_2018_8_2.csv")
+
+	// then
+	if !errors.Is(err, domain.ErrStatementInvalid) || len(statement.Credits) != 0 {
+		t.Fatalf("ReadStatement() = (%+v, %v), want invalid statement", statement, err)
+	}
+	if fmt.Sprint(calls.calls) != "[object_store read_statement success]" {
+		t.Errorf("observed calls = %v, want a successful read", calls.calls)
+	}
+}
+
+func TestDecodeStatement_PreservesKnownCreditAndEqualRows(t *testing.T) {
+	// given
+	content := statementHeader +
+		"\"known,credit\",A,2018-08-01,231232132131,10.21\r\n" +
+		"2,A,2018-08-01,231232132131,10.21\r\n"
+	snapshot := domain.StatementSnapshot{
+		SourceName: "bankStatements_2018_8_2.csv",
+		SHA256:     strings.Repeat("a", 64),
+		Content:    []byte(content),
+	}
+
+	// when
+	statement, err := decodeStatement(snapshot)
+	// then
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(statement.Snapshot.Content) != content || len(statement.Credits) != 2 {
+		t.Fatalf("statement = %+v", statement)
+	}
+	wantDate := time.Date(2018, time.August, 1, 0, 0, 0, 0, time.UTC)
+	for index, credit := range statement.Credits {
+		if !credit.EffectiveDate.Equal(wantDate) ||
+			credit.AccountNumber != "231232132131" || credit.Amount != "10.21" {
+			t.Errorf("credit %d = %+v", index, credit)
+		}
+	}
+}
+
+func TestDecodeStatement_RejectsWholeMalformedFileWithoutExposingRows(t *testing.T) {
+	// given
+	valid := "1,A,2018-08-01,231232132131,10.21\r\n"
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			"malformed final row",
+			statementHeader + valid + "2,A,2018-08-01,PARSE-MARKER,\"10.21\r\n",
+		},
+		{"short row", statementHeader + valid + "3,A,2018-08-01,SHORT-MARKER\r\n"},
+		{"short header", "TransactionId,Amount\r\n" + valid},
+		{"missing header", ""},
+		{
+			"invalid amount",
+			statementHeader + valid + "4,A,2018-08-01,ROUND-MARKER,10.211\r\n",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// when
+			statement, err := decodeStatement(
+				domain.StatementSnapshot{Content: []byte(test.content)},
+			)
+
+			// then
+			if !errors.Is(err, domain.ErrStatementInvalid) {
+				t.Fatalf("error = %v, want invalid statement", err)
+			}
+			if len(statement.Credits) != 0 || len(statement.Snapshot.Content) != 0 {
+				t.Fatalf("partial statement returned: %+v", statement)
+			}
+			if strings.Contains(err.Error(), "MARKER") ||
+				strings.Contains(err.Error(), "10.21") {
+				t.Fatalf("error exposes statement data: %q", err)
+			}
+		})
 	}
 }
 
@@ -374,7 +474,7 @@ func TestReader_ArchiveStatement_StopsStalledOperation(t *testing.T) {
 func TestReader_RecordsBoundedCallOutcomes(t *testing.T) {
 	// given a reachable bucket and one whose server is gone
 	fake := &fakeMinIO{
-		content: []byte("header\r\n"),
+		content: []byte(statementHeader),
 		keys:    []string{"bankStatements_2018_8_2.csv"},
 	}
 	server := httptest.NewServer(fake)
@@ -412,6 +512,8 @@ func TestReader_RecordsBoundedCallOutcomes(t *testing.T) {
 		t.Errorf("observed calls = %v; a rejected name makes no call", calls.calls)
 	}
 }
+
+const statementHeader = "TransactionId,TransactionType,AccountingDate,AccountNumber,Amount\r\n"
 
 // recordingCalls records each observed operation as "dependency operation outcome".
 type recordingCalls struct {

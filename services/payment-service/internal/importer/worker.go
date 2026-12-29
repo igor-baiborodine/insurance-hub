@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 // Outcome is one bounded, payload-free statement tick result.
@@ -182,7 +183,7 @@ func classify(
 	posted bool,
 ) Outcome {
 	if receipt.State == application.StatementReview ||
-		errors.Is(err, application.ErrStatementInvalid) ||
+		errors.Is(err, domain.ErrStatementInvalid) ||
 		errors.Is(err, application.ErrStatementLimit) ||
 		errors.Is(err, application.ErrStatementConflict) {
 		return OutcomeReview

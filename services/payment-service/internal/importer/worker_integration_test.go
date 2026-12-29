@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/csv"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -234,9 +235,9 @@ func statementWorkerStatement(
 ) domain.BankStatement {
 	t.Helper()
 	digest := sha256.Sum256(content)
-	statement, err := application.ParseBankStatement(domain.StatementSnapshot{
+	statement, err := domain.NewBankStatement(domain.StatementSnapshot{
 		SourceName: name, SHA256: fmt.Sprintf("%x", digest), Content: content,
-	})
+	}, statementRows(t, content))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,4 +326,20 @@ func receiveIntegrationError(t *testing.T, ctx context.Context, result <-chan er
 		t.Fatal("statement importer did not drain")
 		return nil
 	}
+}
+
+// statementRows reads the synthetic headered CSV rows that a test statement contains.
+func statementRows(t *testing.T, content []byte) []domain.StatementRow {
+	t.Helper()
+	records, err := csv.NewReader(bytes.NewReader(content)).ReadAll()
+	if err != nil || len(records) == 0 {
+		t.Fatal("read synthetic statement rows:", err)
+	}
+	rows := make([]domain.StatementRow, 0, len(records)-1)
+	for _, record := range records[1:] {
+		rows = append(rows, domain.StatementRow{
+			EffectiveDate: record[2], AccountNumber: record[3], Amount: record[4],
+		})
+	}
+	return rows
 }

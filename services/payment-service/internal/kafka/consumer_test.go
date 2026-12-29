@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 const topic = "policy-registered"
@@ -1708,19 +1709,19 @@ func TestDecodeRegistration_RejectsInvalidContract(t *testing.T) {
 		{
 			name: "impossible coverage date", key: fixtureKey,
 			value:     registrationValue("SYN-442-001", "2026,2,30", "120.00"),
-			wantError: errInvalidCoverageStart,
+			wantError: domain.ErrInvalidCoverageStart,
 		},
 		{
 			name: "premium requires rounding", key: fixtureKey,
 			value:     registrationValue("SYN-442-001", "2026,1,1", "120.001"),
-			wantError: errInvalidPremium,
+			wantError: domain.ErrInvalidPremium,
 		},
 		{
 			name: "premium exceeds precision", key: fixtureKey,
 			value: registrationValue(
 				"SYN-442-001", "2026,1,1", "100000000000000000.00",
 			),
-			wantError: errInvalidPremium,
+			wantError: domain.ErrInvalidPremium,
 		},
 	}
 	for _, test := range tests {

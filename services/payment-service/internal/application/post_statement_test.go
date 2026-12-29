@@ -88,7 +88,7 @@ func TestPostStatement_RejectsInvalidIdentityAndPreservesStoreFailure(t *testing
 		_, err := postings.Execute(t.Context(), statement)
 
 		// then
-		if !errors.Is(err, ErrStatementInvalid) {
+		if !errors.Is(err, domain.ErrStatementInvalid) {
 			t.Fatalf("invalid identity error = %v", err)
 		}
 	}

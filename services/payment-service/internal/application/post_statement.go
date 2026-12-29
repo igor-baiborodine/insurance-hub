@@ -54,7 +54,7 @@ func (useCase *PostStatement) Execute(
 	statement domain.BankStatement,
 ) (StatementReceipt, error) {
 	if !validStatementIdentity(statement.Snapshot) {
-		return StatementReceipt{}, ErrStatementInvalid
+		return StatementReceipt{}, domain.ErrStatementInvalid
 	}
 	instant := useCase.now().UTC()
 	creationDate := time.Date(

@@ -1,34 +1,34 @@
-package application
+package domain
 
 import (
 	"errors"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
-func TestParseBankStatement_PreservesKnownCreditAndEqualRows(t *testing.T) {
+func TestNewBankStatement_KeepsSnapshotAndEqualRows(t *testing.T) {
 	// given
-	content := "TransactionId,TransactionType,AccountingDate,AccountNumber,Amount\r\n" +
-		"\"known,credit\",A,2018-08-01,231232132131,10.21\r\n" +
-		"2,A,2018-08-01,231232132131,10.21\r\n"
-	snapshot := domain.StatementSnapshot{
+	snapshot := StatementSnapshot{
 		SourceName: "bankStatements_2018_8_2.csv",
 		SHA256:     strings.Repeat("a", 64),
-		Content:    []byte(content),
+		Content:    []byte("accepted bytes"),
+	}
+	row := StatementRow{
+		EffectiveDate: "2018-08-01",
+		AccountNumber: "231232132131",
+		Amount:        "10.21",
 	}
 
 	// when
-	statement, err := ParseBankStatement(snapshot)
+	statement, err := NewBankStatement(snapshot, []StatementRow{row, row})
 	// then
 	if err != nil {
 		t.Fatal(err)
 	}
 	if statement.Snapshot.SourceName != snapshot.SourceName ||
 		statement.Snapshot.SHA256 != snapshot.SHA256 ||
-		string(statement.Snapshot.Content) != content {
+		string(statement.Snapshot.Content) != "accepted bytes" {
 		t.Fatalf("snapshot changed: %+v", statement.Snapshot)
 	}
 	if len(statement.Credits) != 2 {
@@ -43,28 +43,30 @@ func TestParseBankStatement_PreservesKnownCreditAndEqualRows(t *testing.T) {
 	}
 }
 
-func TestParseBankStatement_RejectsWholeInvalidFileWithoutExposingRows(t *testing.T) {
+func TestNewBankStatement_RejectsWholeInvalidFileWithoutExposingRows(t *testing.T) {
 	// given
-	header := "TransactionId,TransactionType,AccountingDate,AccountNumber,Amount\r\n"
-	valid := "1,A,2018-08-01,231232132131,10.21\r\n"
+	valid := StatementRow{
+		EffectiveDate: "2018-08-01",
+		AccountNumber: "231232132131",
+		Amount:        "10.21",
+	}
 	tests := []struct {
-		name    string
-		content string
+		name string
+		row  StatementRow
 	}{
-		{"invalid date", header + "1,A,2018-08-32,DATE-MARKER,10.21\r\n"},
-		{"fraction would round", header + "1,A,2018-08-01,ROUND-MARKER,10.211\r\n"},
+		{"invalid date", StatementRow{"2018-08-32", "DATE-MARKER", "10.21"}},
+		{"fraction would round", StatementRow{"2018-08-01", "ROUND-MARKER", "10.211"}},
 		{
 			"integer exceeds numeric precision",
-			header + "1,A,2018-08-01,LARGE-MARKER,100000000000000000.00\r\n",
+			StatementRow{"2018-08-01", "LARGE-MARKER", "100000000000000000.00"},
 		},
-		{"malformed final row", header + valid + "2,A,2018-08-01,PARSE-MARKER,\"10.21\r\n"},
-		{"missing header", ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			// when
-			statement, err := ParseBankStatement(
-				domain.StatementSnapshot{Content: []byte(test.content)},
+			statement, err := NewBankStatement(
+				StatementSnapshot{Content: []byte("source bytes")},
+				[]StatementRow{valid, test.row},
 			)
 
 			// then
