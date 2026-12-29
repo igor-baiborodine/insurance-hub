@@ -414,7 +414,7 @@ owns this contract, lifecycle, exposure and deployment configuration.
 | Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions and the shared ServiceKit identity policy with the fixed service name. Existing loopback ports preserved. |
 | Safe structured logs | `servicekit/logger`, `internal/logger/logger.go` | Shared UTC, recursive redaction, redacted error objects and trace correlation; local completion message. |
 | Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy and local metric views. |
-| Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC search gateway, legacy HTTP mapping, bounded transport signals and configurable HTTP/gRPC limits. |
+| Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC search gateway, accepted HTTP response and error mapping, bounded transport signals and configurable HTTP/gRPC limits. |
 | Health and lifecycle | `servicekit/health`, `servicekit/lifecycle`, `internal/service/service.go` | RPC, Elasticsearch and enabled-worker Kafka readiness, three listener ownership, HTTP drain and bounded ordered worker/client cleanup. |
 | Business architecture | Product application-owned catalog ports and injected adapters | `internal/application` owns the policy-search and policy-view writer ports, stable selected-window ordering and Java-compatible event mapping; `internal/elasticsearch` implements query and whole-document replacement adapters. Runtime composition owns separate query and projection clients. |
 
@@ -428,14 +428,14 @@ source improvements through its own reviewed changes.
 | --- | --- |
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
 | `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; conditionally construct the separate writer and two Kafka workers; own readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
-| `internal/gateway` | Strict canonical `/policies` HTTP contract, generated gRPC client registration, legacy JSON error mapping, metadata policy and HTTP telemetry. |
+| `internal/gateway` | Strict canonical `/policies` HTTP contract, generated gRPC client registration, JSON error body mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated search registration, presence validation, deadlines, size limits, domain-to-protobuf mapping, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Policy Search identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Safe request, event and Elasticsearch search/replace signals; shared provider construction with local policy and metric views. |
 | `internal/domain` | Policy and strict calendar-date values without transport or datastore types. |
 | `internal/application` | Search and policy-view writer ports, descending `dateFrom` ordering of the already selected hit window, and event-to-read-model projection with received date presence preserved. |
 | `internal/elasticsearch` | Official Elasticsearch 8.19 client configuration, the query adapter, and whole-document number-keyed replacement for the `policy-views` index. |
-| `internal/kafka` | Two franz-go clients with explicit group/reset/timing settings; decode the existing envelope, skip and commit malformed records without payload logs, invoke projection synchronously, commit each record only after it is handled, report data loss with one fixed warning, and close within the shutdown bound. |
+| `internal/kafka` | Two franz-go clients with explicit group/reset/timing settings; decode the existing envelope, skip and commit malformed records without payload logs, invoke the injected `ProjectPolicy` function synchronously, commit each record only after it is handled, report data loss with one fixed warning, and close within the shutdown bound. |
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/policysearch/v1`, `gen/policysearch/v1`, `gen/openapiv2/policysearch/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 

@@ -250,7 +250,7 @@ func TestRun_DisabledWorkersAcquireNoEventResources(t *testing.T) {
 		t.Fatal("disabled mode constructed the writer client")
 		return nil, nil
 	}
-	deps.newWorker = func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(policykafka.Settings, policykafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		t.Fatal("disabled mode constructed a Kafka client")
 		return nil, nil
 	}
@@ -331,7 +331,7 @@ func TestRun_EnabledWorkersStartReadinessAndBoundedShutdown(t *testing.T) {
 	workers := []*fakeEventWorker{{}, {}}
 	deps.newWorker = func(
 		settings policykafka.Settings,
-		_ projectionRuntime,
+		_ policykafka.ProjectPolicy,
 		_ *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = append(workerSettings, settings)
@@ -433,7 +433,7 @@ func TestRun_RecordsDependencyReadiness(t *testing.T) {
 	}
 	workers := []*fakeEventWorker{{}, {}}
 	created := 0
-	deps.newWorker = func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(policykafka.Settings, policykafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		created++
 		return workers[created-1], nil
 	}
@@ -499,7 +499,7 @@ func TestRun_FailedGroupPreflightRefusesStartupBeforeAnyWorkerConnects(t *testin
 	}
 	workers := []*fakeEventWorker{{}, {}}
 	created := 0
-	deps.newWorker = func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(policykafka.Settings, policykafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		created++
 		return workers[created-1], nil
 	}
@@ -550,7 +550,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 		return &fakeProjectionRuntime{}, nil
 	}
 	worker := &delayedAssignmentWorker{delay: 100 * time.Millisecond}
-	deps.newWorker = func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(policykafka.Settings, policykafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		return worker, nil
 	}
 	deps.preflight = func(context.Context, policykafka.Settings, []string) error { return nil }
@@ -632,7 +632,7 @@ func TestRun_PartialWorkerStartupPreservesFailureAndCleansResources(t *testing.T
 	created := 0
 	deps.newWorker = func(
 		policykafka.Settings,
-		projectionRuntime,
+		policykafka.ProjectPolicy,
 		*slog.Logger,
 	) (eventWorker, error) {
 		created++

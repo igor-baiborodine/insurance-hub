@@ -85,7 +85,7 @@ type dependencies struct {
 	newTelemetry   func(context.Context, string, config.Telemetry) (telemetryProvider, error)
 	newQuery       func(config.Elasticsearch, *telemetry.DependencyObserver) (queryRuntime, error)
 	newProjection  func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error)
-	newWorker      func(policykafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error)
+	newWorker      func(policykafka.Settings, policykafka.ProjectPolicy, *slog.Logger) (eventWorker, error)
 	preflight      func(context.Context, policykafka.Settings, []string) error
 	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.SearchPolicies) (grpcServer, error)
 	newConnection  func(string, telemetryProvider, config.Config) (gatewayConnection, error)
@@ -103,8 +103,8 @@ func productionDependencies() dependencies {
 		},
 		newQuery:      newProductionQuery,
 		newProjection: newProductionProjection,
-		newWorker: func(settings policykafka.Settings, projection projectionRuntime, logger *slog.Logger) (eventWorker, error) {
-			return policykafka.NewWorker(settings, projection, logger)
+		newWorker: func(settings policykafka.Settings, project policykafka.ProjectPolicy, logger *slog.Logger) (eventWorker, error) {
+			return policykafka.NewWorker(settings, project, logger)
 		},
 		preflight: policykafka.Preflight,
 		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, search transport.SearchPolicies) (grpcServer, error) {
@@ -477,7 +477,11 @@ func (runtime *runningService) configureWorkers(
 			observedCtx, observation := eventObserver.Start(ctx, eventType)
 			return observedCtx, observation.Finish
 		}
-		worker, workerErr := deps.newWorker(workerSettings, runtime.projection, logger)
+		worker, workerErr := deps.newWorker(
+			workerSettings,
+			runtime.projection.ProjectPolicy,
+			logger,
+		)
 		if workerErr != nil {
 			return workerErr
 		}
