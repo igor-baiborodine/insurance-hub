@@ -2,13 +2,13 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-product-release-757b06794c8b7088
+  name: qa-product-release-2034e71ff2ae1d6c
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 757b06794c8b7088be3db874aecfe27d32f5917b29fb80ba8a2faf866b03b4cc
-    insurance-hub.io/source-revision: a1d230b6dc97bfacd0368f47e564cefffaf5efc9
-    insurance-hub.io/image-digest: sha256:0aea9bfe81f0c3b0310691e63710366fe223c248e414416fab6d25c7cce51d91
-    insurance-hub.io/image-source-revision: a1d230b6dc97bfacd0368f47e564cefffaf5efc9
+    insurance-hub.io/release-identity: 2034e71ff2ae1d6c8b1f0cc31212045c1758c442f8e438b75bae599166cc8e68
+    insurance-hub.io/source-revision: eec1df20f5385f4dc3fcbe3f8117f1b81b49b688
+    insurance-hub.io/image-digest: sha256:1933624d7d9681629516778c9face1c51aaed2cc74e363df409c5a22234ff59c
+    insurance-hub.io/image-source-revision: eec1df20f5385f4dc3fcbe3f8117f1b81b49b688
     insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
       "migration": "f18cc6a959eeed1e8a606e876ddc95cd3663a364565b7cf751da7f6cf7010688"}'
     insurance-hub.io/target-revision: '1'
@@ -18,18 +18,18 @@ spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: a1d230b6dc97bfacd0368f47e564cefffaf5efc9
+    commit: eec1df20f5385f4dc3fcbe3f8117f1b81b49b688
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: qa-product-init-757b06794c8b7088-a1
+  name: qa-product-init-2034e71ff2ae1d6c-a1
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 757b06794c8b7088be3db874aecfe27d32f5917b29fb80ba8a2faf866b03b4cc
-    insurance-hub.io/source-revision: a1d230b6dc97bfacd0368f47e564cefffaf5efc9
-    insurance-hub.io/image-digest: sha256:0aea9bfe81f0c3b0310691e63710366fe223c248e414416fab6d25c7cce51d91
-    insurance-hub.io/image-source-revision: a1d230b6dc97bfacd0368f47e564cefffaf5efc9
+    insurance-hub.io/release-identity: 2034e71ff2ae1d6c8b1f0cc31212045c1758c442f8e438b75bae599166cc8e68
+    insurance-hub.io/source-revision: eec1df20f5385f4dc3fcbe3f8117f1b81b49b688
+    insurance-hub.io/image-digest: sha256:1933624d7d9681629516778c9face1c51aaed2cc74e363df409c5a22234ff59c
+    insurance-hub.io/image-source-revision: eec1df20f5385f4dc3fcbe3f8117f1b81b49b688
     insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
       "migration": "f18cc6a959eeed1e8a606e876ddc95cd3663a364565b7cf751da7f6cf7010688"}'
     insurance-hub.io/target-revision: '1'
@@ -43,22 +43,22 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-product-release-757b06794c8b7088
+    name: qa-product-release-2034e71ff2ae1d6c
   path: ./k8s/overlays/qa/svc/product/administration
   images:
   - name: insurance-hub-product-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/product-api
-    newTag: 1.14.2
-    digest: sha256:0aea9bfe81f0c3b0310691e63710366fe223c248e414416fab6d25c7cce51d91
+    newTag: 1.14.3
+    digest: sha256:1933624d7d9681629516778c9face1c51aaed2cc74e363df409c5a22234ff59c
   retryInterval: 1m
-  nameSuffix: -757b06794c8b7088-a1
+  nameSuffix: -2034e71ff2ae1d6c-a1
   postBuild:
     substitute:
       MIGRATION_TIMEOUT: 120s
   healthChecks:
   - apiVersion: batch/v1
     kind: Job
-    name: qa-product-init-757b06794c8b7088-a1
+    name: qa-product-init-2034e71ff2ae1d6c-a1
     namespace: qa-svc
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -67,10 +67,10 @@ metadata:
   name: qa-product-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 757b06794c8b7088be3db874aecfe27d32f5917b29fb80ba8a2faf866b03b4cc
-    insurance-hub.io/source-revision: a1d230b6dc97bfacd0368f47e564cefffaf5efc9
-    insurance-hub.io/image-digest: sha256:0aea9bfe81f0c3b0310691e63710366fe223c248e414416fab6d25c7cce51d91
-    insurance-hub.io/image-source-revision: a1d230b6dc97bfacd0368f47e564cefffaf5efc9
+    insurance-hub.io/release-identity: 2034e71ff2ae1d6c8b1f0cc31212045c1758c442f8e438b75bae599166cc8e68
+    insurance-hub.io/source-revision: eec1df20f5385f4dc3fcbe3f8117f1b81b49b688
+    insurance-hub.io/image-digest: sha256:1933624d7d9681629516778c9face1c51aaed2cc74e363df409c5a22234ff59c
+    insurance-hub.io/image-source-revision: eec1df20f5385f4dc3fcbe3f8117f1b81b49b688
     insurance-hub.io/asset-hashes: '{"catalog": "a42eca3c26ebd504c6ce3cf3eb037698e575592ef564e64b3c262da0b8d449b4",
       "migration": "f18cc6a959eeed1e8a606e876ddc95cd3663a364565b7cf751da7f6cf7010688"}'
     insurance-hub.io/target-revision: '1'
@@ -84,15 +84,15 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-product-release-757b06794c8b7088
+    name: qa-product-release-2034e71ff2ae1d6c
   path: ./k8s/overlays/qa/svc/product
   images:
   - name: insurance-hub-product-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/product-api
-    newTag: 1.14.2
-    digest: sha256:0aea9bfe81f0c3b0310691e63710366fe223c248e414416fab6d25c7cce51d91
+    newTag: 1.14.3
+    digest: sha256:1933624d7d9681629516778c9face1c51aaed2cc74e363df409c5a22234ff59c
   postBuild:
     substitute:
-      PRODUCT_SERVICE_VERSION: git-a1d230b6dc97
+      PRODUCT_SERVICE_VERSION: git-eec1df20f538
   dependsOn:
-  - name: qa-product-init-757b06794c8b7088-a1
+  - name: qa-product-init-2034e71ff2ae1d6c-a1
