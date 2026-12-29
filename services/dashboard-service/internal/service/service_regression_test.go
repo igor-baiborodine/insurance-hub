@@ -279,7 +279,7 @@ func TestRun_DrainsAcceptedHTTPBeforeRPCShutdown(t *testing.T) {
 		started <- telemetry.OperationAgentSales
 		select {
 		case <-release:
-			amount, _ := domain.NewAgentPremiumAmount("5000.0")
+			amount, _ := domain.RoundPremiumAmount(5000)
 			value, _ := domain.NewAgentSalesValue(5, amount)
 			return []domain.AgentSales{{AgentLogin: "safe-agent", Value: value}}, nil
 		case <-ctx.Done():
@@ -294,7 +294,7 @@ func TestRun_DrainsAcceptedHTTPBeforeRPCShutdown(t *testing.T) {
 		select {
 		case <-release:
 			date, _ := domain.ParseDate("2020-01-01")
-			amount, _ := domain.NewTrendPremiumAmount("5000.00")
+			amount, _ := domain.RoundPremiumAmount(5000)
 			value, _ := domain.NewTrendSalesValue(5, amount)
 			return []domain.PeriodSales{{
 				PeriodDate: date, Period: "2020-01-01T00:00:00.000Z", Value: value,
@@ -386,7 +386,7 @@ func TestRun_DrainsAcceptedHTTPBeforeRPCShutdown(t *testing.T) {
 		telemetry.OperationTotalSales: `{"total":{"policiesCount":5,"premiumAmount":5000.00},` +
 			`"perProductTotal":{"SAFE":{"policiesCount":5,"premiumAmount":5000.00}}}`,
 		telemetry.OperationAgentSales: `{"perAgentTotal":{"safe-agent":` +
-			`{"policiesCount":5,"premiumAmount":5000.0}}}`,
+			`{"policiesCount":5,"premiumAmount":5000.00}}}`,
 		telemetry.OperationSalesTrends: `{"periodSales":[{"periodDate":[2020,1,1],` +
 			`"period":"2020-01-01T00:00:00.000Z",` +
 			`"policiesCount":5,"premiumAmount":5000.00}]}`,
@@ -781,7 +781,7 @@ func (search *controlledSearch) ReadAgentSales(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	amount, _ := domain.NewAgentPremiumAmount("5000.0")
+	amount, _ := domain.RoundPremiumAmount(5000)
 	value, _ := domain.NewAgentSalesValue(5, amount)
 	return []domain.AgentSales{{AgentLogin: "safe-agent", Value: value}}, nil
 }
@@ -807,7 +807,7 @@ func (search *controlledSearch) ReadSalesTrends(
 		return nil, err
 	}
 	date, _ := domain.ParseDate("2020-01-01")
-	amount, _ := domain.NewTrendPremiumAmount("5000.00")
+	amount, _ := domain.RoundPremiumAmount(5000)
 	value, _ := domain.NewTrendSalesValue(5, amount)
 	return []domain.PeriodSales{{
 		PeriodDate: date, Period: "2020-01-01T00:00:00.000Z", Value: value,

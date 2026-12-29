@@ -40,7 +40,7 @@
       "responses": {
         "200": {
           "perAgentTotal": {
-            "m.smith": {"policiesCount": 3, "premiumAmount": 3000.0}
+            "m.smith": {"policiesCount": 3, "premiumAmount": 3000.00}
           }
         }
       }

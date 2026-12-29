@@ -55,14 +55,14 @@ func TestHandler_MapsAcceptedRequestsAndLegacyNumericResponses(t *testing.T) {
 			name:     "null product means all and empty result omits map",
 			body:     `{"productCode":null,"saleDateFrom":"2019-01-01","saleDateTo":"2020-01-01"}`,
 			response: &dashboardv1.GetTotalSalesResponse{Total: &dashboardv1.SalesValue{}},
-			wantBody: `{"total":{"policiesCount":0,"premiumAmount":0}}`,
+			wantBody: `{"total":{"policiesCount":0,"premiumAmount":0.00}}`,
 		},
 		{
 			name:        "empty product remains exact",
 			body:        `{"productCode":"","saleDateFrom":"2019-01-01","saleDateTo":"2020-01-01"}`,
 			wantProduct: stringPointer(""),
 			response:    &dashboardv1.GetTotalSalesResponse{Total: &dashboardv1.SalesValue{}},
-			wantBody:    `{"total":{"policiesCount":0,"premiumAmount":0}}`,
+			wantBody:    `{"total":{"policiesCount":0,"premiumAmount":0.00}}`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -111,7 +111,7 @@ func TestHandler_MapsAgentRequestThroughGeneratedClientAndWritesExactNumber(t *t
 	// given
 	client := &fakeClient{agentResponse: &dashboardv1.GetAgentSalesResponse{
 		PerAgentTotal: map[string]*dashboardv1.AgentSalesValue{
-			"m.smith": {PoliciesCount: 3, PremiumAmount: "1.005"},
+			"m.smith": {PoliciesCount: 3, PremiumAmount: "3000.00"},
 		},
 	}}
 	handler := newTestHandler(t, client, 4096)
@@ -132,7 +132,7 @@ func TestHandler_MapsAgentRequestThroughGeneratedClientAndWritesExactNumber(t *t
 
 	// then
 	if recorder.Code != http.StatusOK || recorder.Body.String() !=
-		`{"perAgentTotal":{"m.smith":{"policiesCount":3,"premiumAmount":1.005}}}` {
+		`{"perAgentTotal":{"m.smith":{"policiesCount":3,"premiumAmount":3000.00}}}` {
 		t.Fatalf("response = (%d, %s)", recorder.Code, recorder.Body.String())
 	}
 	if client.agentCalls != 1 || client.agentRequest.GetAgentLogin() != "" ||
@@ -173,7 +173,7 @@ func TestHandler_AgentEmptyAndInvalidRPCAmountsFailSafely(t *testing.T) {
 		)
 	}
 
-	for _, amount := range []string{"", "1.00E-7", "NaN"} {
+	for _, amount := range []string{"", "3000.0", "1.005", "abc", "-0.00", "1.00E-7", "NaN"} {
 		client := &fakeClient{agentResponse: &dashboardv1.GetAgentSalesResponse{
 			PerAgentTotal: map[string]*dashboardv1.AgentSalesValue{
 				"agent": {PoliciesCount: 1, PremiumAmount: amount},
@@ -276,6 +276,8 @@ func TestHandler_SalesTrendsEmptyAndInvalidRPCValuesFailSafely(t *testing.T) {
 		{PeriodDate: "2020-02-30", PoliciesCount: 1, PremiumAmount: "1.00"},
 		{PeriodDate: "2020-02-01", PoliciesCount: -1, PremiumAmount: "1.00"},
 		{PeriodDate: "2020-02-01", PoliciesCount: 1, PremiumAmount: "1.0"},
+		{PeriodDate: "2020-02-01", PoliciesCount: 1, PremiumAmount: "abc"},
+		{PeriodDate: "2020-02-01", PoliciesCount: 1, PremiumAmount: "-0.00"},
 	} {
 		client := &fakeClient{trendResponse: &dashboardv1.GetSalesTrendsResponse{
 			PeriodSales: []*dashboardv1.SalesTrendValue{value},
@@ -472,7 +474,7 @@ func TestHandler_EnforcesMediaMethodRouteAndBodyLimit(t *testing.T) {
 		{
 			name: "exact limit", method: http.MethodPost, path: totalSalesPath, contentType: "application/json",
 			body: valid, limit: len(valid), wantStatus: http.StatusOK,
-			wantBody: `{"total":{"policiesCount":0,"premiumAmount":0}}`,
+			wantBody: `{"total":{"policiesCount":0,"premiumAmount":0.00}}`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -697,7 +699,7 @@ func TestClearApplicationMetadata_DropsAllApplicationValues(t *testing.T) {
 	}
 }
 
-func TestMarshalLegacyResponse_HandlesSignedMinorUnitExtremes(t *testing.T) {
+func TestMarshalTotalSales_HandlesSignedMinorUnitExtremes(t *testing.T) {
 	// given
 	response := &dashboardv1.GetTotalSalesResponse{
 		Total: &dashboardv1.SalesValue{
@@ -710,7 +712,7 @@ func TestMarshalLegacyResponse_HandlesSignedMinorUnitExtremes(t *testing.T) {
 	}
 
 	// when
-	data, err := marshalLegacyResponse(response)
+	data, err := marshalTotalSales(response)
 	// then
 	if err != nil {
 		t.Fatal(err)

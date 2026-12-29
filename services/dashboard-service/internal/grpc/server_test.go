@@ -23,39 +23,6 @@ import (
 	transport "github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/grpc"
 )
 
-type executorFunc func(context.Context, application.TotalSalesQuery) (application.TotalSalesResult, error)
-
-type agentExecutorFunc func(
-	context.Context,
-	application.AgentSalesQuery,
-) (application.AgentSalesResult, error)
-
-type trendExecutorFunc func(
-	context.Context,
-	application.SalesTrendsQuery,
-) (application.SalesTrendsResult, error)
-
-func (function executorFunc) Execute(
-	ctx context.Context,
-	query application.TotalSalesQuery,
-) (application.TotalSalesResult, error) {
-	return function(ctx, query)
-}
-
-func (function agentExecutorFunc) Execute(
-	ctx context.Context,
-	query application.AgentSalesQuery,
-) (application.AgentSalesResult, error) {
-	return function(ctx, query)
-}
-
-func (function trendExecutorFunc) Execute(
-	ctx context.Context,
-	query application.SalesTrendsQuery,
-) (application.SalesTrendsResult, error) {
-	return function(ctx, query)
-}
-
 func TestDashboardService_UsesGeneratedRPCAndPreservesProductPresence(t *testing.T) {
 	if dashboardv1.DashboardService_GetTotalSales_FullMethodName !=
 		"/dashboard.v1.DashboardService/GetTotalSales" {
@@ -76,7 +43,7 @@ func TestDashboardService_UsesGeneratedRPCAndPreservesProductPresence(t *testing
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// given
-			client := newClient(t, executorFunc(func(
+			client := newClient(t, transport.GetTotalSales(func(
 				_ context.Context,
 				query application.TotalSalesQuery,
 			) (application.TotalSalesResult, error) {
@@ -129,7 +96,7 @@ func TestDashboardService_GetAgentSales_PreservesPresenceAndExactDecimal(t *test
 		)
 	}
 	// given
-	agentExecutor := agentExecutorFunc(func(
+	agentExecutor := transport.GetAgentSales(func(
 		_ context.Context,
 		query application.AgentSalesQuery,
 	) (application.AgentSalesResult, error) {
@@ -138,7 +105,7 @@ func TestDashboardService_GetAgentSales_PreservesPresenceAndExactDecimal(t *test
 			query.DateFrom.String() != "2019-01-01" || query.DateTo.String() != "2020-01-01" {
 			t.Fatalf("query = %+v", query)
 		}
-		amount, _ := domain.NewAgentPremiumAmount("1.005")
+		amount, _ := domain.RoundPremiumAmount(1.005)
 		value, _ := domain.NewAgentSalesValue(3, amount)
 		return application.AgentSalesResult{
 			PerAgentTotal: map[string]domain.AgentSalesValue{"": value},
@@ -157,7 +124,7 @@ func TestDashboardService_GetAgentSales_PreservesPresenceAndExactDecimal(t *test
 
 	// then
 	if err != nil || response.GetPerAgentTotal()[""].GetPoliciesCount() != 3 ||
-		response.GetPerAgentTotal()[""].GetPremiumAmount() != "1.005" {
+		response.GetPerAgentTotal()[""].GetPremiumAmount() != "1.01" {
 		t.Fatalf("GetAgentSales() = (%v, %v)", response, err)
 	}
 }
@@ -165,7 +132,7 @@ func TestDashboardService_GetAgentSales_PreservesPresenceAndExactDecimal(t *test
 func TestDashboardService_GetAgentSales_RejectsInvalidAndMapsUnavailable(t *testing.T) {
 	// given
 	calls := 0
-	client := newClient(t, nil, agentExecutorFunc(func(
+	client := newClient(t, nil, transport.GetAgentSales(func(
 		context.Context,
 		application.AgentSalesQuery,
 	) (application.AgentSalesResult, error) {
@@ -201,7 +168,7 @@ func TestDashboardService_GetSalesTrends_PreservesExactOrderedValues(t *testing.
 		)
 	}
 	// given
-	trendExecutor := trendExecutorFunc(func(
+	trendExecutor := transport.GetSalesTrends(func(
 		_ context.Context,
 		query application.SalesTrendsQuery,
 	) (application.SalesTrendsResult, error) {
@@ -211,7 +178,7 @@ func TestDashboardService_GetSalesTrends_PreservesExactOrderedValues(t *testing.
 			t.Fatalf("query = %+v", query)
 		}
 		date, _ := domain.ParseDate("2020-03-01")
-		amount, _ := domain.NewTrendPremiumAmount("0.00")
+		amount, _ := domain.RoundPremiumAmount(0)
 		value, _ := domain.NewTrendSalesValue(0, amount)
 		return application.SalesTrendsResult{PeriodSales: []domain.PeriodSales{{
 			PeriodDate: date, Period: "2020-03-01T00:00:00.000Z", Value: value,
@@ -240,7 +207,7 @@ func TestDashboardService_GetSalesTrends_PreservesExactOrderedValues(t *testing.
 func TestDashboardService_GetSalesTrends_RejectsInvalidAndMapsUnavailable(t *testing.T) {
 	// given
 	calls := 0
-	client := newClientWithExecutors(t, nil, nil, trendExecutorFunc(func(
+	client := newClientWithExecutors(t, nil, nil, transport.GetSalesTrends(func(
 		context.Context,
 		application.SalesTrendsQuery,
 	) (application.SalesTrendsResult, error) {
@@ -291,7 +258,7 @@ func TestDashboardService_GetSalesTrends_RejectsInvalidAndMapsUnavailable(t *tes
 func TestDashboardService_RejectsMissingMalformedAndInvalidDatesBeforeUseCase(t *testing.T) {
 	// given
 	var calls int
-	client := newClient(t, executorFunc(func(
+	client := newClient(t, transport.GetTotalSales(func(
 		context.Context,
 		application.TotalSalesQuery,
 	) (application.TotalSalesResult, error) {
@@ -328,7 +295,7 @@ func TestDashboardService_MapsBoundedFailures(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// given
-			client := newClient(t, executorFunc(func(
+			client := newClient(t, transport.GetTotalSales(func(
 				context.Context,
 				application.TotalSalesQuery,
 			) (application.TotalSalesResult, error) {
@@ -348,7 +315,7 @@ func TestDashboardService_MapsBoundedFailures(t *testing.T) {
 
 func TestDashboardService_PropagatesCallerCancellationAndDeadline(t *testing.T) {
 	// given
-	client := newClient(t, executorFunc(func(
+	client := newClient(t, transport.GetTotalSales(func(
 		ctx context.Context,
 		_ application.TotalSalesQuery,
 	) (application.TotalSalesResult, error) {
@@ -385,17 +352,17 @@ func TestNewServer_RequiresDependenciesAndPositiveLimits(t *testing.T) {
 		RequestTimeout: time.Second, MaxReceiveBytes: 4096, MaxSendBytes: 4096,
 		MeterProvider: metricnoop.NewMeterProvider(),
 	}
-	executor := executorFunc(
+	executor := transport.GetTotalSales(
 		func(context.Context, application.TotalSalesQuery) (application.TotalSalesResult, error) {
 			return application.TotalSalesResult{}, nil
 		},
 	)
-	agentExecutor := agentExecutorFunc(
+	agentExecutor := transport.GetAgentSales(
 		func(context.Context, application.AgentSalesQuery) (application.AgentSalesResult, error) {
 			return application.AgentSalesResult{}, nil
 		},
 	)
-	trendExecutor := trendExecutorFunc(
+	trendExecutor := transport.GetSalesTrends(
 		func(context.Context, application.SalesTrendsQuery) (application.SalesTrendsResult, error) {
 			return application.SalesTrendsResult{}, nil
 		},
@@ -460,11 +427,11 @@ func TestNewServer_RequiresDependenciesAndPositiveLimits(t *testing.T) {
 
 func newClient(
 	t *testing.T,
-	executor transport.TotalSalesExecutor,
-	agentExecutors ...transport.AgentSalesExecutor,
+	executor transport.GetTotalSales,
+	agentExecutors ...transport.GetAgentSales,
 ) dashboardv1.DashboardServiceClient {
 	t.Helper()
-	var agentExecutor transport.AgentSalesExecutor
+	var agentExecutor transport.GetAgentSales
 	if len(agentExecutors) > 0 {
 		agentExecutor = agentExecutors[0]
 	}
@@ -473,20 +440,20 @@ func newClient(
 
 func newClientWithExecutors(
 	t *testing.T,
-	executor transport.TotalSalesExecutor,
-	agentExecutor transport.AgentSalesExecutor,
-	trendExecutor transport.SalesTrendsExecutor,
+	executor transport.GetTotalSales,
+	agentExecutor transport.GetAgentSales,
+	trendExecutor transport.GetSalesTrends,
 ) dashboardv1.DashboardServiceClient {
 	t.Helper()
 	if executor == nil {
-		executor = executorFunc(
+		executor = transport.GetTotalSales(
 			func(context.Context, application.TotalSalesQuery) (application.TotalSalesResult, error) {
 				return application.TotalSalesResult{}, nil
 			},
 		)
 	}
 	if agentExecutor == nil {
-		agentExecutor = agentExecutorFunc(func(
+		agentExecutor = transport.GetAgentSales(func(
 			context.Context,
 			application.AgentSalesQuery,
 		) (application.AgentSalesResult, error) {
@@ -494,7 +461,7 @@ func newClientWithExecutors(
 		})
 	}
 	if trendExecutor == nil {
-		trendExecutor = trendExecutorFunc(func(
+		trendExecutor = transport.GetSalesTrends(func(
 			context.Context,
 			application.SalesTrendsQuery,
 		) (application.SalesTrendsResult, error) {

@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
-	"strconv"
-	"strings"
 
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/domain"
@@ -133,7 +130,7 @@ func decodeAgentSalesResponse(data []byte) ([]domain.AgentSales, error) {
 			bucket.Premium.Value == nil {
 			return nil, ErrInvalidResponse
 		}
-		amount, err := agentPremiumAmount(*bucket.Premium.Value)
+		amount, err := domain.RoundPremiumAmount(*bucket.Premium.Value)
 		if err != nil {
 			return nil, ErrInvalidResponse
 		}
@@ -144,55 +141,4 @@ func decodeAgentSalesResponse(data []byte) ([]domain.AgentSales, error) {
 		buckets[index] = domain.AgentSales{AgentLogin: *bucket.Key, Value: value}
 	}
 	return buckets, nil
-}
-
-func agentPremiumAmount(value float64) (domain.AgentPremiumAmount, error) {
-	if math.IsNaN(value) || math.IsInf(value, 0) {
-		return domain.AgentPremiumAmount{}, ErrInvalidResponse
-	}
-	if value == 0 {
-		return domain.NewAgentPremiumAmount("0.0")
-	}
-	negative := math.Signbit(value)
-	absolute := math.Abs(value)
-	raw := strconv.FormatFloat(absolute, 'e', -1, 64)
-	if absolute == math.SmallestNonzeroFloat64 {
-		raw = "4.9e-324"
-	}
-	mantissa, exponentText, present := strings.Cut(raw, "e")
-	if !present {
-		return domain.AgentPremiumAmount{}, ErrInvalidResponse
-	}
-	exponent, err := strconv.Atoi(exponentText)
-	if err != nil {
-		return domain.AgentPremiumAmount{}, ErrInvalidResponse
-	}
-	whole, fraction, hasPoint := strings.Cut(mantissa, ".")
-	digits := whole + fraction
-	var scale int
-	if exponent >= -3 && exponent < 7 {
-		position := exponent + 1
-		switch {
-		case position <= 0:
-			scale = len(digits) - position
-		case position >= len(digits):
-			digits += strings.Repeat("0", position-len(digits)) + "0"
-			scale = 1
-		default:
-			scale = len(digits) - position
-		}
-	} else {
-		if !hasPoint {
-			digits += "0"
-		}
-		scale = len(digits) - 1 - exponent
-	}
-	coefficient, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil {
-		return domain.AgentPremiumAmount{}, ErrInvalidResponse
-	}
-	if negative {
-		coefficient = -coefficient
-	}
-	return domain.NewAgentPremiumAmountFromCoefficientScale(coefficient, scale)
 }

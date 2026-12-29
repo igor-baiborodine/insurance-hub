@@ -26,23 +26,23 @@ import (
 
 const internalMessage = "internal error"
 
-// TotalSalesExecutor is the application boundary used by the RPC transport.
-type TotalSalesExecutor interface {
-	Execute(context.Context, application.TotalSalesQuery) (application.TotalSalesResult, error)
-}
+// GetTotalSales invokes the application use case without exposing transport types to it.
+type GetTotalSales func(
+	context.Context,
+	application.TotalSalesQuery,
+) (application.TotalSalesResult, error)
 
-// AgentSalesExecutor is the application boundary used by the agent-sales RPC transport.
-type AgentSalesExecutor interface {
-	Execute(context.Context, application.AgentSalesQuery) (application.AgentSalesResult, error)
-}
+// GetAgentSales invokes the application use case without exposing transport types to it.
+type GetAgentSales func(
+	context.Context,
+	application.AgentSalesQuery,
+) (application.AgentSalesResult, error)
 
-// SalesTrendsExecutor is the application boundary used by the sales-trends RPC transport.
-type SalesTrendsExecutor interface {
-	Execute(
-		context.Context,
-		application.SalesTrendsQuery,
-	) (application.SalesTrendsResult, error)
-}
+// GetSalesTrends invokes the application use case without exposing transport types to it.
+type GetSalesTrends func(
+	context.Context,
+	application.SalesTrendsQuery,
+) (application.SalesTrendsResult, error)
 
 type Settings struct {
 	RequestTimeout  time.Duration
@@ -58,9 +58,9 @@ func NewServer(
 	tracerProvider trace.TracerProvider,
 	propagator propagation.TextMapPropagator,
 	settings Settings,
-	totalSales TotalSalesExecutor,
-	agentSales AgentSalesExecutor,
-	salesTrends SalesTrendsExecutor,
+	getTotalSales GetTotalSales,
+	getAgentSales GetAgentSales,
+	getSalesTrends GetSalesTrends,
 ) (*grpcgo.Server, error) {
 	if logger == nil {
 		return nil, errors.New("create gRPC server: logger is required")
@@ -71,14 +71,14 @@ func NewServer(
 	if propagator == nil {
 		return nil, errors.New("create gRPC server: propagator is required")
 	}
-	if totalSales == nil {
-		return nil, errors.New("create gRPC server: total-sales executor is required")
+	if getTotalSales == nil {
+		return nil, errors.New("create gRPC server: total-sales handler is required")
 	}
-	if agentSales == nil {
-		return nil, errors.New("create gRPC server: agent-sales executor is required")
+	if getAgentSales == nil {
+		return nil, errors.New("create gRPC server: agent-sales handler is required")
 	}
-	if salesTrends == nil {
-		return nil, errors.New("create gRPC server: sales-trends executor is required")
+	if getSalesTrends == nil {
+		return nil, errors.New("create gRPC server: sales-trends handler is required")
 	}
 	if settings.RequestTimeout <= 0 || settings.MaxReceiveBytes <= 0 ||
 		settings.MaxSendBytes <= 0 {
@@ -121,8 +121,8 @@ func NewServer(
 	)
 	dashboardv1.RegisterDashboardServiceServer(server, &dashboardServer{
 		logger: logger, requestTimeout: settings.RequestTimeout,
-		totalSales: totalSales, agentSales: agentSales,
-		salesTrends: salesTrends,
+		getTotalSales: getTotalSales, getAgentSales: getAgentSales,
+		getSalesTrends: getSalesTrends,
 	})
 	return server, nil
 }
@@ -131,9 +131,9 @@ type dashboardServer struct {
 	dashboardv1.UnimplementedDashboardServiceServer
 	logger         *slog.Logger
 	requestTimeout time.Duration
-	totalSales     TotalSalesExecutor
-	agentSales     AgentSalesExecutor
-	salesTrends    SalesTrendsExecutor
+	getTotalSales  GetTotalSales
+	getAgentSales  GetAgentSales
+	getSalesTrends GetSalesTrends
 }
 
 func (server *dashboardServer) GetTotalSales(
@@ -155,7 +155,7 @@ func (server *dashboardServer) GetTotalSales(
 
 	requestCtx, cancel := context.WithTimeout(ctx, server.requestTimeout)
 	defer cancel()
-	result, err := server.totalSales.Execute(requestCtx, application.TotalSalesQuery{
+	result, err := server.getTotalSales(requestCtx, application.TotalSalesQuery{
 		Product: product, DateFrom: dateFrom, DateTo: dateTo,
 	})
 	if err == nil {
@@ -210,7 +210,7 @@ func (server *dashboardServer) GetAgentSales(
 
 	requestCtx, cancel := context.WithTimeout(ctx, server.requestTimeout)
 	defer cancel()
-	result, err := server.agentSales.Execute(requestCtx, application.AgentSalesQuery{
+	result, err := server.getAgentSales(requestCtx, application.AgentSalesQuery{
 		Agent: agent, Product: product, DateFrom: dateFrom, DateTo: dateTo,
 	})
 	if err == nil {
@@ -261,7 +261,7 @@ func (server *dashboardServer) GetSalesTrends(
 
 	requestCtx, cancel := context.WithTimeout(ctx, server.requestTimeout)
 	defer cancel()
-	result, err := server.salesTrends.Execute(requestCtx, application.SalesTrendsQuery{
+	result, err := server.getSalesTrends(requestCtx, application.SalesTrendsQuery{
 		Product: product, DateFrom: dateFrom, DateTo: dateTo, AggregationUnit: unit,
 	})
 	if err == nil {

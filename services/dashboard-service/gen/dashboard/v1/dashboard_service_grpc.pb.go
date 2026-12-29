@@ -30,11 +30,11 @@ const (
 //
 // DashboardService exposes the private read-only Dashboard query boundary.
 type DashboardServiceClient interface {
-	// GetTotalSales returns the accepted legacy total-sales aggregation.
+	// GetTotalSales returns the total-sales aggregation.
 	GetTotalSales(ctx context.Context, in *GetTotalSalesRequest, opts ...grpc.CallOption) (*GetTotalSalesResponse, error)
-	// GetAgentSales returns the accepted legacy per-agent aggregation.
+	// GetAgentSales returns the per-agent aggregation.
 	GetAgentSales(ctx context.Context, in *GetAgentSalesRequest, opts ...grpc.CallOption) (*GetAgentSalesResponse, error)
-	// GetSalesTrends returns the accepted legacy calendar aggregation.
+	// GetSalesTrends returns the calendar aggregation.
 	GetSalesTrends(ctx context.Context, in *GetSalesTrendsRequest, opts ...grpc.CallOption) (*GetSalesTrendsResponse, error)
 }
 
@@ -82,11 +82,11 @@ func (c *dashboardServiceClient) GetSalesTrends(ctx context.Context, in *GetSale
 //
 // DashboardService exposes the private read-only Dashboard query boundary.
 type DashboardServiceServer interface {
-	// GetTotalSales returns the accepted legacy total-sales aggregation.
+	// GetTotalSales returns the total-sales aggregation.
 	GetTotalSales(context.Context, *GetTotalSalesRequest) (*GetTotalSalesResponse, error)
-	// GetAgentSales returns the accepted legacy per-agent aggregation.
+	// GetAgentSales returns the per-agent aggregation.
 	GetAgentSales(context.Context, *GetAgentSalesRequest) (*GetAgentSalesResponse, error)
-	// GetSalesTrends returns the accepted legacy calendar aggregation.
+	// GetSalesTrends returns the calendar aggregation.
 	GetSalesTrends(context.Context, *GetSalesTrendsRequest) (*GetSalesTrendsResponse, error)
 	mustEmbedUnimplementedDashboardServiceServer()
 }

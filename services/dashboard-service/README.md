@@ -41,36 +41,40 @@ and Swagger 2.0 outputs live under `gen/dashboard/v1` and `gen/openapiv2/dashboa
 - Management: `GET /livez` and `GET /readyz` on the separate management listener.
 
 The HTTP adapter validates the accepted 4,096-byte request and media contract, then calls the
-actual local gRPC listener. Total sales maps exact RPC minor units to its legacy two-place numeric
-envelope. Agent sales preserves canonical decimal tokens through RPC and emits them as legacy JSON
-numbers without rounding. Sales trends converts the Elasticsearch aggregate once with
-Java-compatible HALF_UP rounding and emits a two-place legacy JSON number. A trend `periodDate`
+actual local gRPC listener. Every premium amount in every response is a JSON number with two
+fraction digits. Total sales maps exact RPC minor units to that number, so a zero total is `0.00`.
+Agent sales and sales trends round each Elasticsearch sum once in `internal/domain`: the shortest
+decimal form of the sum, rounded half away from zero to two fraction digits, so `3000` gives
+`3000.00` and `1.005` gives `1.01`. The RPC carries that string, and the gateway writes it unchanged
+after checking that it is a two-digit JSON number. A trend `periodDate`
 array uses the configured IANA time zone, while `period` retains the independent UTC backend label.
 Diagnostics never include request values, periods, agent logins, amounts, credentials, query bodies
 or upstream response content.
 
 ```mermaid
 flowchart LR
-    caller["Private HTTP caller"] -->|":8080"| gateway["internal/gateway"]
-    gateway -->|"generated client over loopback"| listener["gRPC listener :9090"]
-    direct["Private RPC caller"] -->|":9090"| listener
-    listener --> query["internal/grpc three sales reads"]
+    caller["Private HTTP caller"] -.->|":8080"| gateway["internal/gateway"]
+    gateway -.->|"generated client over loopback"| listener["gRPC listener :9090"]
+    direct["Private RPC caller"] -.->|":9090"| listener
+    listener -.-> query["internal/grpc three sales reads"]
     query --> usecase["internal/application"]
-    usecase --> reader["internal/elasticsearch"]
-    reader --> es["policy_stats"]
-    broker[("Kafka TLS")] --> worker["internal/kafka registration worker"]
+    usecase -.-> reader["internal/elasticsearch"]
+    reader -.-> es["policy_stats"]
+    broker[("Kafka TLS")] -.-> worker["internal/kafka registration worker"]
     worker --> projection["internal/application projection"]
-    projection --> writer["separate Elasticsearch writer"]
-    writer --> selected["selected policy_stats index"]
-    probes["Kubelet or management caller"] -->|":8081"| health["livez and readyz"]
+    projection -.-> writer["separate Elasticsearch writer"]
+    writer -.-> selected["selected policy_stats index"]
+    probes["Kubelet or management caller"] -.->|":8081"| health["livez and readyz"]
     entry["cmd/server"] --> composition["internal/service"]
     composition --> gateway
-    composition --> listener
-    composition --> health
+    composition -.-> listener
+    composition -.-> health
     composition --> telemetry["internal/telemetry"]
 ```
 
-Solid arrows show runtime calls. `cmd/server` loads settings and delegates resource construction to
+Solid arrows show source dependencies: the importing package points at the package it imports.
+Dashed arrows show runtime calls, connections and startup wiring; they do not assert an import.
+`cmd/server` loads settings and delegates resource construction to
 `internal/service`. The composition owner acquires listeners, the gateway channel and telemetry,
 then conditionally acquires the separate writer and one Kafka worker. Shutdown stops and closes
 the worker before the documented HTTP-first RPC drain.
@@ -82,11 +86,11 @@ the worker before the documented HTTP-first RPC drain.
 | `cmd/server` | Load settings, construct identity-aware logging and telemetry, own signals and exit |
 | `internal/config` | Compose typed common settings, apply the Servicekit identity policy with the fixed service name, and own Elasticsearch policy |
 | `internal/gateway` | Strict HTTP decoding, generated client registration, metadata stripping and safe errors |
-| `internal/grpc` | Register all three sales operations, enforce request validation and map safe gRPC statuses |
+| `internal/grpc` | Register all three sales operations, invoke the injected `GetTotalSales`, `GetAgentSales` and `GetSalesTrends` functions, enforce request validation and map safe gRPC statuses |
 | `internal/application` | Own three query use cases plus the received registration projection and narrow ports |
-| `internal/domain` | Own date/filter presence, aggregation units, periods, counts, projection values and exact decimal tokens |
+| `internal/domain` | Own date/filter presence, aggregation units, periods, counts, projection values and the two-digit premium-amount rule |
 | `internal/elasticsearch` | Execute bounded analytics reads and refreshed whole-document replacement through separate clients on the ordinary index |
-| `internal/kafka` | Verify the topic and an inactive group before group acquisition and consume the registration topic from the earliest offset, committing each record only after it is handled |
+| `internal/kafka` | Verify the topic and an inactive group before group acquisition and consume the registration topic from the earliest offset, invoke the injected `ProjectPolicy` function, and commit each record only after it is handled |
 | `internal/service` | Compose listeners/providers/query dependencies and the conditional worker, readiness, rollback, and the drain order, budgets and cleanup over the shared Servicekit lifecycle mechanics |
 | `internal/logger` | Emit safe completion records with Dashboard runtime identity |
 | `internal/telemetry` | Own bounded HTTP/RPC, Elasticsearch, registration, commit-failure and worker-state signals over Servicekit providers |

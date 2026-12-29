@@ -194,7 +194,7 @@ func decodeSalesTrendsResponse(
 		if err != nil {
 			return nil, ErrInvalidResponse
 		}
-		amount, err := domain.NewTrendPremiumAmountFromFloat(*bucket.Premium.Value)
+		amount, err := domain.RoundPremiumAmount(*bucket.Premium.Value)
 		if err != nil {
 			return nil, ErrInvalidResponse
 		}
