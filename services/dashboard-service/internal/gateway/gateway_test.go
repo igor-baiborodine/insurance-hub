@@ -173,7 +173,7 @@ func TestHandler_AgentEmptyAndInvalidRPCAmountsFailSafely(t *testing.T) {
 		)
 	}
 
-	for _, amount := range []string{"", "3000.0", "1.005", "abc", "1.00E-7", "NaN"} {
+	for _, amount := range []string{"", "3000.0", "1.005", "abc", "-0.00", "1.00E-7", "NaN"} {
 		client := &fakeClient{agentResponse: &dashboardv1.GetAgentSalesResponse{
 			PerAgentTotal: map[string]*dashboardv1.AgentSalesValue{
 				"agent": {PoliciesCount: 1, PremiumAmount: amount},
@@ -277,6 +277,7 @@ func TestHandler_SalesTrendsEmptyAndInvalidRPCValuesFailSafely(t *testing.T) {
 		{PeriodDate: "2020-02-01", PoliciesCount: -1, PremiumAmount: "1.00"},
 		{PeriodDate: "2020-02-01", PoliciesCount: 1, PremiumAmount: "1.0"},
 		{PeriodDate: "2020-02-01", PoliciesCount: 1, PremiumAmount: "abc"},
+		{PeriodDate: "2020-02-01", PoliciesCount: 1, PremiumAmount: "-0.00"},
 	} {
 		client := &fakeClient{trendResponse: &dashboardv1.GetSalesTrendsResponse{
 			PeriodSales: []*dashboardv1.SalesTrendValue{value},

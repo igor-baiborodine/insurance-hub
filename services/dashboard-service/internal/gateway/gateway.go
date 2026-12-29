@@ -641,9 +641,9 @@ func marshalAgentSales(response *dashboardv1.GetAgentSalesResponse) ([]byte, err
 }
 
 // premiumAmountNumber writes a gRPC premium amount unchanged when it is a JSON number with two
-// fraction digits.
+// fraction digits. It rejects a negative zero, because every response writes zero as 0.00.
 func premiumAmountNumber(text string) (json.RawMessage, bool) {
-	if !premiumAmountPattern.MatchString(text) {
+	if !premiumAmountPattern.MatchString(text) || text == "-0.00" {
 		return nil, false
 	}
 	return json.RawMessage(text), true
