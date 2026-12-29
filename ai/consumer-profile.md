@@ -120,7 +120,7 @@ Phase 4 and the 8-May-2026 Alloy update.
 The [service architecture guide](../docs/go-implementation/service-architecture.md) is the shared
 Go architecture reference. The
 [Product catalog architecture](../services/product-service/README.md#product-catalog-architecture)
-is its worked example for the composition and handoff lessons delivered in issue 132.
+is its worked example of composition and the architecture handoff.
 Its [application](../services/product-service/internal/application/catalog.go) owns `ProductReader`
 and the named list/get use cases; its
 [composition root](../services/product-service/internal/service/service.go) injects those use
