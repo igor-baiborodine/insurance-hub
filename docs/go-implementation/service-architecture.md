@@ -38,7 +38,7 @@ Source dependencies point inward, toward the business core:
 | --- | --- |
 | `internal/domain` | Nothing. Only the standard library and pure libraries, such as `shopspring/decimal` in Dashboard and Pricing |
 | `internal/application` | `internal/domain`, plus pure libraries, such as `libs/mvel` in Pricing |
-| Adapters | The core packages, generated API packages, `internal/config` and `internal/telemetry` |
+| Adapters | The core packages, generated API packages, their own generated storage package (such as `internal/postgres/dbgen`), `internal/config` and `internal/telemetry` |
 | `internal/service` | Everything it constructs |
 
 - No core package imports a transport, a generated API or storage package, a driver, configuration,
