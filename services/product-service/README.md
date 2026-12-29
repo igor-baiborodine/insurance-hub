@@ -468,7 +468,7 @@ flowchart LR
     end
 
     subgraph Adapters["Inbound and outbound adapters"]
-        HTTP["internal/gateway<br/>generated HandlerClient, legacy DTO and HTTP errors"]
+        HTTP["internal/gateway<br/>generated HandlerClient, HTTP DTO and HTTP errors"]
         GRPC["internal/grpc<br/>protobuf mapping and status"]
         Proto["api/product/v1 + gen/product/v1<br/>versioned wire contract"]
         PG["internal/postgres<br/>Reader, JSONB decoder, pgx"]
@@ -505,7 +505,7 @@ The concrete package and file responsibilities are:
 | [`internal/domain/catalog.go`](internal/domain/catalog.go) | Owns transport-independent Product catalog values and exact decimal tokens. |
 | [`internal/application/catalog.go`](internal/application/catalog.go) | Owns `ProductReader`, `ListProducts`, `GetProduct`, and application errors. |
 | [`internal/postgres`](internal/postgres) | Owns runtime pool and administrative database construction, restricted read execution, sqlc use, JSONB decoding, storage error classification, and safe database/pool telemetry. |
-| [`internal/gateway`](internal/gateway) | Registers the generated Product client and owns accepted URI behavior, legacy-compatible DTO/presence/decimal mapping, metadata filtering, JSON responses, and HTTP error mapping. |
+| [`internal/gateway`](internal/gateway) | Registers the generated Product client and owns accepted URI behavior, HTTP DTO/presence/decimal mapping, metadata filtering, JSON responses, and HTTP error mapping. |
 | [`internal/grpc`](internal/grpc) | Owns generated-service registration, validation, domain-to-protobuf mapping, limits, tracing hooks, and status mapping. |
 | [`internal/config`](internal/config) | Parses and validates the bounded runtime settings and holds the database URL in a redacting type. |
 | [`internal/telemetry`](internal/telemetry) | Adapts ServiceKit providers to Product identity, histogram views and runtime scope; retains Product request classification/accounting and completion behavior. |
@@ -522,12 +522,12 @@ For a get-product request:
 3. Runtime interface dispatch reaches `postgres.Reader`, which uses the sqlc-generated exact
    parameterized lookup and converts the stored JSONB into domain values.
 4. The gRPC adapter maps the domain Product to protobuf. The HTTP gateway maps that response to the
-   accepted legacy DTO. A missing product or bounded failure maps to the caller transport's safe
+   accepted HTTP DTO. A missing product or bounded failure maps to the caller transport's safe
    contract. Each traversed request boundary records its outcome, status, duration, and correlated
    completion log.
 
 Stored JSONB exists only at the PostgreSQL boundary, Product domain values cross the application
-port, protobuf messages cross the local RPC boundary, and legacy HTTP DTOs stay in the gateway.
+port, protobuf messages cross the local RPC boundary, and HTTP DTOs stay in the gateway.
 Both public transports therefore reuse the same gRPC and application paths without moving
 wire/storage types into the core.
 
