@@ -164,7 +164,7 @@ func TestEventFixture_ProductionWorkerProjectsRegistration(t *testing.T) {
 		Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup,
 		Topic: environment.Topic, ClientID: "policy-registered-dashboard-listener",
 		CACert: environment.KafkaCA, EventType: "registered",
-	}, productionProjection{useCase: useCase}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, productionProjection{useCase: useCase}.ProjectPolicy, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("construct production registration worker: %v", err)
 	}
@@ -324,7 +324,7 @@ func verifyOutOfRangeCommitResumesAtEarliest(
 		Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup,
 		Topic: environment.Topic, ClientID: "policy-registered-dashboard-listener",
 		CACert: environment.KafkaCA, EventType: "registered",
-	}, projection, slog.New(slog.NewJSONHandler(output, nil)))
+	}, projection.ProjectPolicy, slog.New(slog.NewJSONHandler(output, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func verifyHandlerFailureRetriesWithoutCommit(
 		Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup,
 		Topic: environment.Topic, ClientID: "policy-registered-dashboard-listener",
 		CACert: environment.KafkaCA, EventType: "registered",
-	}, projection, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, projection.ProjectPolicy, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func verifyHandlerFailureRetriesWithoutCommit(
 		Brokers: []string{environment.Broker}, Group: environment.ConsumerGroup,
 		Topic: environment.Topic, ClientID: "policy-registered-dashboard-listener",
 		CACert: environment.KafkaCA, EventType: "registered",
-	}, redelivered, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, redelivered.ProjectPolicy, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,9 +1002,9 @@ func assertRegistrationQueries(
 			Observer:        requestObserver,
 			MeterProvider:   metricnoop.NewMeterProvider(),
 		},
-		totalSales,
-		agentSales,
-		salesTrends,
+		totalSales.Execute,
+		agentSales.Execute,
+		salesTrends.Execute,
 	)
 	if err != nil {
 		t.Fatal(err)

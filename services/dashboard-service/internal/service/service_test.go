@@ -127,7 +127,7 @@ func TestRun_TraversesRealGatewayRPCAndReadiness(t *testing.T) {
 	agentHTTPBody, _ := io.ReadAll(agentHTTPResponse.Body)
 	_ = agentHTTPResponse.Body.Close()
 	if agentHTTPResponse.StatusCode != http.StatusOK || string(agentHTTPBody) !=
-		`{"perAgentTotal":{"safe-agent":{"policiesCount":5,"premiumAmount":5000.0}}}` {
+		`{"perAgentTotal":{"safe-agent":{"policiesCount":5,"premiumAmount":5000.00}}}` {
 		t.Fatalf(
 			"agent HTTP response = (%d, %s)",
 			agentHTTPResponse.StatusCode,
@@ -141,7 +141,7 @@ func TestRun_TraversesRealGatewayRPCAndReadiness(t *testing.T) {
 		},
 	)
 	if err != nil || agentRPCResponse.GetPerAgentTotal()["safe-agent"].GetPremiumAmount() !=
-		"5000.0" {
+		"5000.00" {
 		t.Fatalf("agent RPC response = (%v, %v)", agentRPCResponse, err)
 	}
 	trendHTTPResponse, err := http.Post(
@@ -261,7 +261,7 @@ func TestRun_DisabledWorkerAcquiresNoEventResources(t *testing.T) {
 		t.Fatal("disabled mode constructed the writer client")
 		return nil, nil
 	}
-	deps.newWorker = func(dashboardkafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(dashboardkafka.Settings, dashboardkafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		t.Fatal("disabled mode constructed the Kafka client")
 		return nil, nil
 	}
@@ -314,7 +314,7 @@ func TestRun_EventWorkerGaugeUsesConfiguredMode(t *testing.T) {
 				}
 				deps.newWorker = func(
 					dashboardkafka.Settings,
-					projectionRuntime,
+					dashboardkafka.ProjectPolicy,
 					*slog.Logger,
 				) (eventWorker, error) {
 					return &fakeEventWorker{}, nil
@@ -373,7 +373,7 @@ func TestRun_EnabledWorkerUsesExactSettingsAndBoundedLifecycle(t *testing.T) {
 		}
 		return projection, nil
 	}
-	deps.newWorker = func(got dashboardkafka.Settings, _ projectionRuntime, _ *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(got dashboardkafka.Settings, _ dashboardkafka.ProjectPolicy, _ *slog.Logger) (eventWorker, error) {
 		if got.ClientID != "policy-registered-dashboard-listener" ||
 			got.Group != "dashboard-service" || got.Topic != "policy-registered" ||
 			got.EventType != "registered" || got.Propagator == nil || got.Observe == nil ||
@@ -445,7 +445,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 	) (projectionRuntime, error) {
 		return &fakeProjectionRuntime{}, nil
 	}
-	deps.newWorker = func(dashboardkafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(dashboardkafka.Settings, dashboardkafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		return worker, nil
 	}
 	var listenerMu sync.Mutex
@@ -508,7 +508,7 @@ func TestRun_EnabledWorkerConstructionFailureCleansProjection(t *testing.T) {
 	) (projectionRuntime, error) {
 		return projection, nil
 	}
-	deps.newWorker = func(dashboardkafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(dashboardkafka.Settings, dashboardkafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		return nil, failure
 	}
 
@@ -559,7 +559,7 @@ func TestRun_RecordsDependencyReadiness(t *testing.T) {
 	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
 		return projection, nil
 	}
-	deps.newWorker = func(dashboardkafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(dashboardkafka.Settings, dashboardkafka.ProjectPolicy, *slog.Logger) (eventWorker, error) {
 		return worker, nil
 	}
 	var listenerMu sync.Mutex
@@ -671,7 +671,7 @@ func (search *fakeSearch) ReadAgentSales(
 		return nil, err
 	}
 	search.reads.Add(1)
-	amount, _ := domain.NewAgentPremiumAmount("5000.0")
+	amount, _ := domain.RoundPremiumAmount(5000)
 	value, _ := domain.NewAgentSalesValue(5, amount)
 	return []domain.AgentSales{{AgentLogin: "safe-agent", Value: value}}, nil
 }
@@ -685,7 +685,7 @@ func (search *fakeSearch) ReadSalesTrends(
 	}
 	search.reads.Add(1)
 	date, _ := domain.ParseDate("2020-01-01")
-	amount, _ := domain.NewTrendPremiumAmount("5000.00")
+	amount, _ := domain.RoundPremiumAmount(5000)
 	value, _ := domain.NewTrendSalesValue(5, amount)
 	return []domain.PeriodSales{{
 		PeriodDate: date, Period: "2020-01-01T00:00:00.000Z", Value: value,

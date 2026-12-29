@@ -25,7 +25,7 @@ func (reader *stubAgentReader) ReadAgentSales(
 
 func TestGetAgentSales_PreservesExactBucketsAndQuery(t *testing.T) {
 	// given
-	amount, _ := domain.NewAgentPremiumAmount("1.005")
+	amount, _ := domain.RoundPremiumAmount(1.005)
 	value, _ := domain.NewAgentSalesValue(2, amount)
 	reader := &stubAgentReader{buckets: []domain.AgentSales{{AgentLogin: "", Value: value}}}
 	useCase, err := application.NewGetAgentSales(reader)
@@ -47,7 +47,7 @@ func TestGetAgentSales_PreservesExactBucketsAndQuery(t *testing.T) {
 	}
 	gotValue, present := got.PerAgentTotal[""]
 	if !present || gotValue.PoliciesCount() != 2 ||
-		gotValue.PremiumAmount().String() != "1.005" ||
+		gotValue.PremiumAmount().String() != "1.01" ||
 		reader.query != query {
 		t.Fatalf("result/query mismatch: result=%#v query=%#v", got, reader.query)
 	}
@@ -55,7 +55,7 @@ func TestGetAgentSales_PreservesExactBucketsAndQuery(t *testing.T) {
 
 func TestGetAgentSales_PreservesEmptyAndRejectsDuplicateAgents(t *testing.T) {
 	// given
-	amount, _ := domain.NewAgentPremiumAmount("0.0")
+	amount, _ := domain.RoundPremiumAmount(0)
 	value, _ := domain.NewAgentSalesValue(1, amount)
 	emptyUseCase, _ := application.NewGetAgentSales(&stubAgentReader{})
 	duplicateUseCase, _ := application.NewGetAgentSales(

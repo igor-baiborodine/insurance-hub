@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"mime"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,7 +27,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	dashboardv1 "github.com/igor-baiborodine/insurance-hub/services/dashboard-service/gen/dashboard/v1"
-	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/telemetry"
 )
 
@@ -38,6 +38,9 @@ const (
 	salesTrendsPath  = "/dashboard/trends"
 	salesTrendsRoute = "POST " + salesTrendsPath
 )
+
+// premiumAmountPattern accepts the JSON number with two fraction digits that every response writes.
+var premiumAmountPattern = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)\.[0-9]{2}$`)
 
 type Settings struct {
 	RequestTimeout time.Duration
@@ -56,7 +59,7 @@ func NewHandler(
 	if client == nil || !validSettings(settings) {
 		return nil, errors.New("create gateway: all dependencies and limits are required")
 	}
-	marshaler := newLegacyMarshaler()
+	marshaler := newDashboardMarshaler()
 	mux := runtime.NewServeMux(
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, marshaler),
 		runtime.WithIncomingHeaderMatcher(denyHeader),
@@ -524,29 +527,29 @@ func isJSON(value string) bool {
 	return len(parameters) == 1 && strings.EqualFold(parameters["charset"], "utf-8")
 }
 
-type legacyMarshaler struct{ *runtime.JSONPb }
+type dashboardMarshaler struct{ *runtime.JSONPb }
 
-func newLegacyMarshaler() *legacyMarshaler {
-	return &legacyMarshaler{JSONPb: &runtime.JSONPb{
+func newDashboardMarshaler() *dashboardMarshaler {
+	return &dashboardMarshaler{JSONPb: &runtime.JSONPb{
 		MarshalOptions:   protojson.MarshalOptions{},
 		UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: true},
 	}}
 }
 
-func (marshaler *legacyMarshaler) Marshal(value any) ([]byte, error) {
+func (marshaler *dashboardMarshaler) Marshal(value any) ([]byte, error) {
 	if response, ok := value.(*dashboardv1.GetTotalSalesResponse); ok {
-		return marshalLegacyResponse(response)
+		return marshalTotalSales(response)
 	}
 	if response, ok := value.(*dashboardv1.GetAgentSalesResponse); ok {
-		return marshalLegacyAgentResponse(response)
+		return marshalAgentSales(response)
 	}
 	if response, ok := value.(*dashboardv1.GetSalesTrendsResponse); ok {
-		return marshalLegacySalesTrendsResponse(response)
+		return marshalSalesTrends(response)
 	}
 	return marshaler.JSONPb.Marshal(value)
 }
 
-func (marshaler *legacyMarshaler) NewEncoder(writer io.Writer) runtime.Encoder {
+func (marshaler *dashboardMarshaler) NewEncoder(writer io.Writer) runtime.Encoder {
 	return encoderFunc(func(value any) error {
 		data, err := marshaler.Marshal(value)
 		if err != nil {
@@ -561,39 +564,37 @@ type encoderFunc func(any) error
 
 func (encoder encoderFunc) Encode(value any) error { return encoder(value) }
 
-type legacyHTTPValue struct {
+type salesValueBody struct {
 	PoliciesCount int64           `json:"policiesCount"`
 	PremiumAmount json.RawMessage `json:"premiumAmount"`
 }
 
-type legacyHTTPResponse struct {
-	Total           legacyHTTPValue            `json:"total"`
-	PerProductTotal map[string]legacyHTTPValue `json:"perProductTotal,omitempty"`
+type totalSalesBody struct {
+	Total           salesValueBody            `json:"total"`
+	PerProductTotal map[string]salesValueBody `json:"perProductTotal,omitempty"`
 }
 
-type legacyAgentHTTPResponse struct {
-	PerAgentTotal map[string]legacyHTTPValue `json:"perAgentTotal"`
+type agentSalesBody struct {
+	PerAgentTotal map[string]salesValueBody `json:"perAgentTotal"`
 }
 
-type legacySalesTrendValue struct {
+type periodSalesBody struct {
 	PeriodDate    [3]int          `json:"periodDate"`
 	Period        string          `json:"period"`
 	PoliciesCount int64           `json:"policiesCount"`
 	PremiumAmount json.RawMessage `json:"premiumAmount"`
 }
 
-type legacySalesTrendsResponse struct {
-	PeriodSales []legacySalesTrendValue `json:"periodSales,omitempty"`
+type salesTrendsBody struct {
+	PeriodSales []periodSalesBody `json:"periodSales,omitempty"`
 }
 
-func marshalLegacySalesTrendsResponse(
-	response *dashboardv1.GetSalesTrendsResponse,
-) ([]byte, error) {
+func marshalSalesTrends(response *dashboardv1.GetSalesTrendsResponse) ([]byte, error) {
 	if response == nil {
 		return nil, errors.New("marshal sales trends: missing response")
 	}
-	result := legacySalesTrendsResponse{
-		PeriodSales: make([]legacySalesTrendValue, len(response.PeriodSales)),
+	result := salesTrendsBody{
+		PeriodSales: make([]periodSalesBody, len(response.PeriodSales)),
 	}
 	for index, value := range response.PeriodSales {
 		if value == nil || value.GetPoliciesCount() < 0 {
@@ -603,15 +604,11 @@ func marshalLegacySalesTrendsResponse(
 		if err != nil || date.Format(time.DateOnly) != value.GetPeriodDate() {
 			return nil, errors.New("marshal sales trends: invalid period date")
 		}
-		amount, err := domain.NewTrendPremiumAmount(value.GetPremiumAmount())
-		if err != nil {
+		number, valid := premiumAmountNumber(value.GetPremiumAmount())
+		if !valid {
 			return nil, errors.New("marshal sales trends: invalid premium amount")
 		}
-		number := json.RawMessage(amount.String())
-		if !json.Valid(number) {
-			return nil, errors.New("marshal sales trends: invalid JSON premium amount")
-		}
-		result.PeriodSales[index] = legacySalesTrendValue{
+		result.PeriodSales[index] = periodSalesBody{
 			PeriodDate: [3]int{date.Year(), int(date.Month()), date.Day()},
 			Period:     value.GetPeriod(), PoliciesCount: value.GetPoliciesCount(),
 			PremiumAmount: number,
@@ -620,26 +617,22 @@ func marshalLegacySalesTrendsResponse(
 	return json.Marshal(result)
 }
 
-func marshalLegacyAgentResponse(response *dashboardv1.GetAgentSalesResponse) ([]byte, error) {
+func marshalAgentSales(response *dashboardv1.GetAgentSalesResponse) ([]byte, error) {
 	if response == nil {
 		return nil, errors.New("marshal agent sales: missing response")
 	}
-	result := legacyAgentHTTPResponse{
-		PerAgentTotal: make(map[string]legacyHTTPValue, len(response.PerAgentTotal)),
+	result := agentSalesBody{
+		PerAgentTotal: make(map[string]salesValueBody, len(response.PerAgentTotal)),
 	}
 	for agent, value := range response.PerAgentTotal {
 		if value == nil {
 			return nil, errors.New("marshal agent sales: missing agent value")
 		}
-		amount, err := domain.NewAgentPremiumAmount(value.GetPremiumAmount())
-		if err != nil {
+		number, valid := premiumAmountNumber(value.GetPremiumAmount())
+		if !valid {
 			return nil, errors.New("marshal agent sales: invalid premium amount")
 		}
-		number := json.RawMessage(amount.String())
-		if !json.Valid(number) {
-			return nil, errors.New("marshal agent sales: invalid JSON premium amount")
-		}
-		result.PerAgentTotal[agent] = legacyHTTPValue{
+		result.PerAgentTotal[agent] = salesValueBody{
 			PoliciesCount: value.GetPoliciesCount(),
 			PremiumAmount: number,
 		}
@@ -647,42 +640,45 @@ func marshalLegacyAgentResponse(response *dashboardv1.GetAgentSalesResponse) ([]
 	return json.Marshal(result)
 }
 
-func marshalLegacyResponse(response *dashboardv1.GetTotalSalesResponse) ([]byte, error) {
+// premiumAmountNumber writes a gRPC premium amount unchanged when it is a JSON number with two
+// fraction digits.
+func premiumAmountNumber(text string) (json.RawMessage, bool) {
+	if !premiumAmountPattern.MatchString(text) {
+		return nil, false
+	}
+	return json.RawMessage(text), true
+}
+
+func marshalTotalSales(response *dashboardv1.GetTotalSalesResponse) ([]byte, error) {
 	if response == nil || response.Total == nil {
 		return nil, errors.New("marshal total sales: missing total")
 	}
-	withScale := len(response.PerProductTotal) > 0
-	result := legacyHTTPResponse{
-		Total: legacyValue(response.Total, withScale),
-	}
-	if withScale {
+	result := totalSalesBody{Total: totalSalesValue(response.Total)}
+	if len(response.PerProductTotal) > 0 {
 		result.PerProductTotal = make(
-			map[string]legacyHTTPValue,
+			map[string]salesValueBody,
 			len(response.PerProductTotal),
 		)
 		for product, value := range response.PerProductTotal {
 			if value == nil {
 				return nil, errors.New("marshal total sales: missing product value")
 			}
-			result.PerProductTotal[product] = legacyValue(value, true)
+			result.PerProductTotal[product] = totalSalesValue(value)
 		}
 	}
 	return json.Marshal(result)
 }
 
-func legacyValue(value *dashboardv1.SalesValue, withScale bool) legacyHTTPValue {
-	return legacyHTTPValue{
+func totalSalesValue(value *dashboardv1.SalesValue) salesValueBody {
+	return salesValueBody{
 		PoliciesCount: value.GetPoliciesCount(),
 		PremiumAmount: json.RawMessage(
-			formatMinorUnits(value.GetPremiumAmountMinorUnits(), withScale),
+			formatMinorUnits(value.GetPremiumAmountMinorUnits()),
 		),
 	}
 }
 
-func formatMinorUnits(value int64, withScale bool) string {
-	if value == 0 && !withScale {
-		return "0"
-	}
+func formatMinorUnits(value int64) string {
 	integer := big.NewInt(value)
 	sign := ""
 	if integer.Sign() < 0 {

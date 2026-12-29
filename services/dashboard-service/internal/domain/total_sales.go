@@ -3,7 +3,10 @@ package domain
 
 import (
 	"errors"
+	"math"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -12,9 +15,10 @@ const (
 )
 
 var (
-	ErrInvalidDate         = errors.New("invalid sales date")
-	ErrNegativePolicyCount = errors.New("policy count must not be negative")
-	ErrSalesValueOverflow  = errors.New("sales value overflow")
+	ErrInvalidDate          = errors.New("invalid sales date")
+	ErrInvalidPremiumAmount = errors.New("invalid premium amount")
+	ErrNegativePolicyCount  = errors.New("policy count must not be negative")
+	ErrSalesValueOverflow   = errors.New("sales value overflow")
 )
 
 // Date preserves a calendar date without adding a time zone or timestamp.
@@ -62,6 +66,20 @@ func (amount PremiumAmount) Add(other PremiumAmount) (PremiumAmount, error) {
 	}
 	return NewPremiumAmount(amount.minorUnits + other.minorUnits), nil
 }
+
+// RoundedPremiumAmount is a summed premium amount written with two fraction digits.
+type RoundedPremiumAmount struct{ value string }
+
+// RoundPremiumAmount rounds the shortest decimal form of a summed premium half away from zero to
+// two fraction digits. A negative zero, or a negative sum that rounds to zero, gives 0.00.
+func RoundPremiumAmount(sum float64) (RoundedPremiumAmount, error) {
+	if math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return RoundedPremiumAmount{}, ErrInvalidPremiumAmount
+	}
+	return RoundedPremiumAmount{value: decimal.NewFromFloat(sum).StringFixed(2)}, nil
+}
+
+func (amount RoundedPremiumAmount) String() string { return amount.value }
 
 // SalesValue contains one exact count and two-place amount pair.
 type SalesValue struct {

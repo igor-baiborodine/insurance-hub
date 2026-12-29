@@ -146,8 +146,8 @@ func assertOwnedAgentSales(
 		t.Fatalf("per-agent result length = %d, want 1", len(response.GetPerAgentTotal()))
 	}
 	safe := response.GetPerAgentTotal()["safe-agent"]
-	if safe.GetPoliciesCount() != 1 || safe.GetPremiumAmount() != "1000.0" {
-		t.Fatalf("safe-agent total = %v, want one policy and exact 1000.0", safe)
+	if safe.GetPoliciesCount() != 1 || safe.GetPremiumAmount() != "1000.00" {
+		t.Fatalf("safe-agent total = %v, want one policy and exact 1000.00", safe)
 	}
 }
 

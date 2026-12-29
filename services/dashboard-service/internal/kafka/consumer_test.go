@@ -36,7 +36,11 @@ func TestWorker_RetriesFailedProjectionInPlaceUntilItSucceeds(t *testing.T) {
 	}}}}
 	projection := &fakeProjection{failures: 2, failure: errors.New("writer unavailable")}
 	var logs bytes.Buffer
-	worker := newWorker(consumer, projection, slog.New(slog.NewTextHandler(&logs, nil)))
+	worker := newWorker(
+		consumer,
+		projection.ProjectPolicy,
+		slog.New(slog.NewTextHandler(&logs, nil)),
+	)
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -82,7 +86,11 @@ func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
 		failures: 1, failure: fmt.Errorf("project policy: %w", context.DeadlineExceeded),
 	}
 	var logs bytes.Buffer
-	worker := newWorker(consumer, projection, slog.New(slog.NewTextHandler(&logs, nil)))
+	worker := newWorker(
+		consumer,
+		projection.ProjectPolicy,
+		slog.New(slog.NewTextHandler(&logs, nil)),
+	)
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -116,7 +124,7 @@ func TestWorker_SkipsARecordWhoseRetriesAreExhausted(t *testing.T) {
 	var logs bytes.Buffer
 	worker := newWorker(
 		consumer,
-		projectionFunc(func(_ context.Context, event application.PolicyEvent) error {
+		ProjectPolicy(func(_ context.Context, event application.PolicyEvent) error {
 			mu.Lock()
 			projected = append(projected, event.Number)
 			mu.Unlock()
@@ -178,7 +186,7 @@ func TestWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {
 		commitFailures: 4,
 	}
 	projection := &fakeProjection{}
-	worker := newWorker(consumer, projection, slog.Default())
+	worker := newWorker(consumer, projection.ProjectPolicy, slog.Default())
 	outcomes := recordOutcomes(worker)
 	failures := 0
 	worker.commitFailure = func(context.Context, string) { failures++ }
@@ -227,7 +235,7 @@ func TestWorker_RetriesFailedCommitWithoutReprojecting(t *testing.T) {
 		commitFailures: 1,
 	}
 	projection := &fakeProjection{}
-	worker := newWorker(consumer, projection, slog.Default())
+	worker := newWorker(consumer, projection.ProjectPolicy, slog.Default())
 	outcomes := recordOutcomes(worker)
 	commitFailures := make(chan string, 2)
 	worker.commitFailure = func(_ context.Context, eventType string) {
@@ -262,7 +270,7 @@ func TestWorker_ShutdownDuringRetryWaitCommitsNothing(t *testing.T) {
 		{Offset: 0, Value: []byte(`{"policy":{"number":"SYN-004"}}`)},
 	}}}}
 	projection := &fakeProjection{err: errors.New("writer unavailable")}
-	worker := newWorker(consumer, projection, slog.Default())
+	worker := newWorker(consumer, projection.ProjectPolicy, slog.Default())
 	worker.retryInitial = time.Hour
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -308,7 +316,7 @@ func TestWorker_LostAssignmentDropsTheRestOfTheBatch(t *testing.T) {
 	var worker *Worker
 	worker = newWorker(
 		consumer,
-		projectionFunc(func(_ context.Context, event application.PolicyEvent) error {
+		ProjectPolicy(func(_ context.Context, event application.PolicyEvent) error {
 			mu.Lock()
 			projected = append(projected, event.Number)
 			mu.Unlock()
@@ -349,7 +357,7 @@ func TestWorker_CheckStaysReadyWhileRetrying(t *testing.T) {
 	}}}}
 	worker := newWorker(
 		consumer,
-		&fakeProjection{err: errors.New("writer unavailable")},
+		(&fakeProjection{err: errors.New("writer unavailable")}).ProjectPolicy,
 		slog.Default(),
 	)
 	outcomes := recordOutcomes(worker)
@@ -459,7 +467,7 @@ func TestWorker_SkipsAndCommitsPermanentlyMalformedEvents(t *testing.T) {
 			var logs bytes.Buffer
 			worker := newWorker(
 				consumer,
-				projection,
+				projection.ProjectPolicy,
 				slog.New(slog.NewTextHandler(&logs, nil)),
 			)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -506,7 +514,7 @@ func TestWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
 	var output bytes.Buffer
 	worker := newWorker(
 		consumer,
-		projectionFunc(func(context.Context, application.PolicyEvent) error {
+		ProjectPolicy(func(context.Context, application.PolicyEvent) error {
 			projected++
 			cancel()
 			return nil
@@ -553,7 +561,7 @@ func TestWorker_FetchErrorLogsFixedErrorAndKeepsRunning(t *testing.T) {
 	var output bytes.Buffer
 	worker := newWorker(
 		consumer,
-		projectionFunc(func(context.Context, application.PolicyEvent) error {
+		ProjectPolicy(func(context.Context, application.PolicyEvent) error {
 			projected++
 			cancel()
 			return nil
@@ -592,7 +600,7 @@ func TestWorker_CheckFailsWhenBrokerUnreachable(t *testing.T) {
 	var output bytes.Buffer
 	worker := newWorker(
 		&fakeClient{pingErr: errors.New(sentinel)},
-		&fakeProjection{},
+		(&fakeProjection{}).ProjectPolicy,
 		slog.New(slog.NewTextHandler(&output, nil)),
 	)
 
@@ -614,7 +622,7 @@ func TestWorker_CheckFailsWhenBrokerUnreachable(t *testing.T) {
 func TestWorker_ShutdownClosesWithoutCommit(t *testing.T) {
 	// given
 	consumer := &fakeClient{}
-	worker := newWorker(consumer, &fakeProjection{}, slog.Default())
+	worker := newWorker(consumer, (&fakeProjection{}).ProjectPolicy, slog.Default())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -640,7 +648,7 @@ func TestWorker_ShutdownBoundsClose(t *testing.T) {
 	// given
 	release := make(chan struct{})
 	consumer := &fakeClient{closeRelease: release}
-	worker := newWorker(consumer, &fakeProjection{}, slog.Default())
+	worker := newWorker(consumer, (&fakeProjection{}).ProjectPolicy, slog.Default())
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
@@ -677,7 +685,7 @@ func TestWorker_ExtractsTraceContextAndRecordsBoundedOutcome(t *testing.T) {
 	finished := make(chan string, 1)
 	worker := newWorker(
 		consumer,
-		projectionFunc(func(ctx context.Context, _ application.PolicyEvent) error {
+		ProjectPolicy(func(ctx context.Context, _ application.PolicyEvent) error {
 			projected <- trace.SpanContextFromContext(ctx)
 			cancel()
 			return nil
@@ -720,7 +728,7 @@ func TestNewWorker_RejectsEmptyCACertificate(t *testing.T) {
 	}
 
 	// when
-	worker, err := NewWorker(settings, &fakeProjection{}, slog.Default())
+	worker, err := NewWorker(settings, (&fakeProjection{}).ProjectPolicy, slog.Default())
 
 	// then
 	if worker != nil || err == nil || !strings.Contains(err.Error(), "empty CA certificate") {
@@ -747,7 +755,7 @@ func TestNewWorker_DefersGroupConsumerUntilPreflight(t *testing.T) {
 	}
 
 	// when
-	worker, err := NewWorker(settings, &fakeProjection{}, slog.Default())
+	worker, err := NewWorker(settings, (&fakeProjection{}).ProjectPolicy, slog.Default())
 	// then
 	if err != nil {
 		t.Fatal(err)
@@ -766,7 +774,7 @@ func TestNewWorker_DefersGroupConsumerUntilPreflight(t *testing.T) {
 
 func TestWorker_CheckRequiresStableAssignment(t *testing.T) {
 	// given
-	worker := newWorker(&fakeClient{}, &fakeProjection{}, slog.Default())
+	worker := newWorker(&fakeClient{}, (&fakeProjection{}).ProjectPolicy, slog.Default())
 	worker.assigned.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -1228,15 +1236,6 @@ type fakeProjection struct {
 	// failures fails that many projections with failure before err applies.
 	failures int
 	failure  error
-}
-
-type projectionFunc func(context.Context, application.PolicyEvent) error
-
-func (function projectionFunc) ProjectPolicy(
-	ctx context.Context,
-	event application.PolicyEvent,
-) error {
-	return function(ctx, event)
 }
 
 func (projection *fakeProjection) ProjectPolicy(

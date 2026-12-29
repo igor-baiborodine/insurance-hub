@@ -206,10 +206,10 @@ func TestElasticsearchReader_AcceptedAggregationMatrix(t *testing.T) {
 		t.Fatal("over-limit product J was returned")
 	}
 	assertAgentValue(t, agents, "m.smith", 5, "8.01")
-	assertAgentValue(t, agents, "a.smith", 3, "6.015")
+	assertAgentValue(t, agents, "a.smith", 3, "6.02")
 	assertAgentValue(t, agent, "m.smith", 5, "8.01")
-	assertAgentValue(t, intersection, "a.smith", 3, "6.015")
-	assertAgentValue(t, emptyAgent, "", 1, "4.0")
+	assertAgentValue(t, intersection, "a.smith", 3, "6.02")
+	assertAgentValue(t, emptyAgent, "", 1, "4.00")
 	if len(agents.PerAgentTotal) != returnedBucketLimit ||
 		len(equalDates.PerAgentTotal) != 0 || len(reversedDates.PerAgentTotal) != 0 {
 		t.Fatalf(
@@ -237,7 +237,7 @@ func TestElasticsearchReader_AcceptedAggregationMatrix(t *testing.T) {
 }
 
 func TestElasticsearchReader_AcceptedAgentOracle(t *testing.T) {
-	// given — fixtures replay C03-E01–E04/E07 and independent JDK 14 decimal boundaries.
+	// given — fixtures replay C03-E01–E04/E07 and the two-digit rounding boundaries.
 	endpoint := os.Getenv("DASHBOARD_TEST_ELASTICSEARCH_URL")
 	username := os.Getenv("DASHBOARD_TEST_ELASTICSEARCH_USERNAME")
 	password := os.Getenv("DASHBOARD_TEST_ELASTICSEARCH_PASSWORD")
@@ -351,31 +351,31 @@ func TestElasticsearchReader_AcceptedAgentOracle(t *testing.T) {
 		len(firstQuarter.PerAgentTotal) != 2 || len(february.PerAgentTotal) != 2 {
 		t.Fatal("accepted five-policy oracle returned an unexpected agent set")
 	}
-	assertAgentValue(t, all, "m.smith", 3, "3000.0")
-	assertAgentValue(t, all, "a.smith", 2, "2000.0")
-	assertAgentValue(t, house, "m.smith", 1, "1000.0")
-	assertAgentValue(t, house, "a.smith", 1, "1000.0")
-	assertAgentValue(t, mSmith, "m.smith", 3, "3000.0")
-	assertAgentValue(t, mSmithCar, "m.smith", 1, "1000.0")
-	assertAgentValue(t, firstQuarter, "m.smith", 2, "2000.0")
-	assertAgentValue(t, firstQuarter, "a.smith", 2, "2000.0")
-	assertAgentValue(t, february, "m.smith", 1, "1000.0")
-	assertAgentValue(t, february, "a.smith", 1, "1000.0")
+	assertAgentValue(t, all, "m.smith", 3, "3000.00")
+	assertAgentValue(t, all, "a.smith", 2, "2000.00")
+	assertAgentValue(t, house, "m.smith", 1, "1000.00")
+	assertAgentValue(t, house, "a.smith", 1, "1000.00")
+	assertAgentValue(t, mSmith, "m.smith", 3, "3000.00")
+	assertAgentValue(t, mSmithCar, "m.smith", 1, "1000.00")
+	assertAgentValue(t, firstQuarter, "m.smith", 2, "2000.00")
+	assertAgentValue(t, firstQuarter, "a.smith", 2, "2000.00")
+	assertAgentValue(t, february, "m.smith", 1, "1000.00")
+	assertAgentValue(t, february, "a.smith", 1, "1000.00")
 
 	wantBuckets := map[string]struct {
 		count  int64
 		amount string
 	}{
-		"alpha":   {count: 3, amount: "3.0"},
-		"beta":    {count: 3, amount: "3.0"},
-		"gamma":   {count: 2, amount: "2.0"},
-		"":        {count: 1, amount: "1.0"},
-		"delta":   {count: 1, amount: "1.0"},
-		"epsilon": {count: 1, amount: "1.0"},
-		"eta":     {count: 1, amount: "1.0"},
-		"iota":    {count: 1, amount: "1.0"},
-		"kappa":   {count: 1, amount: "1.0"},
-		"lambda":  {count: 1, amount: "1.0"},
+		"alpha":   {count: 3, amount: "3.00"},
+		"beta":    {count: 3, amount: "3.00"},
+		"gamma":   {count: 2, amount: "2.00"},
+		"":        {count: 1, amount: "1.00"},
+		"delta":   {count: 1, amount: "1.00"},
+		"epsilon": {count: 1, amount: "1.00"},
+		"eta":     {count: 1, amount: "1.00"},
+		"iota":    {count: 1, amount: "1.00"},
+		"kappa":   {count: 1, amount: "1.00"},
+		"lambda":  {count: 1, amount: "1.00"},
 	}
 	if len(buckets.PerAgentTotal) != len(wantBuckets) {
 		t.Fatalf("bucket count = %d, want %d", len(buckets.PerAgentTotal), len(wantBuckets))
@@ -383,8 +383,8 @@ func TestElasticsearchReader_AcceptedAgentOracle(t *testing.T) {
 	for agent, want := range wantBuckets {
 		assertAgentValue(t, buckets, agent, want.count, want.amount)
 	}
-	assertAgentValue(t, boundaries, "small", 1, "0.00010")
-	assertAgentValue(t, boundaries, "large", 1, "12345678.9")
+	assertAgentValue(t, boundaries, "small", 1, "0.00")
+	assertAgentValue(t, boundaries, "large", 1, "12345678.90")
 }
 
 func TestElasticsearchReader_AcceptedTrendOracle(t *testing.T) {

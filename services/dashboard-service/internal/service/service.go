@@ -93,8 +93,8 @@ type dependencies struct {
 	newTelemetry   func(context.Context, string, config.Telemetry) (telemetryProvider, error)
 	newSearch      func(config.Elasticsearch, *time.Location) (salesReader, searchDependency, error)
 	newProjection  func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error)
-	newWorker      func(dashboardkafka.Settings, projectionRuntime, *slog.Logger) (eventWorker, error)
-	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.TotalSalesExecutor, transport.AgentSalesExecutor, transport.SalesTrendsExecutor) (grpcServer, error)
+	newWorker      func(dashboardkafka.Settings, dashboardkafka.ProjectPolicy, *slog.Logger) (eventWorker, error)
+	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.GetTotalSales, transport.GetAgentSales, transport.GetSalesTrends) (grpcServer, error)
 	newConnection  func(string, telemetryProvider, config.Config) (gatewayConnection, error)
 	newGateway     func(dashboardv1.DashboardServiceClient, gateway.Settings) (http.Handler, error)
 	newUnavailable func(gateway.Settings) (http.Handler, error)
@@ -112,20 +112,20 @@ func productionDependencies() dependencies {
 		newProjection: newProductionProjection,
 		newWorker: func(
 			settings dashboardkafka.Settings,
-			projection projectionRuntime,
+			project dashboardkafka.ProjectPolicy,
 			logger *slog.Logger,
 		) (eventWorker, error) {
-			return dashboardkafka.NewWorker(settings, projection, logger)
+			return dashboardkafka.NewWorker(settings, project, logger)
 		},
-		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, totalSales transport.TotalSalesExecutor, agentSales transport.AgentSalesExecutor, salesTrends transport.SalesTrendsExecutor) (grpcServer, error) {
+		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, getTotalSales transport.GetTotalSales, getAgentSales transport.GetAgentSales, getSalesTrends transport.GetSalesTrends) (grpcServer, error) {
 			return transport.NewServer(
 				logger,
 				tracer,
 				propagator,
 				settings,
-				totalSales,
-				agentSales,
-				salesTrends,
+				getTotalSales,
+				getAgentSales,
+				getSalesTrends,
 			)
 		},
 		newConnection:  newGatewayConnection,
@@ -329,7 +329,7 @@ func run(
 			MaxSendBytes:    settings.MaxSendBytes,
 			Observer:        observer,
 			MeterProvider:   provider.MeterProvider(),
-		}, totalSales, agentSales, salesTrends,
+		}, totalSales.Execute, agentSales.Execute, salesTrends.Execute,
 	)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize gRPC transport: %w", err))
@@ -506,7 +506,7 @@ func (runtime *runningService) configureWorker(
 			return observedCtx, observation.Finish
 		},
 		CommitFailure: eventObserver.RecordCommitFailure,
-	}, runtime.projection, logger)
+	}, runtime.projection.ProjectPolicy, logger)
 	return err
 }
 

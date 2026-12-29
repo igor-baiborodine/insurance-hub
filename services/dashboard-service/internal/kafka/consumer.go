@@ -1,4 +1,4 @@
-// Package kafka consumes the legacy policy event envelopes.
+// Package kafka consumes the Policy registration event envelopes.
 package kafka
 
 import (
@@ -43,7 +43,7 @@ var (
 	)
 )
 
-// Settings captures the explicit Java-compatible registration client behavior.
+// Settings configures the policy registration worker.
 type Settings struct {
 	Brokers       []string
 	Group         string
@@ -56,9 +56,8 @@ type Settings struct {
 	CommitFailure func(context.Context, string)
 }
 
-type projection interface {
-	ProjectPolicy(context.Context, application.PolicyEvent) error
-}
+// ProjectPolicy invokes the application use case without exposing Kafka types to it.
+type ProjectPolicy func(context.Context, application.PolicyEvent) error
 
 type pollResult struct {
 	records []*kgo.Record
@@ -100,7 +99,7 @@ func (client franzClient) CloseAllowingRebalance() { client.client.CloseAllowing
 type Worker struct {
 	client        consumerClient
 	preflight     func(context.Context) (consumerClient, error)
-	projection    projection
+	projectPolicy ProjectPolicy
 	logger        *slog.Logger
 	assigned      *atomic.Bool
 	eventType     string
@@ -111,9 +110,13 @@ type Worker struct {
 }
 
 // NewWorker creates one independently owned topic consumer.
-func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*Worker, error) {
+func NewWorker(
+	settings Settings,
+	projectPolicy ProjectPolicy,
+	logger *slog.Logger,
+) (*Worker, error) {
 	if len(settings.Brokers) == 0 || settings.Group == "" || settings.Topic == "" ||
-		settings.ClientID == "" || settings.EventType == "" || projection == nil || logger == nil {
+		settings.ClientID == "" || settings.EventType == "" || projectPolicy == nil || logger == nil {
 		return nil, errors.New(
 			"configure dashboard registration worker: incomplete settings",
 		)
@@ -174,8 +177,8 @@ func NewWorker(settings Settings, projection projection, logger *slog.Logger) (*
 		kgo.WithLogger(resetLogger{logger: logger}),
 	)
 	worker := &Worker{
-		projection: projection,
-		logger:     logger, assigned: assigned,
+		projectPolicy: projectPolicy,
+		logger:        logger, assigned: assigned,
 		eventType: settings.EventType, propagator: settings.Propagator,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
 		retryInitial: retryInitial,
@@ -317,16 +320,16 @@ func describeInactiveGroup(ctx context.Context, client requestClient, group stri
 	return nil
 }
 
-func newWorker(client consumerClient, projection projection, logger *slog.Logger) *Worker {
+func newWorker(client consumerClient, projectPolicy ProjectPolicy, logger *slog.Logger) *Worker {
 	assigned := &atomic.Bool{}
 	assigned.Store(true)
 	return &Worker{
-		client:       client,
-		projection:   projection,
-		logger:       logger,
-		assigned:     assigned,
-		eventType:    "registered",
-		retryInitial: time.Millisecond,
+		client:        client,
+		projectPolicy: projectPolicy,
+		logger:        logger,
+		assigned:      assigned,
+		eventType:     "registered",
+		retryInitial:  time.Millisecond,
 	}
 }
 
@@ -461,7 +464,7 @@ func (worker *Worker) attempt(
 			worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
 		}
 	} else if !*handled {
-		if err := worker.projection.ProjectPolicy(recordCtx, event); err != nil {
+		if err := worker.projectPolicy(recordCtx, event); err != nil {
 			// Only shutdown cancels a record; a dependency deadline is a handling failure.
 			if ctx.Err() != nil {
 				finish(recordCtx, "cancelled", err)

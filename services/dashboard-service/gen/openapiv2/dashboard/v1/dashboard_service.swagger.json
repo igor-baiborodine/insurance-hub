@@ -19,11 +19,11 @@
   "paths": {
     "/dashboard/agentssales": {
       "post": {
-        "summary": "GetAgentSales returns the accepted legacy per-agent aggregation.",
+        "summary": "GetAgentSales returns the per-agent aggregation.",
         "operationId": "DashboardService_GetAgentSales",
         "responses": {
           "200": {
-            "description": "The legacy numeric per-agent sales envelope.",
+            "description": "The numeric per-agent sales envelope.",
             "schema": {
               "$ref": "#/definitions/v1AgentSalesHTTPResponse"
             },
@@ -32,7 +32,7 @@
                 "perAgentTotal": {
                   "m.smith": {
                     "policiesCount": 3,
-                    "premiumAmount": 3000.0
+                    "premiumAmount": 3000.00
                   }
                 }
               }
@@ -153,11 +153,11 @@
     },
     "/dashboard/totalsales": {
       "post": {
-        "summary": "GetTotalSales returns the accepted legacy total-sales aggregation.",
+        "summary": "GetTotalSales returns the total-sales aggregation.",
         "operationId": "DashboardService_GetTotalSales",
         "responses": {
           "200": {
-            "description": "The legacy numeric total-sales envelope.",
+            "description": "The numeric total-sales envelope.",
             "schema": {
               "$ref": "#/definitions/v1TotalSalesHTTPResponse"
             },
@@ -291,11 +291,11 @@
     },
     "/dashboard/trends": {
       "post": {
-        "summary": "GetSalesTrends returns the accepted legacy calendar aggregation.",
+        "summary": "GetSalesTrends returns the calendar aggregation.",
         "operationId": "DashboardService_GetSalesTrends",
         "responses": {
           "200": {
-            "description": "The legacy numeric sales-trend envelope.",
+            "description": "The numeric sales-trend envelope.",
             "schema": {
               "$ref": "#/definitions/v1SalesTrendsHTTPResponse"
             },
@@ -469,7 +469,7 @@
           }
         }
       },
-      "description": "AgentSalesHTTPResponse is documentation-only; the RPC amount remains an exact decimal string."
+      "description": "AgentSalesHTTPResponse is documentation-only; the RPC amount is a two-digit decimal string."
     },
     "v1AgentSalesHTTPValue": {
       "type": "object",
@@ -482,7 +482,7 @@
           "type": "number"
         }
       },
-      "description": "AgentSalesHTTPValue documents the legacy numeric JSON representation."
+      "description": "AgentSalesHTTPValue documents the numeric JSON representation."
     },
     "v1AgentSalesValue": {
       "type": "object",
@@ -605,7 +605,7 @@
           "type": "number"
         }
       },
-      "description": "SalesTrendHTTPValue documents the legacy date array and numeric amount representation."
+      "description": "SalesTrendHTTPValue documents the date array and numeric amount representation."
     },
     "v1SalesTrendValue": {
       "type": "object",
@@ -636,7 +636,7 @@
           }
         }
       },
-      "description": "SalesTrendsHTTPResponse is documentation-only; RPC dates and amounts remain exact strings."
+      "description": "SalesTrendsHTTPResponse is documentation-only; RPC dates and two-digit amounts are strings."
     },
     "v1SalesValue": {
       "type": "object",
@@ -678,7 +678,7 @@
           "format": "double"
         }
       },
-      "description": "TotalSalesHTTPValue documents the legacy JSON representation written by the gateway adapter."
+      "description": "TotalSalesHTTPValue documents the JSON representation written by the gateway adapter."
     }
   }
 }

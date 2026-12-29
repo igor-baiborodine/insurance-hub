@@ -26,7 +26,7 @@ func TestGetSalesTrends_PreservesReaderOrderAndValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	amount, err := domain.NewTrendPremiumAmount("0.00")
+	amount, err := domain.RoundPremiumAmount(0)
 	if err != nil {
 		t.Fatal(err)
 	}

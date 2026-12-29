@@ -10,7 +10,7 @@ option go_package = "github.com/igor-baiborodine/insurance-hub/services/dashboar
 
 // DashboardService exposes the private read-only Dashboard query boundary.
 service DashboardService {
-  // GetTotalSales returns the accepted legacy total-sales aggregation.
+  // GetTotalSales returns the total-sales aggregation.
   rpc GetTotalSales(GetTotalSalesRequest) returns (GetTotalSalesResponse) {
     option (google.api.http) = {
       post: "/dashboard/totalsales"
@@ -22,7 +22,7 @@ service DashboardService {
       responses: {
         key: "200"
         value: {
-          description: "The legacy numeric total-sales envelope."
+          description: "The numeric total-sales envelope."
           schema: {
             json_schema: {ref: ".dashboard.v1.TotalSalesHTTPResponse"}
           }
@@ -126,7 +126,7 @@ service DashboardService {
     };
   }
 
-  // GetAgentSales returns the accepted legacy per-agent aggregation.
+  // GetAgentSales returns the per-agent aggregation.
   rpc GetAgentSales(GetAgentSalesRequest) returns (GetAgentSalesResponse) {
     option (google.api.http) = {
       post: "/dashboard/agentssales"
@@ -138,13 +138,13 @@ service DashboardService {
       responses: {
         key: "200"
         value: {
-          description: "The legacy numeric per-agent sales envelope."
+          description: "The numeric per-agent sales envelope."
           schema: {
             json_schema: {ref: ".dashboard.v1.AgentSalesHTTPResponse"}
           }
           examples: {
             key: "application/json"
-            value: "{\"perAgentTotal\":{\"m.smith\":{\"policiesCount\":3,\"premiumAmount\":3000.0}}}"
+            value: "{\"perAgentTotal\":{\"m.smith\":{\"policiesCount\":3,\"premiumAmount\":3000.00}}}"
           }
         }
       }
@@ -242,7 +242,7 @@ service DashboardService {
     };
   }
 
-  // GetSalesTrends returns the accepted legacy calendar aggregation.
+  // GetSalesTrends returns the calendar aggregation.
   rpc GetSalesTrends(GetSalesTrendsRequest) returns (GetSalesTrendsResponse) {
     option (google.api.http) = {
       post: "/dashboard/trends"
@@ -254,7 +254,7 @@ service DashboardService {
       responses: {
         key: "200"
         value: {
-          description: "The legacy numeric sales-trend envelope."
+          description: "The numeric sales-trend envelope."
           schema: {
             json_schema: {ref: ".dashboard.v1.SalesTrendsHTTPResponse"}
           }
@@ -412,7 +412,7 @@ message GetSalesTrendsResponse {
   repeated SalesTrendValue period_sales = 1;
 }
 
-// TotalSalesHTTPValue documents the legacy JSON representation written by the gateway adapter.
+// TotalSalesHTTPValue documents the JSON representation written by the gateway adapter.
 message TotalSalesHTTPValue {
   int64 policies_count = 1 [(grpc.gateway.protoc_gen_openapiv2.options.openapiv2_field) = {
     type: INTEGER
@@ -430,7 +430,7 @@ message TotalSalesHTTPResponse {
   map<string, TotalSalesHTTPValue> per_product_total = 2;
 }
 
-// AgentSalesHTTPValue documents the legacy numeric JSON representation.
+// AgentSalesHTTPValue documents the numeric JSON representation.
 message AgentSalesHTTPValue {
   int64 policies_count = 1 [(grpc.gateway.protoc_gen_openapiv2.options.openapiv2_field) = {
     type: INTEGER
@@ -439,12 +439,12 @@ message AgentSalesHTTPValue {
   string premium_amount = 2 [(grpc.gateway.protoc_gen_openapiv2.options.openapiv2_field) = {type: NUMBER}];
 }
 
-// AgentSalesHTTPResponse is documentation-only; the RPC amount remains an exact decimal string.
+// AgentSalesHTTPResponse is documentation-only; the RPC amount is a two-digit decimal string.
 message AgentSalesHTTPResponse {
   map<string, AgentSalesHTTPValue> per_agent_total = 1;
 }
 
-// SalesTrendHTTPValue documents the legacy date array and numeric amount representation.
+// SalesTrendHTTPValue documents the date array and numeric amount representation.
 message SalesTrendHTTPValue {
   repeated int32 period_date = 1 [(grpc.gateway.protoc_gen_openapiv2.options.openapiv2_field) = {
     type: ARRAY
@@ -459,7 +459,7 @@ message SalesTrendHTTPValue {
   string premium_amount = 4 [(grpc.gateway.protoc_gen_openapiv2.options.openapiv2_field) = {type: NUMBER}];
 }
 
-// SalesTrendsHTTPResponse is documentation-only; RPC dates and amounts remain exact strings.
+// SalesTrendsHTTPResponse is documentation-only; RPC dates and two-digit amounts are strings.
 message SalesTrendsHTTPResponse {
   repeated SalesTrendHTTPValue period_sales = 1;
 }

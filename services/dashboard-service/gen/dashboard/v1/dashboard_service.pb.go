@@ -532,7 +532,7 @@ func (x *GetSalesTrendsResponse) GetPeriodSales() []*SalesTrendValue {
 	return nil
 }
 
-// TotalSalesHTTPValue documents the legacy JSON representation written by the gateway adapter.
+// TotalSalesHTTPValue documents the JSON representation written by the gateway adapter.
 type TotalSalesHTTPValue struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PoliciesCount int64                  `protobuf:"varint,1,opt,name=policies_count,json=policiesCount,proto3" json:"policies_count,omitempty"`
@@ -638,7 +638,7 @@ func (x *TotalSalesHTTPResponse) GetPerProductTotal() map[string]*TotalSalesHTTP
 	return nil
 }
 
-// AgentSalesHTTPValue documents the legacy numeric JSON representation.
+// AgentSalesHTTPValue documents the numeric JSON representation.
 type AgentSalesHTTPValue struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PoliciesCount int64                  `protobuf:"varint,1,opt,name=policies_count,json=policiesCount,proto3" json:"policies_count,omitempty"`
@@ -691,7 +691,7 @@ func (x *AgentSalesHTTPValue) GetPremiumAmount() string {
 	return ""
 }
 
-// AgentSalesHTTPResponse is documentation-only; the RPC amount remains an exact decimal string.
+// AgentSalesHTTPResponse is documentation-only; the RPC amount is a two-digit decimal string.
 type AgentSalesHTTPResponse struct {
 	state         protoimpl.MessageState          `protogen:"open.v1"`
 	PerAgentTotal map[string]*AgentSalesHTTPValue `protobuf:"bytes,1,rep,name=per_agent_total,json=perAgentTotal,proto3" json:"per_agent_total,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -736,7 +736,7 @@ func (x *AgentSalesHTTPResponse) GetPerAgentTotal() map[string]*AgentSalesHTTPVa
 	return nil
 }
 
-// SalesTrendHTTPValue documents the legacy date array and numeric amount representation.
+// SalesTrendHTTPValue documents the date array and numeric amount representation.
 type SalesTrendHTTPValue struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PeriodDate    []int32                `protobuf:"varint,1,rep,packed,name=period_date,json=periodDate,proto3" json:"period_date,omitempty"`
@@ -805,7 +805,7 @@ func (x *SalesTrendHTTPValue) GetPremiumAmount() string {
 	return ""
 }
 
-// SalesTrendsHTTPResponse is documentation-only; RPC dates and amounts remain exact strings.
+// SalesTrendsHTTPResponse is documentation-only; RPC dates and two-digit amounts are strings.
 type SalesTrendsHTTPResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PeriodSales   []*SalesTrendHTTPValue `protobuf:"bytes,1,rep,name=period_sales,json=periodSales,proto3" json:"period_sales,omitempty"`
@@ -928,13 +928,13 @@ const file_dashboard_v1_dashboard_service_proto_rawDesc = "" +
 	"\x0epolicies_count\x18\x03 \x01(\x03B\x0f\x92A\f\x9a\x02\x01\x03\xa2\x02\x05int64R\rpoliciesCount\x12.\n" +
 	"\x0epremium_amount\x18\x04 \x01(\tB\a\x92A\x04\x9a\x02\x01\x05R\rpremiumAmount\"_\n" +
 	"\x17SalesTrendsHTTPResponse\x12D\n" +
-	"\fperiod_sales\x18\x01 \x03(\v2!.dashboard.v1.SalesTrendHTTPValueR\vperiodSales2\xe8 \n" +
-	"\x10DashboardService\x12\x84\v\n" +
-	"\rGetTotalSales\x12\".dashboard.v1.GetTotalSalesRequest\x1a#.dashboard.v1.GetTotalSalesResponse\"\xa9\n" +
-	"\x92A\x85\n" +
-	"2\x10application/json:\x10application/jsonJ\xf5\x01\n" +
-	"\x03200\x12\xed\x01\n" +
-	"(The legacy numeric total-sales envelope.\x12(\n" +
+	"\fperiod_sales\x18\x01 \x03(\v2!.dashboard.v1.SalesTrendHTTPValueR\vperiodSales2\xd4 \n" +
+	"\x10DashboardService\x12\xfd\n" +
+	"\n" +
+	"\rGetTotalSales\x12\".dashboard.v1.GetTotalSalesRequest\x1a#.dashboard.v1.GetTotalSalesResponse\"\xa2\n" +
+	"\x92A\xfe\t2\x10application/json:\x10application/jsonJ\xee\x01\n" +
+	"\x03200\x12\xe6\x01\n" +
+	"!The numeric total-sales envelope.\x12(\n" +
 	"&\x1a$.dashboard.v1.TotalSalesHTTPResponse\"\x96\x01\n" +
 	"\x10application/json\x12\x81\x01{\"total\":{\"policiesCount\":5,\"premiumAmount\":5000.00},\"perProductTotal\":{\"SAFE_FARM\":{\"policiesCount\":1,\"premiumAmount\":1000.00}}}J\x81\x01\n" +
 	"\x03400\x12z\n" +
@@ -964,13 +964,13 @@ const file_dashboard_v1_dashboard_service_proto_rawDesc = "" +
 	"\x03504\x12\x83\x01\n" +
 	"\x1eThe RPC deadline was exceeded.\x12\x16\n" +
 	"\x14\x1a\x12.google.rpc.Status\"I\n" +
-	"\x10application/json\x125{\"code\":4,\"message\":\"deadline exceeded\",\"details\":[]}\x82\xd3\xe4\x93\x02\x1a:\x01*\"\x15/dashboard/totalsales\x12\xce\n" +
+	"\x10application/json\x125{\"code\":4,\"message\":\"deadline exceeded\",\"details\":[]}\x82\xd3\xe4\x93\x02\x1a:\x01*\"\x15/dashboard/totalsales\x12\xc8\n" +
 	"\n" +
-	"\rGetAgentSales\x12\".dashboard.v1.GetAgentSalesRequest\x1a#.dashboard.v1.GetAgentSalesResponse\"\xf3\t\x92A\xce\t2\x10application/json:\x10application/jsonJ\xbe\x01\n" +
-	"\x03200\x12\xb6\x01\n" +
-	",The legacy numeric per-agent sales envelope.\x12(\n" +
-	"&\x1a$.dashboard.v1.AgentSalesHTTPResponse\"\\\n" +
-	"\x10application/json\x12H{\"perAgentTotal\":{\"m.smith\":{\"policiesCount\":3,\"premiumAmount\":3000.0}}}J\x81\x01\n" +
+	"\rGetAgentSales\x12\".dashboard.v1.GetAgentSalesRequest\x1a#.dashboard.v1.GetAgentSalesResponse\"\xed\t\x92A\xc8\t2\x10application/json:\x10application/jsonJ\xb8\x01\n" +
+	"\x03200\x12\xb0\x01\n" +
+	"%The numeric per-agent sales envelope.\x12(\n" +
+	"&\x1a$.dashboard.v1.AgentSalesHTTPResponse\"]\n" +
+	"\x10application/json\x12I{\"perAgentTotal\":{\"m.smith\":{\"policiesCount\":3,\"premiumAmount\":3000.00}}}J\x81\x01\n" +
 	"\x03400\x12z\n" +
 	"\x17The request is invalid.\x12\x16\n" +
 	"\x14\x1a\x12.google.rpc.Status\"G\n" +
@@ -998,12 +998,12 @@ const file_dashboard_v1_dashboard_service_proto_rawDesc = "" +
 	"\x03504\x12\x83\x01\n" +
 	"\x1eThe RPC deadline was exceeded.\x12\x16\n" +
 	"\x14\x1a\x12.google.rpc.Status\"I\n" +
-	"\x10application/json\x125{\"code\":4,\"message\":\"deadline exceeded\",\"details\":[]}\x82\xd3\xe4\x93\x02\x1b:\x01*\"\x16/dashboard/agentssales\x12\xfb\n" +
+	"\x10application/json\x125{\"code\":4,\"message\":\"deadline exceeded\",\"details\":[]}\x82\xd3\xe4\x93\x02\x1b:\x01*\"\x16/dashboard/agentssales\x12\xf4\n" +
 	"\n" +
-	"\x0eGetSalesTrends\x12#.dashboard.v1.GetSalesTrendsRequest\x1a$.dashboard.v1.GetSalesTrendsResponse\"\x9d\n" +
-	"\x92A\xfd\t2\x10application/json:\x10application/jsonJ\xed\x01\n" +
-	"\x03200\x12\xe5\x01\n" +
-	"(The legacy numeric sales-trend envelope.\x12)\n" +
+	"\x0eGetSalesTrends\x12#.dashboard.v1.GetSalesTrendsRequest\x1a$.dashboard.v1.GetSalesTrendsResponse\"\x96\n" +
+	"\x92A\xf6\t2\x10application/json:\x10application/jsonJ\xe6\x01\n" +
+	"\x03200\x12\xde\x01\n" +
+	"!The numeric sales-trend envelope.\x12)\n" +
 	"'\x1a%.dashboard.v1.SalesTrendsHTTPResponse\"\x8d\x01\n" +
 	"\x10application/json\x12y{\"periodSales\":[{\"periodDate\":[2020,2,1],\"period\":\"2020-02-01T00:00:00.000Z\",\"policiesCount\":2,\"premiumAmount\":2000.00}]}J\x81\x01\n" +
 	"\x03400\x12z\n" +
