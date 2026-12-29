@@ -3,6 +3,8 @@ package application
 import (
 	"context"
 	"errors"
+
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 var (
@@ -14,58 +16,58 @@ var (
 
 // StatementObjects owns source reads and digest-guarded object archival.
 type StatementObjects interface {
-	ReadStatement(context.Context, string) (StatementSnapshot, error)
-	ReadProcessedStatement(context.Context, string) (StatementSnapshot, error)
-	ArchiveStatement(context.Context, StatementSnapshot) error
+	ReadStatement(context.Context, string) (domain.StatementSnapshot, error)
+	ReadProcessedStatement(context.Context, string) (domain.StatementSnapshot, error)
+	ArchiveStatement(context.Context, domain.StatementSnapshot) error
 }
 
-// StatementPoster commits a fully validated source statement.
+// StatementPoster commits a fully validated source statement, as PostStatement does.
 type StatementPoster interface {
-	Post(context.Context, BankStatement) (StatementReceipt, error)
+	Execute(context.Context, domain.BankStatement) (StatementReceipt, error)
 }
 
 // StatementReceipts resumes and completes the durable receipt state machine.
 type StatementReceipts interface {
-	ResumeStatement(context.Context, StatementSnapshot) (StatementReceipt, error)
+	ResumeStatement(context.Context, domain.StatementSnapshot) (StatementReceipt, error)
 	ArchiveStatement(
 		context.Context,
 		StatementReceipt,
-		StatementSnapshot,
+		domain.StatementSnapshot,
 	) (StatementReceipt, error)
 }
 
-// StatementImports coordinates the SQL commit before recoverable object archival.
-type StatementImports struct {
+// ImportStatement coordinates the SQL commit before recoverable object archival.
+type ImportStatement struct {
 	objects  StatementObjects
 	poster   StatementPoster
 	receipts StatementReceipts
 }
 
-// NewStatementImports wires the Payment-owned statement recovery use case.
-func NewStatementImports(
+// NewImportStatement wires the Payment-owned statement recovery use case.
+func NewImportStatement(
 	objects StatementObjects,
 	poster StatementPoster,
 	receipts StatementReceipts,
-) (*StatementImports, error) {
+) (*ImportStatement, error) {
 	if objects == nil || poster == nil || receipts == nil {
-		return nil, errors.New("statement imports: all dependencies are required")
+		return nil, errors.New("import statement: all dependencies are required")
 	}
-	return &StatementImports{objects: objects, poster: poster, receipts: receipts}, nil
+	return &ImportStatement{objects: objects, poster: poster, receipts: receipts}, nil
 }
 
-// Import posts one source snapshot or resumes a matching processed-only receipt.
-func (imports *StatementImports) Import(
+// Execute posts one source snapshot or resumes a matching processed-only receipt.
+func (useCase *ImportStatement) Execute(
 	ctx context.Context,
 	sourceName string,
 ) (StatementReceipt, error) {
-	if !ValidStatementSourceName(sourceName) {
+	if !domain.ValidStatementSourceName(sourceName) {
 		return StatementReceipt{}, ErrStatementInvalid
 	}
-	snapshot, err := imports.objects.ReadStatement(ctx, sourceName)
+	snapshot, err := useCase.objects.ReadStatement(ctx, sourceName)
 	processedOnly := false
 	if errors.Is(err, ErrStatementNotFound) {
 		processedOnly = true
-		snapshot, err = imports.objects.ReadProcessedStatement(ctx, sourceName)
+		snapshot, err = useCase.objects.ReadProcessedStatement(ctx, sourceName)
 	}
 	if err != nil {
 		return StatementReceipt{}, err
@@ -78,9 +80,9 @@ func (imports *StatementImports) Import(
 
 	var receipt StatementReceipt
 	if processedOnly {
-		receipt, err = imports.receipts.ResumeStatement(ctx, snapshot)
+		receipt, err = useCase.receipts.ResumeStatement(ctx, snapshot)
 	} else {
-		receipt, err = imports.poster.Post(ctx, statement)
+		receipt, err = useCase.poster.Execute(ctx, statement)
 	}
 	if err != nil || receipt.State == StatementReview ||
 		(processedOnly && receipt.State == StatementArchived) {
@@ -89,8 +91,8 @@ func (imports *StatementImports) Import(
 	if receipt.State != StatementPosted && receipt.State != StatementArchived {
 		return StatementReceipt{}, ErrStatementConflict
 	}
-	if err := imports.objects.ArchiveStatement(ctx, snapshot); err != nil {
+	if err := useCase.objects.ArchiveStatement(ctx, snapshot); err != nil {
 		return receipt, err
 	}
-	return imports.receipts.ArchiveStatement(ctx, receipt, snapshot)
+	return useCase.receipts.ArchiveStatement(ctx, receipt, snapshot)
 }

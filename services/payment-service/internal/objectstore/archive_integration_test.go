@@ -15,6 +15,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/config"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/objectstore"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/testing/miniofixture"
@@ -61,13 +62,13 @@ INSERT INTO public.policy_account (
 		putArchiveObject(t, ctx, objects.Client, key, content)
 		interrupted := &archiveFault{
 			objects: bucket,
-			before:  func(application.StatementSnapshot) {},
+			before:  func(domain.StatementSnapshot) {},
 		}
 		imports := archiveImports(t, receipts, interrupted, time.Date(
 			2018, time.August, 2, 23, 59, 0, 0, time.UTC,
 		))
 
-		receipt, err := imports.Import(ctx, key)
+		receipt, err := imports.Execute(ctx, key)
 		if !errors.Is(err, errArchiveInterrupted) ||
 			receipt.State != application.StatementPosted {
 			t.Fatalf("interrupted import = (%+v, %v)", receipt, err)
@@ -79,7 +80,7 @@ INSERT INTO public.policy_account (
 		imports = archiveImports(t, receipts, bucket, time.Date(
 			2018, time.August, 3, 0, 1, 0, 0, time.UTC,
 		))
-		receipt, err = imports.Import(ctx, key)
+		receipt, err = imports.Execute(ctx, key)
 		if err != nil || receipt.State != application.StatementArchived {
 			t.Fatalf("resumed import = (%+v, %v)", receipt, err)
 		}
@@ -94,7 +95,7 @@ INSERT INTO public.policy_account (
 		putArchiveObject(t, ctx, objects.Client, key, content)
 		interrupted := &archiveFault{
 			objects: bucket,
-			before: func(snapshot application.StatementSnapshot) {
+			before: func(snapshot domain.StatementSnapshot) {
 				putArchiveObject(
 					t,
 					ctx,
@@ -110,7 +111,7 @@ INSERT INTO public.policy_account (
 			receipts,
 			interrupted,
 			time.Now(),
-		).Import(ctx, key)
+		).Execute(ctx, key)
 		if !errors.Is(err, errArchiveInterrupted) ||
 			receipt.State != application.StatementPosted {
 			t.Fatalf("copy interruption = (%+v, %v)", receipt, err)
@@ -118,7 +119,7 @@ INSERT INTO public.policy_account (
 		assertArchiveObject(t, ctx, objects.Client, key, content)
 		assertArchiveObject(t, ctx, objects.Client, processedArchiveName(key), content)
 
-		receipt, err = archiveImports(t, receipts, bucket, time.Now()).Import(ctx, key)
+		receipt, err = archiveImports(t, receipts, bucket, time.Now()).Execute(ctx, key)
 		if err != nil || receipt.State != application.StatementArchived {
 			t.Fatalf("copy retry = (%+v, %v)", receipt, err)
 		}
@@ -136,7 +137,7 @@ INSERT INTO public.policy_account (
 			receipts,
 			interrupted,
 			time.Now(),
-		).Import(ctx, key)
+		).Execute(ctx, key)
 		if !errors.Is(err, errArchiveInterrupted) ||
 			receipt.State != application.StatementPosted {
 			t.Fatalf("delete interruption = (%+v, %v)", receipt, err)
@@ -145,7 +146,7 @@ INSERT INTO public.policy_account (
 		assertArchiveObjectMissing(t, ctx, objects.Client, key)
 		assertArchiveObject(t, ctx, objects.Client, processedArchiveName(key), content)
 
-		receipt, err = archiveImports(t, receipts, bucket, time.Now()).Import(ctx, key)
+		receipt, err = archiveImports(t, receipts, bucket, time.Now()).Execute(ctx, key)
 		if err != nil || receipt.State != application.StatementArchived {
 			t.Fatalf("processed-only retry = (%+v, %v)", receipt, err)
 		}
@@ -173,7 +174,7 @@ INSERT INTO public.policy_account (
 			receipts,
 			tracingObjects,
 			time.Now(),
-		).Import(ctx, key)
+		).Execute(ctx, key)
 		if !errors.Is(err, application.ErrStatementConflict) ||
 			receipt.State != application.StatementPosted {
 			t.Fatalf("source replacement = (%+v, %v)", receipt, err)
@@ -181,7 +182,7 @@ INSERT INTO public.policy_account (
 		assertArchiveObject(t, ctx, objects.Client, key, changed)
 		assertArchiveObject(t, ctx, objects.Client, processedArchiveName(key), accepted)
 
-		receipt, err = archiveImports(t, receipts, bucket, time.Now()).Import(ctx, key)
+		receipt, err = archiveImports(t, receipts, bucket, time.Now()).Execute(ctx, key)
 		if err != nil || receipt.State != application.StatementReview {
 			t.Fatalf("changed source retry = (%+v, %v)", receipt, err)
 		}
@@ -217,7 +218,7 @@ INSERT INTO public.policy_account (
 			receipts,
 			tracingObjects,
 			time.Now(),
-		).Import(ctx, key)
+		).Execute(ctx, key)
 		if !errors.Is(err, application.ErrStatementConflict) ||
 			receipt.State != application.StatementPosted {
 			t.Fatalf("processed conflict = (%+v, %v)", receipt, err)
@@ -225,7 +226,7 @@ INSERT INTO public.policy_account (
 		assertArchiveObject(t, ctx, objects.Client, key, accepted)
 		assertArchiveObject(t, ctx, objects.Client, processedArchiveName(key), conflict)
 
-		_, err = archiveImports(t, receipts, bucket, time.Now()).Import(ctx, key)
+		_, err = archiveImports(t, receipts, bucket, time.Now()).Execute(ctx, key)
 		if !errors.Is(err, application.ErrStatementConflict) {
 			t.Fatalf("processed conflict retry = %v", err)
 		}
@@ -240,7 +241,7 @@ INSERT INTO public.policy_account (
 		putArchiveObject(t, ctx, objects.Client, key, content)
 		installArchiveCommitFailure(t, ctx, database, key)
 
-		receipt, err := archiveImports(t, receipts, bucket, time.Now()).Import(ctx, key)
+		receipt, err := archiveImports(t, receipts, bucket, time.Now()).Execute(ctx, key)
 		removeArchiveCommitFailure(t, ctx, database)
 		if err == nil || receipt != (application.StatementReceipt{}) {
 			t.Fatalf("failed SQL import = (%+v, %v)", receipt, err)
@@ -275,13 +276,13 @@ func archiveImports(
 	receipts *postgres.Store,
 	objects application.StatementObjects,
 	now time.Time,
-) *application.StatementImports {
+) *application.ImportStatement {
 	t.Helper()
-	postings, err := application.NewStatementPostings(receipts, func() time.Time { return now })
+	postings, err := application.NewPostStatement(receipts, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	imports, err := application.NewStatementImports(objects, postings, receipts)
+	imports, err := application.NewImportStatement(objects, postings, receipts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,27 +409,27 @@ DROP FUNCTION public.reject_archive_statement_commit();`)
 
 type archiveFault struct {
 	objects application.StatementObjects
-	before  func(application.StatementSnapshot)
+	before  func(domain.StatementSnapshot)
 	after   bool
 }
 
 func (fault *archiveFault) ReadStatement(
 	ctx context.Context,
 	key string,
-) (application.StatementSnapshot, error) {
+) (domain.StatementSnapshot, error) {
 	return fault.objects.ReadStatement(ctx, key)
 }
 
 func (fault *archiveFault) ReadProcessedStatement(
 	ctx context.Context,
 	key string,
-) (application.StatementSnapshot, error) {
+) (domain.StatementSnapshot, error) {
 	return fault.objects.ReadProcessedStatement(ctx, key)
 }
 
 func (fault *archiveFault) ArchiveStatement(
 	ctx context.Context,
-	snapshot application.StatementSnapshot,
+	snapshot domain.StatementSnapshot,
 ) error {
 	if fault.before != nil {
 		fault.before(snapshot)
@@ -451,20 +452,20 @@ type archiveMutation struct {
 func (mutation *archiveMutation) ReadStatement(
 	ctx context.Context,
 	key string,
-) (application.StatementSnapshot, error) {
+) (domain.StatementSnapshot, error) {
 	return mutation.objects.ReadStatement(ctx, key)
 }
 
 func (mutation *archiveMutation) ReadProcessedStatement(
 	ctx context.Context,
 	key string,
-) (application.StatementSnapshot, error) {
+) (domain.StatementSnapshot, error) {
 	return mutation.objects.ReadProcessedStatement(ctx, key)
 }
 
 func (mutation *archiveMutation) ArchiveStatement(
 	ctx context.Context,
-	snapshot application.StatementSnapshot,
+	snapshot domain.StatementSnapshot,
 ) error {
 	if mutation.before != nil {
 		mutation.before()

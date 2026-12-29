@@ -26,6 +26,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/config"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 func TestReader_CheckReadAccess_EmptyBucketSucceedsWithBoundedList(t *testing.T) {
@@ -585,9 +586,9 @@ func (fake *archiveMinIO) setObject(key string, content []byte) {
 	fake.objects[key] = append([]byte(nil), content...)
 }
 
-func statementSnapshot(source string, content []byte) application.StatementSnapshot {
+func statementSnapshot(source string, content []byte) domain.StatementSnapshot {
 	digest := sha256.Sum256(content)
-	return application.StatementSnapshot{
+	return domain.StatementSnapshot{
 		SourceName: source,
 		SHA256:     fmt.Sprintf("%x", digest),
 		Content:    append([]byte(nil), content...),

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/testing/postgresfixture"
 )
@@ -38,7 +39,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	postings, err := application.NewStatementPostings(store, func() time.Time {
+	postings, err := application.NewPostStatement(store, func() time.Time {
 		return time.Date(2018, time.August, 2, 12, 0, 0, 0, time.UTC)
 	})
 	if err != nil {
@@ -49,7 +50,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 		"1,A,2018-08-01,"+knownAccount+",10.21\r\n")
 
 	// when
-	oneReceipt, err := postings.Post(ctx, one)
+	oneReceipt, err := postings.Execute(ctx, one)
 	// then
 	if err != nil || oneReceipt.State != application.StatementPosted {
 		t.Fatalf("post known statement = (%+v, %v)", oneReceipt, err)
@@ -59,7 +60,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 
 	t.Run("matching replay resumes without another credit", func(t *testing.T) {
 		// when
-		replayed, err := postings.Post(ctx, one)
+		replayed, err := postings.Execute(ctx, one)
 
 		// then
 		if err != nil || replayed != oneReceipt {
@@ -75,7 +76,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 		statement := parsedStatement(t, "bankStatements_2018_8_3.csv", row+row)
 
 		// when
-		receipt, err := postings.Post(ctx, statement)
+		receipt, err := postings.Execute(ctx, statement)
 
 		// then
 		if err != nil || receipt.State != application.StatementPosted {
@@ -92,7 +93,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 				"4,A,2018-08-01,SYN-ACCOUNT-UNKNOWN,99.25\r\n")
 
 		// when
-		receipt, err := postings.Post(ctx, statement)
+		receipt, err := postings.Execute(ctx, statement)
 
 		// then
 		if err != nil || receipt.State != application.StatementReview {
@@ -108,7 +109,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 			"1,A,2018-08-01,"+knownAccount+",10.22\r\n")
 
 		// when
-		receipt, err := postings.Post(ctx, changed)
+		receipt, err := postings.Execute(ctx, changed)
 
 		// then
 		if err != nil || receipt.State != application.StatementReview {
@@ -127,7 +128,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 		installCommitFailure(t, ctx, fixture)
 
 		// when
-		failedReceipt, err := postings.Post(ctx, statement)
+		failedReceipt, err := postings.Execute(ctx, statement)
 		removeCommitFailure(t, ctx, fixture)
 
 		// then
@@ -141,7 +142,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 		if receipts != 0 || entries != 0 {
 			t.Fatalf("failed commit left receipts=%d entries=%d", receipts, entries)
 		}
-		if receipt, retryErr := postings.Post(ctx, statement); retryErr != nil ||
+		if receipt, retryErr := postings.Execute(ctx, statement); retryErr != nil ||
 			receipt.State != application.StatementPosted {
 			t.Fatalf("retry after commit failure = (%+v, %v)", receipt, retryErr)
 		}
@@ -152,7 +153,7 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 		// given
 		statement := parsedStatement(t, "bankStatements_2018_8_6.csv",
 			"6,A,2018-08-01,"+knownAccount+",10.21\r\n")
-		posted, err := postings.Post(ctx, statement)
+		posted, err := postings.Execute(ctx, statement)
 		if err != nil || posted.State != application.StatementPosted {
 			t.Fatalf("post recovery statement = (%+v, %v)", posted, err)
 		}
@@ -214,13 +215,13 @@ func TestRun_PaymentStatementPosting(t *testing.T) {
 	})
 }
 
-func parsedStatement(t *testing.T, sourceName, rows string) application.BankStatement {
+func parsedStatement(t *testing.T, sourceName, rows string) domain.BankStatement {
 	t.Helper()
 	content := []byte(
 		"TransactionId,TransactionType,AccountingDate,AccountNumber,Amount\r\n" + rows,
 	)
 	digest := sha256.Sum256(content)
-	statement, err := application.ParseBankStatement(application.StatementSnapshot{
+	statement, err := application.ParseBankStatement(domain.StatementSnapshot{
 		SourceName: sourceName,
 		SHA256:     fmt.Sprintf("%x", digest),
 		Content:    content,
@@ -252,7 +253,7 @@ func assertReceiptFacts(
 	t *testing.T,
 	ctx context.Context,
 	fixture *postgresfixture.Fixture,
-	statement application.BankStatement,
+	statement domain.BankStatement,
 	wantState string,
 	wantEntries int,
 	wantAmount string,
@@ -293,16 +294,19 @@ func assertDatedBalance(
 ) {
 	t.Helper()
 	businessTime := time.Date(2018, time.July, 31, 23, 0, 0, 0, time.UTC)
-	reads, err := application.NewAccountReads(store, func() time.Time { return businessTime })
+	getAccountBalance, err := application.NewGetAccountBalance(
+		store,
+		func() time.Time { return businessTime },
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := reads.Balance(ctx, accountNumber)
+	before, err := getAccountBalance.Execute(ctx, accountNumber)
 	if err != nil || before.Balance != wantBefore {
 		t.Fatalf("balance before effective date = (%+v, %v)", before, err)
 	}
 	businessTime = time.Date(2018, time.August, 1, 23, 0, 0, 0, time.UTC)
-	effective, err := reads.Balance(ctx, accountNumber)
+	effective, err := getAccountBalance.Execute(ctx, accountNumber)
 	if err != nil || effective.Balance != wantEffective {
 		t.Fatalf("balance on effective date = (%+v, %v)", effective, err)
 	}

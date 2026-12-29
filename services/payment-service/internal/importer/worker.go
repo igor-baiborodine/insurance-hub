@@ -37,10 +37,8 @@ type PostedSourceReader interface {
 	PostedStatementSources(context.Context) ([]string, error)
 }
 
-// StatementImporter posts or resumes one logical statement source.
-type StatementImporter interface {
-	Import(context.Context, string) (application.StatementReceipt, error)
-}
+// ImportStatement invokes the application use case without exposing scheduler types to it.
+type ImportStatement func(context.Context, string) (application.StatementReceipt, error)
 
 // Observe starts one bounded statement-import tick observation.
 type Observe func(context.Context) (context.Context, func(context.Context, Outcome, error))
@@ -55,14 +53,14 @@ type Settings struct {
 
 // Worker serializes immediate and scheduled statement-import ticks.
 type Worker struct {
-	catalog  SourceCatalog
-	posted   PostedSourceReader
-	imports  StatementImporter
-	interval time.Duration
-	now      func() time.Time
-	observe  Observe
-	ticks    <-chan time.Time
-	state    atomic.Int32
+	catalog         SourceCatalog
+	posted          PostedSourceReader
+	importStatement ImportStatement
+	interval        time.Duration
+	now             func() time.Time
+	observe         Observe
+	ticks           <-chan time.Time
+	state           atomic.Int32
 }
 
 // NewWorker constructs one statement scheduler without starting it.
@@ -70,16 +68,16 @@ func NewWorker(
 	settings Settings,
 	catalog SourceCatalog,
 	posted PostedSourceReader,
-	imports StatementImporter,
+	importStatement ImportStatement,
 ) (*Worker, error) {
 	if settings.Interval <= 0 || settings.Now == nil || settings.Observe == nil ||
-		catalog == nil || posted == nil || imports == nil {
+		catalog == nil || posted == nil || importStatement == nil {
 		return nil, errors.New(
 			"configure statement importer: all dependencies are required",
 		)
 	}
 	worker := &Worker{
-		catalog: catalog, posted: posted, imports: imports,
+		catalog: catalog, posted: posted, importStatement: importStatement,
 		interval: settings.Interval, now: settings.Now, observe: settings.Observe,
 		ticks: settings.Ticks,
 	}
@@ -166,7 +164,7 @@ func (worker *Worker) importEligible(
 	outcome := OutcomeArchived
 	var failures []error
 	for _, sourceName := range sources {
-		receipt, importErr := worker.imports.Import(ctx, sourceName)
+		receipt, importErr := worker.importStatement(ctx, sourceName)
 		itemOutcome := classify(receipt, importErr, posted[sourceName])
 		if outcomePriority(itemOutcome) > outcomePriority(outcome) {
 			outcome = itemOutcome

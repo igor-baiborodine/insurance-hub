@@ -86,9 +86,8 @@ type consumerClient interface {
 	CloseAllowingRebalance()
 }
 
-type registrationOperation interface {
-	RegisterPolicy(context.Context, application.PolicyRegistration) error
-}
+// RegisterPolicy invokes the application use case without exposing Kafka types to it.
+type RegisterPolicy func(context.Context, application.PolicyRegistration) error
 
 type clientFactory interface {
 	newInspector(...kgo.Opt) (requestClient, error)
@@ -140,17 +139,17 @@ type Worker struct {
 
 // RegistrationWorker consumes one registration at a time and commits only handled records.
 type RegistrationWorker struct {
-	client        consumerClient
-	preflight     func(context.Context) (consumerClient, error)
-	registrations registrationOperation
-	topic         string
-	propagator    propagation.TextMapPropagator
-	observe       func(context.Context) (context.Context, func(context.Context, string, error))
-	commitFailure func(context.Context)
-	logger        *slog.Logger
-	assigned      *atomic.Bool
-	state         atomic.Int32
-	retryInitial  time.Duration
+	client         consumerClient
+	preflight      func(context.Context) (consumerClient, error)
+	registerPolicy RegisterPolicy
+	topic          string
+	propagator     propagation.TextMapPropagator
+	observe        func(context.Context) (context.Context, func(context.Context, string, error))
+	commitFailure  func(context.Context)
+	logger         *slog.Logger
+	assigned       *atomic.Bool
+	state          atomic.Int32
+	retryInitial   time.Duration
 }
 
 // NewWorker constructs the registration topic client without contacting Kafka.
@@ -195,21 +194,21 @@ func NewWorker(settings Settings) (*Worker, error) {
 // are verified.
 func NewRegistrationWorker(
 	settings RegistrationSettings,
-	registrations registrationOperation,
+	registerPolicy RegisterPolicy,
 	logger *slog.Logger,
 ) (*RegistrationWorker, error) {
-	return newRegistrationWorker(settings, registrations, logger, franzFactory{})
+	return newRegistrationWorker(settings, registerPolicy, logger, franzFactory{})
 }
 
 func newRegistrationWorker(
 	settings RegistrationSettings,
-	registrations registrationOperation,
+	registerPolicy RegisterPolicy,
 	logger *slog.Logger,
 	factory clientFactory,
 ) (*RegistrationWorker, error) {
 	if len(settings.Brokers) == 0 || settings.Group == "" ||
 		settings.Topic != policyRegistrationTopic || settings.ClientID == "" ||
-		registrations == nil || logger == nil || factory == nil {
+		registerPolicy == nil || logger == nil || factory == nil {
 		return nil, errors.New(
 			"configure Payment registration consumer: incomplete settings",
 		)
@@ -266,14 +265,14 @@ func newRegistrationWorker(
 		}),
 	)
 	worker := &RegistrationWorker{
-		registrations: registrations,
-		topic:         settings.Topic,
-		propagator:    settings.Propagator,
-		observe:       settings.Observe,
-		commitFailure: settings.CommitFailure,
-		logger:        logger,
-		assigned:      assigned,
-		retryInitial:  retryInitial,
+		registerPolicy: registerPolicy,
+		topic:          settings.Topic,
+		propagator:     settings.Propagator,
+		observe:        settings.Observe,
+		commitFailure:  settings.CommitFailure,
+		logger:         logger,
+		assigned:       assigned,
+		retryInitial:   retryInitial,
 	}
 	worker.preflight = func(ctx context.Context) (consumerClient, error) {
 		inspector, err := factory.newInspector(baseOptions...)
@@ -500,7 +499,7 @@ func (worker *RegistrationWorker) attempt(
 			worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
 		}
 	} else if !*handled {
-		if err := worker.registrations.RegisterPolicy(recordCtx, registration); err != nil {
+		if err := worker.registerPolicy(recordCtx, registration); err != nil {
 			if ctx.Err() != nil {
 				finish(recordCtx, "cancelled", ctx.Err())
 				return false

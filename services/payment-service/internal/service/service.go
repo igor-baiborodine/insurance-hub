@@ -109,19 +109,19 @@ type dependencies struct {
 	newWorker             func(paymentkafka.Settings) (kafkaDependency, error)
 	newRegistrationWorker func(
 		paymentkafka.RegistrationSettings,
-		*application.PolicyRegistrations,
+		paymentkafka.RegisterPolicy,
 		*slog.Logger,
 	) (eventWorker, error)
 	newStatementWorker func(
 		importer.Settings,
 		importer.SourceCatalog,
 		importer.PostedSourceReader,
-		importer.StatementImporter,
+		importer.ImportStatement,
 	) (eventWorker, error)
-	newAccountReads func(*postgres.Store) (transport.AccountReads, error)
+	newAccountStore func(*postgres.Store) application.AccountStore
 	listen          func(string, string) (net.Listener, error)
 	newTelemetry    func(context.Context, string, config.Telemetry) (telemetryProvider, error)
-	newGRPCServer   func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.AccountReads) (grpcServer, error)
+	newGRPCServer   func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.ListAccounts, transport.GetAccountBalance) (grpcServer, error)
 	newConnection   func(string, telemetryProvider, config.Config) (gatewayConnection, error)
 	newGateway      func(paymentv1.PaymentServiceClient, gateway.Settings) (http.Handler, error)
 	newUnavailable  func(gateway.Settings) (http.Handler, error)
@@ -146,28 +146,33 @@ func productionDependencies() dependencies {
 		},
 		newRegistrationWorker: func(
 			settings paymentkafka.RegistrationSettings,
-			registrations *application.PolicyRegistrations,
+			registerPolicy paymentkafka.RegisterPolicy,
 			logger *slog.Logger,
 		) (eventWorker, error) {
-			return paymentkafka.NewRegistrationWorker(settings, registrations, logger)
+			return paymentkafka.NewRegistrationWorker(settings, registerPolicy, logger)
 		},
 		newStatementWorker: func(
 			settings importer.Settings,
 			catalog importer.SourceCatalog,
 			posted importer.PostedSourceReader,
-			imports importer.StatementImporter,
+			importStatement importer.ImportStatement,
 		) (eventWorker, error) {
-			return importer.NewWorker(settings, catalog, posted, imports)
+			return importer.NewWorker(settings, catalog, posted, importStatement)
 		},
-		newAccountReads: func(store *postgres.Store) (transport.AccountReads, error) {
-			return application.NewAccountReads(store, time.Now)
-		},
-		listen: net.Listen,
+		newAccountStore: func(store *postgres.Store) application.AccountStore { return store },
+		listen:          net.Listen,
 		newTelemetry: func(ctx context.Context, name string, settings config.Telemetry) (telemetryProvider, error) {
 			return telemetry.New(ctx, name, settings)
 		},
-		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, reads transport.AccountReads) (grpcServer, error) {
-			return transport.NewServer(logger, tracer, propagator, settings, reads)
+		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, listAccounts transport.ListAccounts, getAccountBalance transport.GetAccountBalance) (grpcServer, error) {
+			return transport.NewServer(
+				logger,
+				tracer,
+				propagator,
+				settings,
+				listAccounts,
+				getAccountBalance,
+			)
 		},
 		newConnection:  newGatewayConnection,
 		newGateway:     gateway.NewHandler,
@@ -329,9 +334,14 @@ func run(
 	if err != nil {
 		return fail(err)
 	}
-	accountReads, err := deps.newAccountReads(runtime.store)
+	accounts := deps.newAccountStore(runtime.store)
+	listAccounts, err := application.NewListAccounts(accounts)
 	if err != nil {
-		return fail(fmt.Errorf("run service: initialize account reads: %w", err))
+		return fail(fmt.Errorf("run service: initialize list-accounts use case: %w", err))
+	}
+	getAccountBalance, err := application.NewGetAccountBalance(accounts, time.Now)
+	if err != nil {
+		return fail(fmt.Errorf("run service: initialize account-balance use case: %w", err))
 	}
 	runtime.grpcServer, err = deps.newGRPCServer(
 		logger, provider.TracerProvider(), provider.GRPCPropagator(),
@@ -341,7 +351,7 @@ func run(
 			MaxSendBytes:    settings.MaxSendBytes,
 			Observer:        observer,
 			MeterProvider:   provider.MeterProvider(),
-		}, accountReads,
+		}, listAccounts.Execute, getAccountBalance.Execute,
 	)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize gRPC transport: %w", err))
@@ -536,11 +546,15 @@ func (runtime *runningService) configureStatementWorker(
 		return err
 	}
 	store := runtime.store
-	postings, err := application.NewStatementPostings(store, time.Now)
+	postStatement, err := application.NewPostStatement(store, time.Now)
 	if err != nil {
 		return err
 	}
-	imports, err := application.NewStatementImports(runtime.objectStore, postings, store)
+	importStatement, err := application.NewImportStatement(
+		runtime.objectStore,
+		postStatement,
+		store,
+	)
 	if err != nil {
 		return err
 	}
@@ -552,7 +566,7 @@ func (runtime *runningService) configureStatementWorker(
 		},
 		runtime.objectStore,
 		store,
-		imports,
+		importStatement.Execute,
 	)
 	return err
 }
@@ -587,7 +601,7 @@ func (runtime *runningService) configureWorker(
 		runtime.kafka, err = deps.newWorker(trusted)
 		return err
 	}
-	registrations, err := application.NewPolicyRegistrations(runtime.store, time.Now)
+	registerPolicy, err := application.NewRegisterPolicy(runtime.store, time.Now)
 	if err != nil {
 		return err
 	}
@@ -599,7 +613,7 @@ func (runtime *runningService) configureWorker(
 			Observe:       observer.Start,
 			CommitFailure: observer.RecordCommitFailure,
 		},
-		registrations,
+		registerPolicy.Execute,
 		logger,
 	)
 	if err == nil {

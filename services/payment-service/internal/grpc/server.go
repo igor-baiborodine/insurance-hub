@@ -20,16 +20,17 @@ import (
 
 	paymentv1 "github.com/igor-baiborodine/insurance-hub/services/payment-service/gen/payment/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/telemetry"
 )
 
 const internalMessage = "internal error"
 
-// AccountReads is the application boundary exposed through the private Payment API.
-type AccountReads interface {
-	List(context.Context) ([]application.Account, error)
-	Balance(context.Context, string) (application.AccountBalance, error)
-}
+// ListAccounts invokes the application use case without exposing transport types to it.
+type ListAccounts func(context.Context) ([]domain.Account, error)
+
+// GetAccountBalance invokes the application use case without exposing transport types to it.
+type GetAccountBalance func(context.Context, string) (domain.AccountBalance, error)
 
 type Settings struct {
 	RequestTimeout  time.Duration
@@ -45,7 +46,8 @@ func NewServer(
 	tracerProvider trace.TracerProvider,
 	propagator propagation.TextMapPropagator,
 	settings Settings,
-	reads AccountReads,
+	listAccounts ListAccounts,
+	getAccountBalance GetAccountBalance,
 ) (*grpcgo.Server, error) {
 	if logger == nil {
 		return nil, errors.New("create gRPC server: logger is required")
@@ -56,8 +58,11 @@ func NewServer(
 	if propagator == nil {
 		return nil, errors.New("create gRPC server: propagator is required")
 	}
-	if reads == nil {
-		return nil, errors.New("create gRPC server: account reads are required")
+	if listAccounts == nil {
+		return nil, errors.New("create gRPC server: list-accounts handler is required")
+	}
+	if getAccountBalance == nil {
+		return nil, errors.New("create gRPC server: account-balance handler is required")
 	}
 
 	if settings.RequestTimeout <= 0 || settings.MaxReceiveBytes <= 0 ||
@@ -102,18 +107,20 @@ func NewServer(
 		grpcgo.UnaryInterceptor(validationInterceptor(logger, validator)),
 	)
 	paymentv1.RegisterPaymentServiceServer(server, &paymentServer{
-		logger:         logger,
-		requestTimeout: settings.RequestTimeout,
-		reads:          reads,
+		logger:            logger,
+		requestTimeout:    settings.RequestTimeout,
+		listAccounts:      listAccounts,
+		getAccountBalance: getAccountBalance,
 	})
 	return server, nil
 }
 
 type paymentServer struct {
 	paymentv1.UnimplementedPaymentServiceServer
-	logger         *slog.Logger
-	requestTimeout time.Duration
-	reads          AccountReads
+	logger            *slog.Logger
+	requestTimeout    time.Duration
+	listAccounts      ListAccounts
+	getAccountBalance GetAccountBalance
 }
 
 func (server *paymentServer) ListAccounts(
@@ -122,7 +129,7 @@ func (server *paymentServer) ListAccounts(
 ) (*paymentv1.ListAccountsResponse, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, server.requestTimeout)
 	defer cancel()
-	accounts, err := server.reads.List(requestCtx)
+	accounts, err := server.listAccounts(requestCtx)
 	if err == nil {
 		err = requestCtx.Err()
 	}
@@ -146,7 +153,7 @@ func (server *paymentServer) GetAccountBalance(
 ) (*paymentv1.GetAccountBalanceResponse, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, server.requestTimeout)
 	defer cancel()
-	account, err := server.reads.Balance(requestCtx, request.GetAccountNumber())
+	account, err := server.getAccountBalance(requestCtx, request.GetAccountNumber())
 	if err == nil {
 		err = requestCtx.Err()
 	}
@@ -166,7 +173,7 @@ func (server *paymentServer) GetAccountBalance(
 	}}, nil
 }
 
-func accountMessage(account application.Account) *paymentv1.Account {
+func accountMessage(account domain.Account) *paymentv1.Account {
 	return &paymentv1.Account{
 		PolicyAccountNumber: account.PolicyAccountNumber,
 		PolicyNumber:        account.PolicyNumber,

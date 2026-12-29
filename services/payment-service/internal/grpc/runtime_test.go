@@ -23,6 +23,7 @@ import (
 
 	paymentv1 "github.com/igor-baiborodine/insurance-hub/services/payment-service/gen/payment/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	transport "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/grpc"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/telemetry"
 )
@@ -40,7 +41,7 @@ func TestServer_FinalStatusMetricsAndSafeCompletion(t *testing.T) {
 			operation: "list_accounts",
 			outcome:   "success",
 			status:    "OK",
-			reads: &fakeAccountReads{accounts: []application.Account{
+			reads: &fakeAccountReads{accounts: []domain.Account{
 				{
 					PolicyAccountNumber: "private-account",
 					PolicyNumber:        "private-policy",
@@ -68,8 +69,8 @@ func TestServer_FinalStatusMetricsAndSafeCompletion(t *testing.T) {
 			operation: "get_account_balance",
 			outcome:   "success",
 			status:    "OK",
-			reads: &fakeAccountReads{balance: application.AccountBalance{
-				Account: application.Account{
+			reads: &fakeAccountReads{balance: domain.AccountBalance{
+				Account: domain.Account{
 					PolicyAccountNumber: "private-account",
 					PolicyNumber:        "private-policy",
 				},
@@ -217,7 +218,7 @@ func assertRuntimeMetric(
 func runtimeClient(
 	t *testing.T,
 	settings transport.Settings,
-	reads transport.AccountReads,
+	reads *fakeAccountReads,
 	logs *bytes.Buffer,
 ) (paymentv1.PaymentServiceClient, func()) {
 	t.Helper()
@@ -230,7 +231,8 @@ func runtimeClient(
 		noop.NewTracerProvider(),
 		propagation.TraceContext{},
 		settings,
-		reads,
+		reads.List,
+		reads.Balance,
 	)
 	if err != nil {
 		_ = listener.Close()

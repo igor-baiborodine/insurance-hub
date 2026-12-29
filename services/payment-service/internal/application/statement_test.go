@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 func TestParseBankStatement_PreservesKnownCreditAndEqualRows(t *testing.T) {
@@ -12,7 +14,7 @@ func TestParseBankStatement_PreservesKnownCreditAndEqualRows(t *testing.T) {
 	content := "TransactionId,TransactionType,AccountingDate,AccountNumber,Amount\r\n" +
 		"\"known,credit\",A,2018-08-01,231232132131,10.21\r\n" +
 		"2,A,2018-08-01,231232132131,10.21\r\n"
-	snapshot := StatementSnapshot{
+	snapshot := domain.StatementSnapshot{
 		SourceName: "bankStatements_2018_8_2.csv",
 		SHA256:     strings.Repeat("a", 64),
 		Content:    []byte(content),
@@ -41,36 +43,6 @@ func TestParseBankStatement_PreservesKnownCreditAndEqualRows(t *testing.T) {
 	}
 }
 
-func TestStatementSourceName_RoundTripsValidUTCDate(t *testing.T) {
-	// given
-	businessDate := time.Date(
-		2018,
-		time.August,
-		2,
-		23,
-		30,
-		0,
-		0,
-		time.FixedZone("west", -4*60*60),
-	)
-
-	// when
-	name := StatementSourceName(businessDate)
-	parsed, valid := StatementSourceDate(name)
-
-	// then
-	if name != "bankStatements_2018_8_3.csv" || !valid ||
-		!parsed.Equal(time.Date(2018, time.August, 3, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("statement source = (%q, %v, %t)", name, parsed, valid)
-	}
-}
-
-func TestStatementSourceDate_RejectsInvalidCalendarDate(t *testing.T) {
-	if _, valid := StatementSourceDate("bankStatements_2026_2_29.csv"); valid {
-		t.Fatal("invalid calendar date accepted")
-	}
-}
-
 func TestParseBankStatement_RejectsWholeInvalidFileWithoutExposingRows(t *testing.T) {
 	// given
 	header := "TransactionId,TransactionType,AccountingDate,AccountNumber,Amount\r\n"
@@ -92,7 +64,7 @@ func TestParseBankStatement_RejectsWholeInvalidFileWithoutExposingRows(t *testin
 		t.Run(test.name, func(t *testing.T) {
 			// when
 			statement, err := ParseBankStatement(
-				StatementSnapshot{Content: []byte(test.content)},
+				domain.StatementSnapshot{Content: []byte(test.content)},
 			)
 
 			// then

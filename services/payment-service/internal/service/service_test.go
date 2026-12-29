@@ -39,8 +39,8 @@ import (
 	paymentv1 "github.com/igor-baiborodine/insurance-hub/services/payment-service/gen/payment/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/config"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/gateway"
-	transport "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/grpc"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/importer"
 	paymentkafka "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/kafka"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/objectstore"
@@ -62,10 +62,10 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 	handlerStarted := make(chan struct{})
 	releaseHandler := make(chan struct{})
 	metadataSeen := make(chan metadata.MD, 4)
-	reads := &fakeAccountReads{
-		accounts: []application.Account{},
-		balance: application.AccountBalance{
-			Account: application.Account{
+	reads := &fakeAccountStore{
+		accounts: []domain.Account{},
+		balance: domain.AccountBalance{
+			Account: domain.Account{
 				PolicyAccountNumber: "drain-account",
 				PolicyNumber:        "policy-1",
 				Created:             time.UnixMilli(1704067200000),
@@ -77,7 +77,7 @@ func TestRun_ProductionCompositionServesBothTransportsAndDrainsHTTPFirst(t *test
 		handlerStarted: handlerStarted,
 		releaseHandler: releaseHandler,
 	}
-	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) { return reads, nil }
+	deps.newAccountStore = func(*postgres.Store) application.AccountStore { return reads }
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
 	var logs bytes.Buffer
@@ -246,7 +246,7 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 	var workerSettings paymentkafka.RegistrationSettings
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
-		_ *application.PolicyRegistrations,
+		_ paymentkafka.RegisterPolicy,
 		_ *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
@@ -256,7 +256,7 @@ func TestRun_ProductionCompositionJoinsDependenciesToReadinessButNotLiveness(t *
 		importer.Settings,
 		importer.SourceCatalog,
 		importer.PostedSourceReader,
-		importer.StatementImporter,
+		importer.ImportStatement,
 	) (eventWorker, error) {
 		return statementWorker, nil
 	}
@@ -378,12 +378,12 @@ func TestRun_ConsumingModeStartsAndStopsRegistrationWorkerBeforePool(t *testing.
 	}
 	deps.newRegistrationWorker = func(
 		settings paymentkafka.RegistrationSettings,
-		registrations *application.PolicyRegistrations,
+		registerPolicy paymentkafka.RegisterPolicy,
 		logger *slog.Logger,
 	) (eventWorker, error) {
 		workerSettings = settings
 		workerLogger = logger
-		if registrations == nil {
+		if registerPolicy == nil {
 			t.Fatal("consuming mode omitted the registration use case")
 		}
 		return worker, nil
@@ -450,7 +450,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 	deps := testDependencies()
 	deps.newRegistrationWorker = func(
 		paymentkafka.RegistrationSettings,
-		*application.PolicyRegistrations,
+		paymentkafka.RegisterPolicy,
 		*slog.Logger,
 	) (eventWorker, error) {
 		return worker, nil
@@ -519,10 +519,10 @@ func TestRun_StatementModeStartsAndStopsImporterBeforeSharedClients(t *testing.T
 		settings importer.Settings,
 		catalog importer.SourceCatalog,
 		posted importer.PostedSourceReader,
-		imports importer.StatementImporter,
+		importStatement importer.ImportStatement,
 	) (eventWorker, error) {
 		workerSettings = settings
-		if catalog == nil || posted == nil || imports == nil {
+		if catalog == nil || posted == nil || importStatement == nil {
 			t.Fatal("statement importer omitted a composed dependency")
 		}
 		return worker, nil
@@ -912,16 +912,16 @@ func TestRun_PropagatesServiceDeadlineAndCallerCancellationThroughRPC(t *testing
 	}
 	started := make(chan string, 2)
 	finished := make(chan error, 2)
-	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
-		return &fakeAccountReads{balanceFunc: func(
+	deps.newAccountStore = func(*postgres.Store) application.AccountStore {
+		return &fakeAccountStore{balanceFunc: func(
 			ctx context.Context,
 			accountNumber string,
-		) (application.AccountBalance, error) {
+		) (domain.AccountBalance, error) {
 			started <- accountNumber
 			<-ctx.Done()
 			finished <- ctx.Err()
-			return application.AccountBalance{}, ctx.Err()
-		}}, nil
+			return domain.AccountBalance{}, ctx.Err()
+		}}
 	}
 	ctx, cancelService := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
@@ -1010,11 +1010,11 @@ func TestRun_EnforcesGatewayClientReceiveLimit(t *testing.T) {
 	settings := testConfig(t)
 	settings.MaxSendBytes = 1
 	deps := testDependencies()
-	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
-		return &fakeAccountReads{accounts: []application.Account{{
+	deps.newAccountStore = func(*postgres.Store) application.AccountStore {
+		return &fakeAccountStore{accounts: []domain.Account{{
 			PolicyAccountNumber: "payment-1",
 			PolicyNumber:        "policy-1",
-		}}}, nil
+		}}}
 	}
 	addresses := make(chan string, 3)
 	deps.listen = func(network, address string) (net.Listener, error) {
@@ -1062,8 +1062,8 @@ func TestRun_HTTPToRPCFailureTelemetryExcludesPrivateMarker(t *testing.T) {
 	deps.newTelemetry = func(context.Context, string, config.Telemetry) (telemetryProvider, error) {
 		return provider, nil
 	}
-	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
-		return &fakeAccountReads{err: errors.New(marker)}, nil
+	deps.newAccountStore = func(*postgres.Store) application.AccountStore {
+		return &fakeAccountStore{err: errors.New(marker)}
 	}
 	addresses := make(chan string, 3)
 	deps.listen = func(network, address string) (net.Listener, error) {
@@ -1131,15 +1131,15 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	}
 	started := make(chan struct{})
 	release := make(chan struct{})
-	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
-		return &fakeAccountReads{balanceFunc: func(
+	deps.newAccountStore = func(*postgres.Store) application.AccountStore {
+		return &fakeAccountStore{balanceFunc: func(
 			context.Context,
 			string,
-		) (application.AccountBalance, error) {
+		) (domain.AccountBalance, error) {
 			close(started)
 			<-release
-			return application.AccountBalance{}, nil
-		}}, nil
+			return domain.AccountBalance{}, nil
+		}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runResult := make(chan error, 1)
@@ -1299,30 +1299,30 @@ func testDependencies() dependencies {
 	}
 	deps.newRegistrationWorker = func(
 		paymentkafka.RegistrationSettings,
-		*application.PolicyRegistrations,
+		paymentkafka.RegisterPolicy,
 		*slog.Logger,
 	) (eventWorker, error) {
 		return &fakeEventWorker{}, nil
 	}
-	deps.newAccountReads = func(*postgres.Store) (transport.AccountReads, error) {
-		return &fakeAccountReads{accounts: []application.Account{}}, nil
+	deps.newAccountStore = func(*postgres.Store) application.AccountStore {
+		return &fakeAccountStore{accounts: []domain.Account{}}
 	}
 	return deps
 }
 
-type fakeAccountReads struct {
-	accounts       []application.Account
-	balance        application.AccountBalance
+type fakeAccountStore struct {
+	accounts       []domain.Account
+	balance        domain.AccountBalance
 	err            error
-	listFunc       func(context.Context) ([]application.Account, error)
-	balanceFunc    func(context.Context, string) (application.AccountBalance, error)
+	listFunc       func(context.Context) ([]domain.Account, error)
+	balanceFunc    func(context.Context, string) (domain.AccountBalance, error)
 	metadataSeen   chan metadata.MD
 	handlerStarted chan struct{}
 	releaseHandler chan struct{}
 	startOnce      sync.Once
 }
 
-func (reads *fakeAccountReads) List(ctx context.Context) ([]application.Account, error) {
+func (reads *fakeAccountStore) ListAccounts(ctx context.Context) ([]domain.Account, error) {
 	if reads.metadataSeen != nil {
 		md, _ := metadata.FromIncomingContext(ctx)
 		reads.metadataSeen <- md.Copy()
@@ -1333,10 +1333,11 @@ func (reads *fakeAccountReads) List(ctx context.Context) ([]application.Account,
 	return reads.accounts, reads.err
 }
 
-func (reads *fakeAccountReads) Balance(
+func (reads *fakeAccountStore) ReadAccountBalance(
 	ctx context.Context,
 	accountNumber string,
-) (application.AccountBalance, error) {
+	_ time.Time,
+) (domain.AccountBalance, error) {
 	if reads.metadataSeen != nil {
 		md, _ := metadata.FromIncomingContext(ctx)
 		reads.metadataSeen <- md.Copy()
@@ -1349,7 +1350,7 @@ func (reads *fakeAccountReads) Balance(
 		select {
 		case <-reads.releaseHandler:
 		case <-ctx.Done():
-			return application.AccountBalance{}, ctx.Err()
+			return domain.AccountBalance{}, ctx.Err()
 		}
 	}
 	return reads.balance, reads.err
@@ -1382,20 +1383,20 @@ func (dependency *fakeManagedDependency) Close() { dependency.closed.Store(true)
 func (*fakeManagedDependency) ReadStatement(
 	context.Context,
 	string,
-) (application.StatementSnapshot, error) {
-	return application.StatementSnapshot{}, application.ErrStatementNotFound
+) (domain.StatementSnapshot, error) {
+	return domain.StatementSnapshot{}, application.ErrStatementNotFound
 }
 
 func (*fakeManagedDependency) ReadProcessedStatement(
 	context.Context,
 	string,
-) (application.StatementSnapshot, error) {
-	return application.StatementSnapshot{}, application.ErrStatementNotFound
+) (domain.StatementSnapshot, error) {
+	return domain.StatementSnapshot{}, application.ErrStatementNotFound
 }
 
 func (*fakeManagedDependency) ArchiveStatement(
 	context.Context,
-	application.StatementSnapshot,
+	domain.StatementSnapshot,
 ) error {
 	return nil
 }

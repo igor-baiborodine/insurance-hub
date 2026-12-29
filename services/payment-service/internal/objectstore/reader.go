@@ -22,6 +22,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/config"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 type minioClient interface {
@@ -191,7 +192,7 @@ func (reader *Reader) DiscoverStatements(
 			continue
 		}
 		sourceName := item.Key
-		date, valid := application.StatementSourceDate(sourceName)
+		date, valid := domain.StatementSourceDate(sourceName)
 		if !valid || date.After(deadline) {
 			continue
 		}
@@ -219,9 +220,9 @@ func (reader *Reader) DiscoverStatements(
 func (reader *Reader) ReadStatement(
 	ctx context.Context,
 	key string,
-) (application.StatementSnapshot, error) {
-	if reader == nil || reader.client == nil || !application.ValidStatementSourceName(key) {
-		return application.StatementSnapshot{}, application.ErrStatementUnavailable
+) (domain.StatementSnapshot, error) {
+	if reader == nil || reader.client == nil || !domain.ValidStatementSourceName(key) {
+		return domain.StatementSnapshot{}, application.ErrStatementUnavailable
 	}
 	ctx, finish := reader.observe(ctx, "read_statement")
 	snapshot, err := reader.readObject(ctx, key, key)
@@ -233,10 +234,10 @@ func (reader *Reader) ReadStatement(
 func (reader *Reader) ReadProcessedStatement(
 	ctx context.Context,
 	sourceName string,
-) (application.StatementSnapshot, error) {
+) (domain.StatementSnapshot, error) {
 	if reader == nil || reader.client == nil ||
-		!application.ValidStatementSourceName(sourceName) {
-		return application.StatementSnapshot{}, application.ErrStatementUnavailable
+		!domain.ValidStatementSourceName(sourceName) {
+		return domain.StatementSnapshot{}, application.ErrStatementUnavailable
 	}
 	ctx, finish := reader.observe(ctx, "read_processed_statement")
 	snapshot, err := reader.readObject(ctx, processedName(sourceName), sourceName)
@@ -248,10 +249,10 @@ func (reader *Reader) readObject(
 	ctx context.Context,
 	key string,
 	sourceName string,
-) (application.StatementSnapshot, error) {
+) (domain.StatementSnapshot, error) {
 	snapshot, _, err := reader.readObjectWithVersion(ctx, key)
 	if err != nil {
-		return application.StatementSnapshot{}, err
+		return domain.StatementSnapshot{}, err
 	}
 	snapshot.SourceName = sourceName
 	return snapshot, nil
@@ -260,7 +261,7 @@ func (reader *Reader) readObject(
 // ArchiveStatement creates or verifies accepted bytes, then conditionally removes their source.
 func (reader *Reader) ArchiveStatement(
 	ctx context.Context,
-	snapshot application.StatementSnapshot,
+	snapshot domain.StatementSnapshot,
 ) (resultErr error) {
 	if reader == nil || reader.client == nil || reader.deleteAccepted == nil ||
 		!validSnapshot(snapshot) {
@@ -303,7 +304,7 @@ func callOutcome(err error) string {
 
 func (reader *Reader) ensureProcessed(
 	ctx context.Context,
-	snapshot application.StatementSnapshot,
+	snapshot domain.StatementSnapshot,
 ) error {
 	key := processedName(snapshot.SourceName)
 	processed, err := reader.readObject(ctx, key, snapshot.SourceName)
@@ -337,7 +338,7 @@ func (reader *Reader) ensureProcessed(
 
 func (reader *Reader) removeSource(
 	ctx context.Context,
-	snapshot application.StatementSnapshot,
+	snapshot domain.StatementSnapshot,
 ) error {
 	current, versionID, err := reader.readObjectWithVersion(ctx, snapshot.SourceName)
 	if errors.Is(err, application.ErrStatementNotFound) {
@@ -372,7 +373,7 @@ func (reader *Reader) removeSource(
 func (reader *Reader) readObjectWithVersion(
 	ctx context.Context,
 	key string,
-) (application.StatementSnapshot, string, error) {
+) (domain.StatementSnapshot, string, error) {
 	statCtx, cancel := context.WithTimeout(ctx, reader.fetchTimeout)
 	info, err := reader.client.StatObject(
 		statCtx,
@@ -383,21 +384,21 @@ func (reader *Reader) readObjectWithVersion(
 	if err != nil {
 		readErr := objectReadError(statCtx, err)
 		cancel()
-		return application.StatementSnapshot{}, "", readErr
+		return domain.StatementSnapshot{}, "", readErr
 	}
 	cancel()
 	if info.ETag == "" {
-		return application.StatementSnapshot{}, "", application.ErrStatementUnavailable
+		return domain.StatementSnapshot{}, "", application.ErrStatementUnavailable
 	}
 	options := minio.GetObjectOptions{}
 	if err := options.SetMatchETag(info.ETag); err != nil {
-		return application.StatementSnapshot{}, "", application.ErrStatementUnavailable
+		return domain.StatementSnapshot{}, "", application.ErrStatementUnavailable
 	}
 	getCtx, cancel := context.WithTimeout(ctx, reader.fetchTimeout)
 	defer cancel()
 	object, err := reader.client.GetObject(getCtx, reader.bucket, key, options)
 	if err != nil {
-		return application.StatementSnapshot{}, "", objectReadError(getCtx, err)
+		return domain.StatementSnapshot{}, "", objectReadError(getCtx, err)
 	}
 	defer func() { _ = object.Close() }()
 	content, err := io.ReadAll(io.LimitReader(
@@ -405,21 +406,21 @@ func (reader *Reader) readObjectWithVersion(
 		int64(reader.maximumStatementBytes)+1,
 	))
 	if err != nil {
-		return application.StatementSnapshot{}, "", objectReadError(getCtx, err)
+		return domain.StatementSnapshot{}, "", objectReadError(getCtx, err)
 	}
 	if len(content) > reader.maximumStatementBytes {
-		return application.StatementSnapshot{}, "", application.ErrStatementLimit
+		return domain.StatementSnapshot{}, "", application.ErrStatementLimit
 	}
 	digest := sha256.Sum256(content)
-	return application.StatementSnapshot{
+	return domain.StatementSnapshot{
 		SourceName: key,
 		SHA256:     fmt.Sprintf("%x", digest),
 		Content:    content,
 	}, info.VersionID, nil
 }
 
-func validSnapshot(snapshot application.StatementSnapshot) bool {
-	if !application.ValidStatementSourceName(snapshot.SourceName) ||
+func validSnapshot(snapshot domain.StatementSnapshot) bool {
+	if !domain.ValidStatementSourceName(snapshot.SourceName) ||
 		len(snapshot.SHA256) != 64 || len(snapshot.Content) == 0 {
 		return false
 	}
@@ -427,7 +428,7 @@ func validSnapshot(snapshot application.StatementSnapshot) bool {
 	return fmt.Sprintf("%x", digest) == snapshot.SHA256
 }
 
-func matchingDigest(snapshot application.StatementSnapshot, digest string) error {
+func matchingDigest(snapshot domain.StatementSnapshot, digest string) error {
 	if snapshot.SHA256 != digest {
 		return application.ErrStatementConflict
 	}

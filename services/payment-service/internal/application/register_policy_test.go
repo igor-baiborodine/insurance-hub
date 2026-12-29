@@ -12,7 +12,7 @@ var accountUUID = regexp.MustCompile(
 	`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`,
 )
 
-func TestNewPolicyRegistrations_RequiresDependencies(t *testing.T) {
+func TestNewRegisterPolicy_RequiresDependencies(t *testing.T) {
 	// given
 	store := &fakeRegistrationStore{}
 	for _, test := range []struct {
@@ -25,17 +25,17 @@ func TestNewPolicyRegistrations_RequiresDependencies(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// when
-			registrations, err := NewPolicyRegistrations(test.store, test.now)
+			registrations, err := NewRegisterPolicy(test.store, test.now)
 
 			// then
 			if registrations != nil || err == nil {
-				t.Fatalf("NewPolicyRegistrations() = (%v, %v)", registrations, err)
+				t.Fatalf("NewRegisterPolicy() = (%v, %v)", registrations, err)
 			}
 		})
 	}
 }
 
-func TestPolicyRegistrations_RegisterPolicy_AddsPaymentFacts(t *testing.T) {
+func TestRegisterPolicy_AddsPaymentFacts(t *testing.T) {
 	// given
 	store := &fakeRegistrationStore{}
 	registeredAt := time.Date(
@@ -43,7 +43,7 @@ func TestPolicyRegistrations_RegisterPolicy_AddsPaymentFacts(t *testing.T) {
 		time.FixedZone("west", -5*60*60),
 	)
 	clockCalls := 0
-	registrations, err := NewPolicyRegistrations(store, func() time.Time {
+	registrations, err := NewRegisterPolicy(store, func() time.Time {
 		clockCalls++
 		return registeredAt
 	})
@@ -56,11 +56,11 @@ func TestPolicyRegistrations_RegisterPolicy_AddsPaymentFacts(t *testing.T) {
 	}
 
 	// when
-	err = registrations.RegisterPolicy(t.Context(), input)
+	err = registrations.Execute(t.Context(), input)
 
 	// then
 	if err != nil || len(store.registrations) != 1 {
-		t.Fatalf("RegisterPolicy() = %v, stored %+v", err, store.registrations)
+		t.Fatalf("Execute() = %v, stored %+v", err, store.registrations)
 	}
 	got := store.registrations[0]
 	if got.PolicyRegistration != input || !accountUUID.MatchString(got.PolicyAccountNumber) ||
@@ -72,16 +72,16 @@ func TestPolicyRegistrations_RegisterPolicy_AddsPaymentFacts(t *testing.T) {
 	}
 }
 
-func TestPolicyRegistrations_RegisterPolicy_PreservesStoreFailure(t *testing.T) {
+func TestRegisterPolicy_PreservesStoreFailure(t *testing.T) {
 	// given
 	store := &fakeRegistrationStore{err: ErrRegistrationConflict}
-	registrations, err := NewPolicyRegistrations(store, time.Now)
+	registrations, err := NewRegisterPolicy(store, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// when
-	err = registrations.RegisterPolicy(t.Context(), PolicyRegistration{})
+	err = registrations.Execute(t.Context(), PolicyRegistration{})
 
 	// then
 	if !errors.Is(err, ErrRegistrationConflict) {
