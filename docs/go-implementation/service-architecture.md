@@ -150,7 +150,11 @@ type ListAccounts func(context.Context) ([]domain.Account, error)
   adapter-driven worker: Policy's `internal/kafka` publisher drains committed event intents
   through `application.EventIntentStore`, which `internal/postgres` satisfies. The port stays in
   `application` because it carries the application's `EventIntent` value, and it keeps the two
-  adapters from importing each other.
+  adapters from importing each other. An adapter may also declare a small interface of its own
+  for a collaborator it drives, using only core types and primitives: Payment's
+  `internal/importer` scheduler finds its work through `SourceCatalog` and `PostedSourceReader`,
+  which `internal/objectstore` and `internal/postgres` satisfy and the composition root injects,
+  so the adapters still import nothing of each other.
 - **Outbound adapters** satisfy a port implicitly and return their concrete type from their
   constructor. They map storage and external formats to core values, for example Payment's object
   store decodes the bank's CSV file into rows for `domain.NewBankStatement`.

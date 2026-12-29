@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -155,7 +154,8 @@ func (reader *Reader) CheckReadAccess(ctx context.Context) error {
 	}
 }
 
-// DiscoverStatements lists eligible source identities through the supplied UTC business date.
+// DiscoverStatements lists the source objects, skipping archived copies, and returns those the
+// domain accepts as eligible through the supplied business date.
 func (reader *Reader) DiscoverStatements(
 	ctx context.Context,
 	businessDate time.Time,
@@ -165,19 +165,9 @@ func (reader *Reader) DiscoverStatements(
 	}
 	ctx, finish := reader.observe(ctx, "list_statements")
 	defer func() { finish(ctx, callOutcome(resultErr)) }()
-	deadline := time.Date(
-		businessDate.UTC().Year(),
-		businessDate.UTC().Month(),
-		businessDate.UTC().Day(),
-		0,
-		0,
-		0,
-		0,
-		time.UTC,
-	)
 	listCtx, cancel := context.WithTimeout(ctx, reader.fetchTimeout)
 	defer cancel()
-	dates := make(map[string]time.Time)
+	var sourceNames []string
 	for item := range reader.client.ListObjects(
 		listCtx,
 		reader.bucket,
@@ -192,29 +182,12 @@ func (reader *Reader) DiscoverStatements(
 		if strings.HasPrefix(item.Key, "_processed_") {
 			continue
 		}
-		sourceName := item.Key
-		date, valid := domain.StatementSourceDate(sourceName)
-		if !valid || date.After(deadline) {
-			continue
-		}
-		dates[sourceName] = date
+		sourceNames = append(sourceNames, item.Key)
 	}
 	if err := listCtx.Err(); err != nil {
 		return nil, err
 	}
-	sources := make([]string, 0, len(dates))
-	for sourceName := range dates {
-		sources = append(sources, sourceName)
-	}
-	sort.Slice(sources, func(left, right int) bool {
-		leftDate := dates[sources[left]]
-		rightDate := dates[sources[right]]
-		if leftDate.Equal(rightDate) {
-			return sources[left] < sources[right]
-		}
-		return leftDate.Before(rightDate)
-	})
-	return sources, nil
+	return domain.EligibleStatementSources(sourceNames, businessDate), nil
 }
 
 // ReadStatement captures and hashes one bounded source object without retrying the payload read,
