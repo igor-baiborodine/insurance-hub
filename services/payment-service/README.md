@@ -436,7 +436,8 @@ primitives.
 
 In this component diagram, solid arrows show source dependencies: the importing package points at
 the package it imports. Dashed arrows show runtime calls through ports; they do not assert an
-import. Construction is described below it.
+import. The [service architecture guide](../../docs/go-implementation/service-architecture.md)
+describes the shared structure and this notation. Construction is described below the diagram.
 
 ```mermaid
 flowchart TD

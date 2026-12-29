@@ -504,18 +504,22 @@ analysis and consumer recovery.
 | `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated PolicyService registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
-| `internal/application` | `CreateOffer`, `IssuePolicy`, `GetPolicy` and `TerminatePolicy` use cases, their `ProductCatalog`, `QuoteCalculator`, `OfferStore` and `PolicyRepository` ports, and their failures. |
+| `internal/application` | `CreateOffer`, `IssuePolicy`, `GetPolicy` and `TerminatePolicy` use cases, their `ProductCatalog`, `QuoteCalculator`, `OfferStore`, `PolicyRepository` and `PolicyWrites` ports, the `EventIntentStore` outbox port, and their failures. |
 | `internal/domain` | Offer and policy values; NEW status, keyed answers, exact amounts, 30-day offer validity, latest-version selection, exact termination arithmetic and lifecycle events. |
 | `internal/providers` | Product and Pricing gRPC adapters with bounded calls and status translation. |
 | `internal/postgres` | Writer pool, readiness, aggregate reads, the transactional offer, issuance and version-append writes, and the keyed outbox record of each lifecycle event. |
+| `internal/kafka` | The optional TLS outbox publisher: drains committed event intents through `EventIntentStore` and sends each to its policy event topic. |
+| `cmd/migrate`, `internal/administration` | Initialization-Job schema migration and status against one protected target. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Policy identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Completion-log and lifecycle signal contracts; shared provider construction with local policy and metric views. |
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/policy/v1`, `gen/policy/v1`, `gen/openapiv2/policy/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 | `api/product/v1`, `api/pricing/v1`, `gen/product/v1`, `gen/pricing/v1` | Exact provider contract copies and the generated Policy-local clients. |
 
-This component diagram shows source dependencies; construction and runtime dispatch are described
-below it.
+In this component diagram, solid arrows show source dependencies: the importing package points at
+the package it imports. Dashed arrows show runtime calls through ports; they do not assert an
+import. The [service architecture guide](../../docs/go-implementation/service-architecture.md)
+describes the shared structure and this notation. Construction is described below the diagram.
 
 ```mermaid
 flowchart TD
@@ -532,6 +536,11 @@ flowchart TD
     composition --> application["internal/application"]
     composition --> providers["internal/providers"]
     composition --> postgres["internal/postgres"]
+    composition --> kafka["internal/kafka"]
+    composition --> administration["internal/administration"]
+    composition --> generated
+    migrate["cmd/migrate"] --> composition
+    kafka --> application
     application --> domain["internal/domain"]
     grpc --> application
     grpc --> domain
@@ -539,9 +548,13 @@ flowchart TD
     providers --> domain
     providers --> clients["gen/product/v1, gen/pricing/v1"]
     postgres --> domain
+    postgres --> application
     grpc --> telemetry
     grpc --> generated["gen/policy/v1"]
     gateway --> generated
+    gateway --> telemetry
+    application -.->|"catalog and quote ports"| providers
+    application -.->|"store and outbox ports"| postgres
     telemetry --> config
     telemetry --> logger["internal/logger"]
     telemetry --> sharedTelemetry

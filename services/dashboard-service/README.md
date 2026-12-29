@@ -16,8 +16,6 @@
 `dashboard-service` is the private Go Dashboard process. It exposes total-sales, agent-sales and
 sales-trends queries and optionally runs the registration worker. Local-dev and QA use the single
 ordinary `policy_stats` index, `policy-registered` topic and `dashboard-service` consumer group.
-The retained Java Dashboard source and manifests are separate legacy assets and are not used by the
-Go service workflow.
 
 The standalone module is
 `github.com/igor-baiborodine/insurance-hub/services/dashboard-service`. It resolves the published
@@ -53,27 +51,44 @@ or upstream response content.
 
 ```mermaid
 flowchart LR
-    caller["Private HTTP caller"] -.->|":8080"| gateway["internal/gateway"]
-    gateway -.->|"generated client over loopback"| listener["gRPC listener :9090"]
-    direct["Private RPC caller"] -.->|":9090"| listener
-    listener -.-> query["internal/grpc three sales reads"]
-    query --> usecase["internal/application"]
-    usecase -.-> reader["internal/elasticsearch"]
-    reader -.-> es["policy_stats"]
-    broker[("Kafka TLS")] -.-> worker["internal/kafka registration worker"]
-    worker --> projection["internal/application projection"]
-    projection -.-> writer["separate Elasticsearch writer"]
-    writer -.-> selected["selected policy_stats index"]
-    probes["Kubelet or management caller"] -.->|":8081"| health["livez and readyz"]
     entry["cmd/server"] --> composition["internal/service"]
-    composition --> gateway
-    composition -.-> listener
-    composition -.-> health
+    entry --> config["internal/config"]
+    composition --> config
+    composition --> gateway["internal/gateway"]
+    composition --> query["internal/grpc<br/>GetTotalSales, GetAgentSales, GetSalesTrends"]
+    composition --> worker["internal/kafka<br/>registration worker, ProjectPolicy"]
+    composition --> reader["internal/elasticsearch<br/>reader and writer"]
+    composition --> usecase["internal/application<br/>three sales queries and the projection"]
+    composition --> domain["internal/domain"]
     composition --> telemetry["internal/telemetry"]
+    composition --> generated["gen/dashboard/v1"]
+    gateway --> generated
+    gateway --> telemetry
+    query --> generated
+    query --> usecase
+    query --> domain
+    query --> telemetry
+    worker --> usecase
+    worker --> domain
+    reader --> usecase
+    reader --> domain
+    usecase --> domain
+    telemetry --> config
+    telemetry --> logger["internal/logger"]
+    caller["Private HTTP caller"] -.->|":8080"| gateway
+    gateway -.->|"generated client over loopback :9090"| query
+    direct["Private RPC caller"] -.->|":9090"| query
+    usecase -.->|"runtime: sales readers and projection writer ports"| reader
+    reader -.-> es[("policy_stats")]
+    broker[("Kafka TLS")] -.-> worker
+    probes["Kubelet or management caller"] -.->|":8081"| health["livez and readyz"]
+    composition -.->|"startup: listeners and probes"| health
 ```
 
 Solid arrows show source dependencies: the importing package points at the package it imports.
 Dashed arrows show runtime calls, connections and startup wiring; they do not assert an import.
+The [service architecture guide](../../docs/go-implementation/service-architecture.md) describes
+the shared structure and this notation.
 `cmd/server` loads settings and delegates resource construction to
 `internal/service`. The composition owner acquires listeners, the gateway channel and telemetry,
 then conditionally acquires the separate writer and one Kafka worker. Shutdown stops and closes

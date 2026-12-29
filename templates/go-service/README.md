@@ -397,7 +397,7 @@ must define their own contracts, persistence, authorization, exposure and deploy
 | Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; local identity policy and metric views. |
 | Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC gateway, strict HTTP contract, fixed Echo operation, bounded transport signals and configurable HTTP/gRPC limits. |
 | Health and lifecycle | `servicekit/health`, `internal/service/service.go` | Channel-aware readiness, three listener ownership, HTTP-first drain and bounded ordered cleanup, with no database dependency. |
-| Business architecture | Product application-owned catalog ports and injected adapters | Echo remains a small injected function. Add domain/application/repository packages when a real migration requires them. |
+| Business architecture | Product application-owned catalog ports and injected adapters | Echo remains a small injected function. A service created from the scaffold adds `internal/domain` and `internal/application`, with their ports and adapters, when it gains business behavior. |
 
 
 Review this adaptation map whenever Product changes an operational foundation. Adopt compatible
@@ -417,8 +417,12 @@ proof. Existing services adopt later fixes through their own reviewed changes.
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/scaffold/v1`, `gen/scaffold/v1`, `gen/openapiv2/scaffold/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
-This component diagram shows source dependencies; construction and runtime dispatch are described
-below it.
+The scaffold has no business packages. A service created from it adds `internal/domain` and
+`internal/application` when it gains business behavior, as the
+[service architecture guide](../../docs/go-implementation/service-architecture.md#permitted-variations)
+describes. In this component diagram, solid arrows show source dependencies: the importing package
+points at the package it imports. The guide describes this notation. Construction and runtime
+dispatch are described below the diagram.
 
 ```mermaid
 flowchart TD
@@ -432,9 +436,11 @@ flowchart TD
     composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> config
+    composition --> generated
     grpc --> telemetry
     grpc --> generated["gen/scaffold/v1"]
     gateway --> generated
+    gateway --> telemetry
     telemetry --> config
     telemetry --> logger["internal/logger"]
     telemetry --> sharedTelemetry

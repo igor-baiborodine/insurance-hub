@@ -176,7 +176,8 @@ Each service README has an architecture section with:
 - one request walkthrough, from the entry point through the use case to the adapter.
 
 In the diagram, solid arrows are source dependencies: the importing package points at the package
-it imports, and every solid arrow matches an import in the [inspection](#inspecting-a-module).
+it imports. Every solid arrow matches an import in the [inspection](#inspecting-a-module), and
+every import between the module packages the diagram shows has an arrow.
 Dashed arrows are runtime calls, startup injection or infrastructure, and carry a label. A
 sentence above the diagram states this notation. A component diagram is not a deployment diagram.
 
@@ -197,7 +198,8 @@ Then check the output and the code:
 3. The port signatures in `internal/application` use only core types.
 4. Each use case has `New<UseCase>` and `Execute`, and each inbound adapter declares one function
    type per use case it calls.
-5. Each solid arrow in the README diagram matches an import.
+5. Each solid arrow in the README diagram matches an import, and each import between the drawn
+   module packages has one.
 
 The inspection is a review aid, not an automated gate. Go's `internal` rule and the module checks
 do not enforce layering inside a module, and an import list does not prove runtime behavior; the

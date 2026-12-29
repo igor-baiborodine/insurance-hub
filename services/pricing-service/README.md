@@ -371,14 +371,21 @@ scaffold. A copy must define its own business contract and operational boundarie
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
 | `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start cleanup and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
-| `internal/grpc` | Generated Pricing registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
+| `internal/grpc` | Generated Pricing registration, request validation, the injected `CalculatePrice` function, deadlines, size limits, safe status mapping and final-status observation. |
+| `internal/application` | The `CalculatePrice` use case: evaluates the product's tariff rules with `libs/mvel` through the `TariffReader` port, and its failures. |
+| `internal/domain` | Exact decimal amounts with their represented scale, quotes and cover prices. |
+| `internal/postgres` | Read-only pool, readiness and the tariff reader that satisfies `TariffReader`, plus the administrative database connections. |
+| `cmd/migrate`, `cmd/seed`, `internal/administration` | Initialization-Job schema migration and status, and the embedded tariff catalog seed, against one protected target. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Pricing identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Completion-log and quote signal contracts; shared provider construction with local policy and metric views. |
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/pricing/v1`, `gen/pricing/v1`, `gen/openapiv2/pricing/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
-This component diagram shows source dependencies; construction and runtime dispatch are described
-below it.
+The capability is price calculation (`CalculatePrice`). In this component diagram, solid arrows
+show source dependencies: the importing package points at the package it imports. Dashed arrows
+show runtime calls through ports; they do not assert an import. The
+[service architecture guide](../../docs/go-implementation/service-architecture.md) describes the
+shared structure and this notation. Construction is described below the diagram.
 
 ```mermaid
 flowchart TD
@@ -392,9 +399,25 @@ flowchart TD
     composition --> lifecycle["servicekit/lifecycle"]
     composition --> telemetry["internal/telemetry"]
     composition --> config
+    composition --> application["internal/application"]
+    composition --> postgres["internal/postgres"]
+    composition --> administration["internal/administration"]
+    composition --> generated
+    migrate["cmd/migrate"] --> composition
+    seed["cmd/seed"] --> composition
+    seed --> administration
     grpc --> telemetry
     grpc --> generated["gen/pricing/v1"]
+    grpc --> application
+    grpc --> domain["internal/domain"]
     gateway --> generated
+    gateway --> telemetry
+    application --> domain
+    application --> mvel["libs/mvel"]
+    postgres --> application
+    postgres --> domain
+    postgres --> config
+    application -.->|"TariffReader port"| postgres
     telemetry --> config
     telemetry --> logger["internal/logger"]
     telemetry --> sharedTelemetry

@@ -438,59 +438,69 @@ boundary.
 
 ## Product catalog architecture
 
-The module makes its business purpose visible through `Product`, `Cover`, and question values plus
-the named `ListProducts` and `GetProduct` use cases. That is the screaming-architecture aspect: a
-reader can identify the Product catalog capability without decoding generic handler or command-bus
-layers. Clean/Onion principles supply the separate inward dependency rule. The domain and
-application packages define the values and reader contract; transport, PostgreSQL, lifecycle, and
-tooling details depend toward that core.
+The module serves one capability, the Product catalog. `internal/domain` holds the `Product`,
+`Cover` and question values, and `internal/application` holds the `ListProducts` and `GetProduct`
+use cases with their `ProductReader` port. The
+[service architecture guide](../../docs/go-implementation/service-architecture.md) describes the
+shared structure, the dependency rule and the arrow notation; this section shows how Product
+applies them.
 
-Go's `internal` rule limits these packages to code rooted under the Product module's parent tree.
-That language visibility rule is separate from the architectural rule: an exported core symbol may
-be visible to an adapter, while the core still has no source dependency on that adapter. The
-`postgres.Reader` method set satisfies the application-owned `ProductReader` interface implicitly;
-the compile-time assertion documents the relationship, and no application import of
-`internal/postgres` is required.
+`postgres.Reader` satisfies the application-owned `ProductReader` interface implicitly. Its
+compile-time assertion documents the relationship, and the reader imports `internal/application`
+for the port and its errors, never the reverse.
 
-In the diagram, solid arrows represent selected source or contract dependencies. Dashed arrows
-represent startup wiring or runtime calls; they do not assert an inverse Go import. This is a
-component explanation, not a deployment or complete import graph.
+In this component diagram, solid arrows show source dependencies: the importing package points at
+the package it imports. Dashed arrows show startup wiring and runtime calls; they do not assert an
+import.
 
 ```mermaid
 flowchart LR
     subgraph Core["Product catalog core"]
-        Domain["internal/domain/catalog.go<br/>Product, Cover, Question, Decimal"]
-        UseCases["internal/application/catalog.go<br/>ListProducts and GetProduct"]
-        Port["internal/application/catalog.go<br/>ProductReader port"]
-        UseCases -->|"uses"| Port
-        UseCases -->|"uses"| Domain
-        Port -->|"returns"| Domain
+        Domain["internal/domain<br/>catalog.go: Product, Cover, Question, Decimal"]
+        UseCases["internal/application<br/>catalog.go: ListProducts, GetProduct, ProductReader port"]
+        UseCases --> Domain
     end
 
     subgraph Adapters["Inbound and outbound adapters"]
         HTTP["internal/gateway<br/>generated HandlerClient, HTTP DTO and HTTP errors"]
         GRPC["internal/grpc<br/>protobuf mapping and status"]
-        Proto["api/product/v1 + gen/product/v1<br/>versioned wire contract"]
+        Proto["gen/product/v1<br/>generated from the api/product/v1 contract"]
         PG["internal/postgres<br/>Reader, JSONB decoder, pgx"]
         SQLC["internal/postgres/dbgen<br/>generated SELECT queries"]
     end
 
-    HTTP -->|"imports"| Proto
-    GRPC -->|"imports core contracts"| UseCases
-    GRPC -->|"imports"| Proto
-    PG -->|"satisfies"| Port
-    PG -->|"maps to"| Domain
-    PG -->|"uses"| SQLC
+    HTTP --> Proto
+    HTTP --> Telemetry["internal/telemetry"]
+    GRPC --> UseCases
+    GRPC --> Domain
+    GRPC --> Proto
+    GRPC --> Telemetry
+    PG --> UseCases
+    PG --> Domain
+    PG --> SQLC
+    PG --> Config["internal/config"]
+    Telemetry --> UseCases
+    Telemetry --> Config
 
-    Composition["cmd/server + internal/service<br/>process entry and composition root"]
-    Composition -->|"imports"| HTTP
-    Composition -->|"imports"| GRPC
-    Composition -->|"imports"| PG
+    Entry["cmd/server"] --> Composition["internal/service<br/>composition root"]
+    Entry --> Config
+    Commands["cmd/migrate, cmd/seed"] --> Composition
+    Commands --> Administration["internal/administration"]
+    Administration --> PG
+    Composition --> HTTP
+    Composition --> GRPC
+    Composition --> PG
+    Composition --> UseCases
+    Composition --> Domain
+    Composition --> Proto
+    Composition --> Telemetry
+    Composition --> Config
+    Composition --> Administration
     Composition -.->|"startup: injects generated RPC client"| HTTP
-    Composition -.->|"startup: injects"| GRPC
+    Composition -.->|"startup: injects use cases"| GRPC
     HTTP -.->|"runtime: calls local gRPC"| GRPC
     GRPC -.->|"runtime: calls"| UseCases
-    UseCases -.->|"runtime: dispatches"| PG
+    UseCases -.->|"runtime: ProductReader port"| PG
     PG -.->|"runtime: SELECT"| DB[("PostgreSQL public.product")]
 ```
 
