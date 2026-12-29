@@ -78,6 +78,8 @@
       - [issue-550-N04 Dead-letter topic for malformed records](#issue-550-n04-dead-letter-topic-for-malformed-records)
     - [Issue 519 Align service-specific capabilities and their deployment resources](#issue-519-align-service-specific-capabilities-and-their-deployment-resources)
       - [issue-519-N02 Credential rotation for every credentialed service](#issue-519-n02-credential-rotation-for-every-credentialed-service)
+    - [Issue 520 Make business capabilities visible in each Go service](#issue-520-make-business-capabilities-visible-in-each-go-service)
+      - [issue-520-N01 Automated import-direction check](#issue-520-n01-automated-import-direction-check)
   - [Ad hoc repository improvements](#ad-hoc-repository-improvements)
     - [Commit-message policy enforcement](#commit-message-policy-enforcement)
       - [adhoc-commit-msg-N01 Commit-message hook](#adhoc-commit-msg-n01-commit-message-hook)
@@ -1564,6 +1566,40 @@ for an environment, or a production environment is planned.
   credential, and the old credential is rejected.
 - The focused `resource-test-fast` cases cover the rotation guards and recovery.
 - The deployment runbooks describe the rotation for each service.
+
+### Issue 520 Make business capabilities visible in each Go service
+
+Origin: the issue-520 requirements assessment on 2026-12-26. Issue 520 records each service's
+capabilities, keeps the inward dependency direction inspectable through a recorded import
+inspection and review, and adds the service architecture guide. The issue puts a new import
+analyzer out of scope, so the automated check is retained here.
+
+Source ticket: [issue 520](https://github.com/igor-baiborodine/insurance-hub/issues/520).
+
+| Ledger ID | Improvement | Status | Follow-up ticket or disposition |
+| --- | --- | --- | --- |
+| [issue-520-N01](#issue-520-n01-automated-import-direction-check) | Automated import-direction check | Deferred | Unassigned |
+
+#### issue-520-N01 Automated import-direction check
+
+**Requirement:** An owning Make target checks each Go service module and the scaffold, and fails
+when:
+
+- `internal/domain` imports a package of its module;
+- `internal/application` imports a module package other than `internal/domain`;
+- a package other than `internal/service` imports an adapter, apart from the operational support
+  imports listed in the
+  [service architecture guide](../../go-implementation/service-architecture.md#operational-support-imports).
+
+**Why deferred:** The eight services conform, and the guide's read-only inspection, run at review
+time, finds a violation with one command per module. An analyzer adds a tool and its exceptions
+list to every module's checks.
+
+**Reconsider when:** a review finds an outward import, or a new service is added.
+
+**Acceptance evidence:** The target fails on a seeded outward core import and on an unlisted
+adapter import, names the offending package, and passes on every module at the revision where it
+is introduced.
 
 ## Ad hoc repository improvements
 

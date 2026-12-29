@@ -105,6 +105,7 @@ These cross-service guides describe how the Go services implement a shared capab
 | [Kubernetes deployment](docs/go-implementation/kubernetes-deployment.md) | The manifest layout, local-dev direct deployment, QA release bundles and both promotion paths, the release identity, workload conventions and the Secrets each service needs. |
 | [Dependency resource administration](docs/go-implementation/dependency-resource-administration.md) | The shared `resource-*` interface for database, search and storage identities, workload Secrets and trust, with its naming and safety rules. |
 | [Service identity](docs/go-implementation/service-identity.md) | The runtime identity every service emits, who validates it, and how a release sets the version. |
+| [Service architecture](docs/go-implementation/service-architecture.md) | How each service arranges its packages: the inward dependency rule, business names, use cases and ports, the composition root, the README architecture sections and how to inspect a module. |
 
 ## Getting started
 
