@@ -407,7 +407,7 @@ func newIntegrationWorker(
 	logger *slog.Logger,
 ) *documentkafka.Worker {
 	t.Helper()
-	worker, err := documentkafka.NewWorker(settings, generation, logger)
+	worker, err := documentkafka.NewWorker(settings, generation.Execute, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

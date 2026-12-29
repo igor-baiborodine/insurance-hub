@@ -145,7 +145,7 @@ func TestWorker_HandlesOneRecordWithTraceAndSafeOutcome(t *testing.T) {
 		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
 	}}
 	finished := make(chan string, 1)
-	worker := newWorker(client, generator, slog.Default())
+	worker := newWorker(client, generator.Execute, slog.Default())
 	worker.propagator = propagation.TraceContext{}
 	worker.observe = func(ctx context.Context, eventType string) (
 		context.Context,
@@ -198,7 +198,11 @@ func TestWorker_HandlerFailureDoesNotLatchReadiness(t *testing.T) {
 		cancel()
 		return application.GenerationResult{}, errors.New("private dependency failure")
 	}}
-	worker := newWorker(client, generator, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	worker := newWorker(
+		client,
+		generator.Execute,
+		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+	)
 	done := make(chan error, 1)
 
 	// when
@@ -228,14 +232,14 @@ func TestWorker_HandlerFailureStopsFetchedBatch(t *testing.T) {
 		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
 	}}}}
 	calls := 0
-	worker := newWorker(client, &fakeGenerator{execute: func(
+	worker := newWorker(client, GenerateDocument(func(
 		context.Context,
 		domain.PolicyRegistration,
 	) (application.GenerationResult, error) {
 		calls++
 		cancel()
 		return application.GenerationResult{}, errors.New("private dependency failure")
-	}}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	}), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 
 	// when
 	err := worker.Run(ctx)
@@ -258,8 +262,11 @@ func TestWorker_RetriesFailedGenerationInPlaceUntilItSucceeds(t *testing.T) {
 		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
 	}}}}
 	var logs bytes.Buffer
-	worker := newWorker(client, failingGenerator(2, errors.New("private dependency failure")),
-		slog.New(slog.NewTextHandler(&logs, nil)))
+	worker := newWorker(
+		client,
+		failingGenerator(2, errors.New("private dependency failure")).Execute,
+		slog.New(slog.NewTextHandler(&logs, nil)),
+	)
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -296,7 +303,7 @@ func TestWorker_DependencyDeadlineIsHandlingFailure(t *testing.T) {
 	worker := newWorker(client, failingGenerator(1, fmt.Errorf(
 		"render policy document: %w",
 		context.DeadlineExceeded,
-	)), slog.New(slog.NewTextHandler(&logs, nil)))
+	)).Execute, slog.New(slog.NewTextHandler(&logs, nil)))
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -325,8 +332,11 @@ func TestWorker_SkipsARecordWhoseRetriesAreExhausted(t *testing.T) {
 		{Key: []byte("SYN-363"), Value: []byte(validRegistration), Offset: 1},
 	}}}}
 	var logs bytes.Buffer
-	worker := newWorker(client, failingGenerator(4, errors.New("private dependency failure")),
-		slog.New(slog.NewTextHandler(&logs, nil)))
+	worker := newWorker(
+		client,
+		failingGenerator(4, errors.New("private dependency failure")).Execute,
+		slog.New(slog.NewTextHandler(&logs, nil)),
+	)
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -365,7 +375,7 @@ func TestWorker_GivesUpACommitWhoseRetriesAreExhausted(t *testing.T) {
 		}}},
 		commitFailures: 4,
 	}
-	worker := newWorker(client, failingGenerator(0, nil), slog.Default())
+	worker := newWorker(client, failingGenerator(0, nil).Execute, slog.Default())
 	outcomes := recordOutcomes(worker)
 	failures := 0
 	worker.commitFailure = func(context.Context, string) { failures++ }
@@ -397,13 +407,13 @@ func TestWorker_RetriesFailedCommitWithoutRegenerating(t *testing.T) {
 		commitFailures: 1,
 	}
 	generations := 0
-	worker := newWorker(client, &fakeGenerator{execute: func(
+	worker := newWorker(client, GenerateDocument(func(
 		context.Context,
 		domain.PolicyRegistration,
 	) (application.GenerationResult, error) {
 		generations++
 		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
-	}}, slog.Default())
+	}), slog.Default())
 	outcomes := recordOutcomes(worker)
 	commitFailures := 0
 	worker.commitFailure = func(_ context.Context, eventType string) {
@@ -442,8 +452,11 @@ func TestWorker_ShutdownDuringRetryWaitCommitsNothing(t *testing.T) {
 	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
 		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
 	}}}}
-	worker := newWorker(client, failingGenerator(-1, errors.New("private dependency failure")),
-		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	worker := newWorker(
+		client,
+		failingGenerator(-1, errors.New("private dependency failure")).Execute,
+		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+	)
 	worker.retryInitial = time.Hour
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -490,7 +503,7 @@ func TestWorker_LostAssignmentDropsTheRestOfTheBatch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
 	var worker *Worker
-	worker = newWorker(client, &fakeGenerator{execute: func(
+	worker = newWorker(client, GenerateDocument(func(
 		context.Context,
 		domain.PolicyRegistration,
 	) (application.GenerationResult, error) {
@@ -503,7 +516,7 @@ func TestWorker_LostAssignmentDropsTheRestOfTheBatch(t *testing.T) {
 		}
 		cancel()
 		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
-	}}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	}), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	// The released rebalance completes and the partition is assigned again.
 	client.onAllow = func() { worker.assigned.Store(true) }
 	done := make(chan error, 1)
@@ -529,8 +542,11 @@ func TestWorker_CheckStaysReadyWhileRetrying(t *testing.T) {
 	client := &fakeClient{polls: []pollResult{{records: []*kgo.Record{
 		{Key: []byte("SYN-363"), Value: []byte(validRegistration)},
 	}}}}
-	worker := newWorker(client, failingGenerator(-1, errors.New("private dependency failure")),
-		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	worker := newWorker(
+		client,
+		failingGenerator(-1, errors.New("private dependency failure")).Execute,
+		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+	)
 	outcomes := recordOutcomes(worker)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -646,7 +662,7 @@ func TestWorker_FetchErrorLogsFixedErrorAndKeepsRunning(t *testing.T) {
 		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
 	}}
 	var output bytes.Buffer
-	worker := newWorker(client, generator, slog.New(slog.NewTextHandler(&output, nil)))
+	worker := newWorker(client, generator.Execute, slog.New(slog.NewTextHandler(&output, nil)))
 
 	// when
 	err := worker.Run(ctx)
@@ -697,7 +713,7 @@ func TestWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T) {
 		return application.GenerationResult{ObjectKey: "2026/02/SYN-363.pdf"}, nil
 	}}
 	var output bytes.Buffer
-	worker := newWorker(client, generator, slog.New(slog.NewTextHandler(&output, nil)))
+	worker := newWorker(client, generator.Execute, slog.New(slog.NewTextHandler(&output, nil)))
 
 	// when
 	err := worker.Run(ctx)
@@ -731,7 +747,7 @@ func TestWorker_CheckRequiresReachableKafkaAndStableAssignment(t *testing.T) {
 		var output bytes.Buffer
 		worker := newWorker(
 			client,
-			&fakeGenerator{},
+			(&fakeGenerator{}).Execute,
 			slog.New(slog.NewTextHandler(&output, nil)),
 		)
 		// when
@@ -755,7 +771,7 @@ func TestWorker_CheckRequiresReachableKafkaAndStableAssignment(t *testing.T) {
 
 	t.Run("stable assignment", func(t *testing.T) {
 		// given
-		worker := newWorker(&fakeClient{}, &fakeGenerator{}, slog.Default())
+		worker := newWorker(&fakeClient{}, (&fakeGenerator{}).Execute, slog.Default())
 		worker.assigned.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -783,7 +799,7 @@ func TestWorker_CheckRequiresReachableKafkaAndStableAssignment(t *testing.T) {
 		// given
 		worker := newWorker(
 			&fakeClient{},
-			&fakeGenerator{},
+			(&fakeGenerator{}).Execute,
 			slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 		)
 		worker.assigned.Store(false)
@@ -825,7 +841,7 @@ func TestWorker_InvalidRecordIsConsumedWithoutCallingGenerator(t *testing.T) {
 		return application.GenerationResult{}, nil
 	}}
 	var output bytes.Buffer
-	worker := newWorker(client, generator, slog.New(slog.NewTextHandler(&output, nil)))
+	worker := newWorker(client, generator.Execute, slog.New(slog.NewTextHandler(&output, nil)))
 	worker.observe = func(ctx context.Context, _ string) (
 		context.Context,
 		func(context.Context, string, error),
@@ -857,7 +873,7 @@ func TestWorker_InvalidRecordIsConsumedWithoutCallingGenerator(t *testing.T) {
 func TestWorker_ShutdownReleasesAndClosesWithoutCommit(t *testing.T) {
 	// given
 	client := &fakeClient{}
-	worker := newWorker(client, &fakeGenerator{}, slog.Default())
+	worker := newWorker(client, (&fakeGenerator{}).Execute, slog.Default())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -881,7 +897,7 @@ func TestWorker_ShutdownIsBoundedByDeadline(t *testing.T) {
 	// given
 	release := make(chan struct{})
 	client := &fakeClient{closeRelease: release}
-	worker := newWorker(client, &fakeGenerator{}, slog.Default())
+	worker := newWorker(client, (&fakeGenerator{}).Execute, slog.Default())
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
@@ -917,7 +933,7 @@ func TestNewWorker_DefersConsumerAndRejectsInvalidCA(t *testing.T) {
 	}
 
 	// when
-	worker, err := NewWorker(settings, &fakeGenerator{}, slog.Default())
+	worker, err := NewWorker(settings, (&fakeGenerator{}).Execute, slog.Default())
 	invalid, invalidErr := NewWorker(
 		Settings{
 			Brokers:   settings.Brokers,
@@ -927,7 +943,7 @@ func TestNewWorker_DefersConsumerAndRejectsInvalidCA(t *testing.T) {
 			EventType: settings.EventType,
 			CACert:    []byte("private"),
 		},
-		&fakeGenerator{},
+		(&fakeGenerator{}).Execute,
 		slog.Default(),
 	)
 

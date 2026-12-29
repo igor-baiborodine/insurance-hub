@@ -25,10 +25,8 @@ import (
 
 const internalMessage = "internal error"
 
-// FindDocumentsExecutor is the application boundary used by the RPC transport.
-type FindDocumentsExecutor interface {
-	Execute(context.Context, string) (application.LookupResult, error)
-}
+// FindDocuments invokes the application use case without exposing transport types to it.
+type FindDocuments func(context.Context, string) (application.LookupResult, error)
 
 type Settings struct {
 	RequestTimeout       time.Duration
@@ -46,7 +44,7 @@ func NewServer(
 	tracerProvider trace.TracerProvider,
 	propagator propagation.TextMapPropagator,
 	settings Settings,
-	find FindDocumentsExecutor,
+	findDocuments FindDocuments,
 ) (*grpcgo.Server, error) {
 	if logger == nil {
 		return nil, errors.New("create gRPC server: logger is required")
@@ -57,8 +55,8 @@ func NewServer(
 	if propagator == nil {
 		return nil, errors.New("create gRPC server: propagator is required")
 	}
-	if find == nil {
-		return nil, errors.New("create gRPC server: find-documents executor is required")
+	if findDocuments == nil {
+		return nil, errors.New("create gRPC server: find-documents handler is required")
 	}
 	if settings.RequestTimeout <= 0 || settings.MaxReceiveBytes <= 0 ||
 		settings.MaxSendBytes <= 0 || settings.MaximumResponseBytes <= 0 {
@@ -97,7 +95,7 @@ func NewServer(
 	documentv1.RegisterDocumentServiceServer(server, &documentServer{
 		logger: logger, requestTimeout: settings.RequestTimeout,
 		maximumResponseBytes: settings.MaximumResponseBytes,
-		lookupObserver:       settings.LookupObserver, find: find,
+		lookupObserver:       settings.LookupObserver, findDocuments: findDocuments,
 	})
 	return server, nil
 }
@@ -108,7 +106,7 @@ type documentServer struct {
 	requestTimeout       time.Duration
 	maximumResponseBytes int
 	lookupObserver       *telemetry.LookupObserver
-	find                 FindDocumentsExecutor
+	findDocuments        FindDocuments
 }
 
 func (server *documentServer) FindDocuments(
@@ -120,7 +118,7 @@ func (server *documentServer) FindDocuments(
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, server.requestTimeout)
 	defer cancel()
-	result, err := server.find.Execute(requestCtx, request.GetPolicyNumber())
+	result, err := server.findDocuments(requestCtx, request.GetPolicyNumber())
 	if err == nil {
 		err = requestCtx.Err()
 	}

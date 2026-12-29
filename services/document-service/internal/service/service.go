@@ -91,8 +91,8 @@ type dependencies struct {
 	newObjectStore func(config.ObjectStore, int) (application.ContentReader, managedDependency, error)
 	newLookup      func(application.MetadataReader, application.ContentReader, int, int) (*application.FindDocuments, error)
 	newGeneration  func(context.Context, config.Events, int, *telemetry.DependencyObserver, application.DocumentMetadataLookup, metric.MeterProvider) (generationRuntime, error)
-	newWorker      func(documentkafka.Settings, generationRuntime, *slog.Logger) (eventWorker, error)
-	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.FindDocumentsExecutor) (grpcServer, error)
+	newWorker      func(documentkafka.Settings, documentkafka.GenerateDocument, *slog.Logger) (eventWorker, error)
+	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.FindDocuments) (grpcServer, error)
 	newConnection  func(string, telemetryProvider, config.Config) (gatewayConnection, error)
 	newGateway     func(documentv1.DocumentServiceClient, gateway.Settings) (http.Handler, error)
 	newUnavailable func(gateway.Settings) (http.Handler, error)
@@ -112,13 +112,19 @@ func productionDependencies() dependencies {
 		newGeneration:  newProductionGeneration,
 		newWorker: func(
 			settings documentkafka.Settings,
-			generation generationRuntime,
+			generateDocument documentkafka.GenerateDocument,
 			logger *slog.Logger,
 		) (eventWorker, error) {
-			return documentkafka.NewWorker(settings, generation, logger)
+			return documentkafka.NewWorker(settings, generateDocument, logger)
 		},
-		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, find transport.FindDocumentsExecutor) (grpcServer, error) {
-			return transport.NewServer(logger, tracer, propagator, settings, find)
+		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, findDocuments transport.FindDocuments) (grpcServer, error) {
+			return transport.NewServer(
+				logger,
+				tracer,
+				propagator,
+				settings,
+				findDocuments,
+			)
 		},
 		newConnection:  newGatewayConnection,
 		newGateway:     gateway.NewHandler,
@@ -384,7 +390,7 @@ func run(
 			Observer:             observer,
 			LookupObserver:       lookupObserver,
 			MeterProvider:        provider.MeterProvider(),
-		}, find,
+		}, find.Execute,
 	)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize gRPC transport: %w", err))
@@ -584,7 +590,7 @@ func (runtime *runningService) configureWorker(
 			return observedCtx, observation.Finish
 		},
 		CommitFailure: eventObserver.RecordCommitFailure,
-	}, runtime.generation, logger)
+	}, runtime.generation.Execute, logger)
 	return err
 }
 
