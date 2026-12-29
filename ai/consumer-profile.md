@@ -24,7 +24,7 @@ The submodule contributor AGENTS.md governs framework contributions only. Confli
 work; report both sources under the root guide's hierarchy. Guidance loading needs no toolchain.
 
 `.gitmodules` owns the source and full `refs/heads/main` target; the index gitlink owns the exact
-working revision. There is no second SHA lock. Framework bodies stay unmodified. Profile v1 selects
+working revision. There is no second SHA lock. Framework bodies stay unmodified. The profile selects
 core, Go, Python, house and operations, but language rules load only for affected tasks. Read all
 selected house/operations guidance; load the local infrastructure runbooks only for their affected
 boundaries.
