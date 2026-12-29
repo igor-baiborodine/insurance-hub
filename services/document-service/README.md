@@ -359,7 +359,7 @@ contract.
 | Health and lifecycle | `servicekit/lifecycle`, Dashboard `internal/service/service.go` | PostgreSQL/MinIO-aware readiness, three listener ownership, HTTP-first drain and ordered cleanup. |
 | Kafka worker | Dashboard `internal/kafka`, configuration, service lifecycle and event telemetry | The same TLS, topic and inactive-group preflight, earliest start with a fixed reset warning, range assignment, blocked-rebalance polling, commit after handling, W3C extraction and bounded shutdown mechanics. Document deliberately polls one record and invokes its render/upload/insert use case. |
 | PostgreSQL | Product `internal/postgres` and migration owners | Parameterized Document reader, explicit schema administration and Document-owned SQL files. Product's generated sqlc `:many` method buffers its complete result, so Document retains a pgx row stream to enforce its aggregate byte budget before allocation. `check-migration-schema` compares the real migrated schema with the exact Document inspector rather than a sqlc input. |
-| Business architecture | Dashboard application ports and injected adapters | Document lookup owns duplicate, inline/key, omission and response-budget behavior. Document generation owns the explicit render, upload and metadata sequence through narrow ports; Dashboard and legacy Document remain references only. |
+| Business architecture | Dashboard application ports and injected adapters | Document lookup owns duplicate, inline/key, omission and response-budget behavior. Document generation owns the explicit render, upload and metadata sequence through narrow ports. |
 
 
 Review this adaptation map when Product or Servicekit changes an operational foundation. Document
@@ -382,12 +382,19 @@ adopts compatible fixes through its own reviewed changes and behavior tests.
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/document/v1`, `gen/document/v1`, `gen/openapiv2/document/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
-This component diagram shows source dependencies; construction and runtime dispatch are described
-below it.
+The capabilities are the document lookup (`FindDocuments`) and the policy document generation
+(`GenerateDocument`). In this component diagram, solid arrows show source dependencies: the
+importing package points at the package it imports. Dashed arrows show runtime calls through
+ports; they do not assert an import. The
+[service architecture guide](../../docs/go-implementation/service-architecture.md) describes the
+shared structure and this notation. Construction is described below the diagram.
 
 ```mermaid
 flowchart TD
     entry["cmd/server"] --> composition["internal/service"]
+    migrate["cmd/migrate"] --> composition
+    migrate --> administration["internal/administration"]
+    composition --> administration
     entry --> config["internal/config"]
     entry --> sharedLogger["servicekit/logger"]
     entry --> sharedTelemetry["servicekit/telemetry"]
@@ -399,19 +406,32 @@ flowchart TD
     composition --> config
     composition --> application["internal/application"]
     composition --> kafka["internal/kafka"]
+    composition --> domain
+    composition --> generated
+    composition --> postgres
+    composition --> objectstore
+    composition --> jsreport
     kafka --> application
+    kafka --> domain
     grpc --> telemetry
     grpc --> generated["gen/document/v1"]
     grpc --> application
     gateway --> generated
+    gateway --> telemetry
     application --> domain["internal/domain"]
     postgres["internal/postgres"] --> application
     postgres --> domain
+    postgres --> config
     objectstore["internal/objectstore"] --> application
+    objectstore --> config
     jsreport["internal/jsreport"] --> application
     jsreport --> domain
     telemetry --> config
+    telemetry --> application
     telemetry --> logger["internal/logger"]
+    application -.->|"metadata ports"| postgres
+    application -.->|"content and upload ports"| objectstore
+    application -.->|"renderer port"| jsreport
     telemetry --> sharedTelemetry
     logger --> sharedLogger
     config --> sharedConfig["servicekit/config"]

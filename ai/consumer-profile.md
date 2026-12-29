@@ -9,7 +9,6 @@
   - [Repository reference and adaptation limits](#repository-reference-and-adaptation-limits)
   - [Repository reference and limits](#repository-reference-and-limits)
   - [Python ownership and validation](#python-ownership-and-validation)
-  - [Legacy Java selection](#legacy-java-selection)
   - [Operations and command bindings](#operations-and-command-bindings)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -25,10 +24,10 @@ The submodule contributor AGENTS.md governs framework contributions only. Confli
 work; report both sources under the root guide's hierarchy. Guidance loading needs no toolchain.
 
 `.gitmodules` owns the source and full `refs/heads/main` target; the index gitlink owns the exact
-working revision. There is no second SHA lock. Framework bodies stay unmodified. Profile v1 selects
-core, Go, Python, Java, house and operations, but language rules load only for affected tasks.
-Go-only work must not read Java guidance. Read all selected house/operations guidance; load the
-local infrastructure runbooks only for their affected boundaries.
+working revision. There is no second SHA lock. Framework bodies stay unmodified. The profile selects
+core, Go, Python, house and operations, but language rules load only for affected tasks. Read all
+selected house/operations guidance; load the local infrastructure runbooks only for their affected
+boundaries.
 
 The root [artifact policy](../AGENTS.md#artifact-rules) owns `ai/artifacts/`, its exact local
 exclusion, resolver and retained historical paths. Numbered GitHub issues use the shared
@@ -73,11 +72,15 @@ module checks; a new module requires explicit inventory/CI onboarding. A topolog
 prove layering within a service. Preserve service/module boundaries and never import another
 service's private implementation or the scaffold as a runtime library.
 
-Adopt the shared Go architecture package responsibilities within the existing layout. The local
-Product reference and migration requirements below remain normative for this repository.
+Adopt the shared Go architecture package responsibilities within the existing layout. The
+[service architecture guide](../docs/go-implementation/service-architecture.md) is the Go
+architecture reference for this repository: it records how the services apply those
+responsibilities, the dependency rule, the use-case and port shapes, the permitted variations and
+how to inspect a module. The local Product reference and migration requirements below remain
+normative for this repository.
 For persistence choices, the migration analysis proposes GORM; example code's pgx/database/sql
 and Goose choices do not authorize an implicit stack switch. Follow each service ticket,
-PostgreSQL integration requirements and Java-owned schema boundaries.
+PostgreSQL integration requirements and each service's schema ownership.
 
 Product's JSON reporting gate is `make -C services/product-service verify-tools pilot-test-json`
 with explicit `TEST_PACKAGES`; it runs readonly modules with `-count=1` and creates test/cache
@@ -90,12 +93,13 @@ all Product packages, storage, deployment, or a complete CI gate.
 Follow [the migration analysis](../docs/system-overview-and-migration-analysis.md), especially
 Phase 4 and the 8-May-2026 Alloy update.
 
-- Before a rewrite, capture observable Java behavior from service/API modules and business flows:
-  DTOs, validation, errors, permissions, events, persistence, date/time and monetary semantics.
-  Define parity cases and explicitly agreed differences in the ticket-content specification.
-- Keep each rewrite independently deployable beside Java. Validate internal endpoints before
-  production traffic, retain a rollback path, and treat traffic shifts and Java decommissioning as
-  separate specified delivery actions. Do not assume Phase 5 authentication/mesh work is complete.
+- Before changing a service's behavior, capture its observable behavior from its contracts, tests
+  and business flows: DTOs, validation, errors, permissions, events, persistence, date/time and
+  monetary semantics. Define the preserved cases and explicitly agreed differences in the
+  ticket-content specification.
+- Keep each service independently deployable. Validate internal endpoints before production
+  traffic, retain a rollback path, and treat traffic shifts as separate specified delivery actions.
+  Do not assume Phase 5 authentication/mesh work is complete.
 - Preserve service-specific requirements: document generation and object storage, database-backed
   pricing expressions and their results, PostgreSQL JSONB, search, and messaging where applicable.
   A generic scaffold is not evidence of business parity.
@@ -113,8 +117,10 @@ Phase 4 and the 8-May-2026 Alloy update.
 
 ## Repository reference and adaptation limits
 
-The [Product catalog architecture](../services/product-service/README.md#product-catalog-architecture)
-is the committed reference for the composition and handoff lessons delivered in issue 132.
+The [service architecture guide](../docs/go-implementation/service-architecture.md) is the shared
+Go architecture reference. The
+[Product catalog architecture](../services/product-service/README.md#product-catalog-architecture)
+is its worked example of composition and the architecture handoff.
 Its [application](../services/product-service/internal/application/catalog.go) owns `ProductReader`
 and the named list/get use cases; its
 [composition root](../services/product-service/internal/service/service.go) injects those use
@@ -125,7 +131,7 @@ without an application dependency on PostgreSQL. Read these examples when adapti
 ignored ticket artifacts are not required to use this rule.
 
 Generalize dependency, mapping, and ownership principles. Product's read-only behavior, pgx/sqlc
-stack, exact timeouts, listener count, anonymous access, and Java schema ownership are service-specific
+stack, exact timeouts, listener count, anonymous access, and schema ownership are service-specific
 decisions. Future services must follow their own contracts, security requirements, persistence
 ownership, and migration specifications.
 
@@ -142,7 +148,7 @@ gateway, and OpenAPI output. This is a reference for explicit transport ownershi
 
 ## Python ownership and validation
 
-Python remains auxiliary tooling; business services follow Java-to-Go migration. All four shared
+Python remains auxiliary tooling; business services are written in Go. All four shared
 Python rules apply to Python and its callers/configuration/tests, with PY-DEV-01–05, PY-TEST-01–03,
 PY-FMT-01 and PY-RUN-01 selected by boundary. Use existing owning Make targets; do not install in
 checks or silently fall back to system Python. [CONTRIBUTING](../CONTRIBUTING.md#python-auxiliary-tooling),
@@ -157,17 +163,6 @@ dependencies. Both honor explicit `PYTHON` selection across root/owner/recursive
 interfaces in CONTRIBUTING retain their declared scope. Framework examples live in the submodule;
 consumer example targets and default pytest discovery select that canonical source. Do not format
 or modify the dependency to repair a check; change its upstream source through a separate review.
-
-## Legacy Java selection
-
-Select the [shared Java router](framework/rules/java/README.md), development, formatting and
-validation rules, and affected architecture, API and test routes. `styles.java` is `local`.
-Google Java Style, its gates and migration are excluded throughout Insurance Hub, including new
-and modified Java/tests. Keep existing module formatting, Micronaut, DTO validation, constructor
-injection, API/service boundaries, JUnit nested groups, `happyPath` and existing scenario naming.
-Campsite-specific Spring/Maven/underscore conventions are not adopted here. JDK/Maven/tool pins
-remain in legacy modules and their existing owners. Inspect actual owner commands for each Java
-task; no generic successful no-op Java binding is supplied. Java retirement is separate work.
 
 ## Operations and command bindings
 

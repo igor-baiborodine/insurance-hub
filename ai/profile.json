@@ -7,13 +7,9 @@
     "core",
     "go",
     "python",
-    "java",
     "house",
     "operations"
   ],
-  "styles": {
-    "java": "local"
-  },
   "guides": [
     "AGENTS.md",
     "ai/consumer-profile.md"

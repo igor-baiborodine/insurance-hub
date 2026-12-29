@@ -416,7 +416,7 @@ owns this contract, lifecycle, exposure and deployment configuration.
 | Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy and local metric views. |
 | Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC search gateway, accepted HTTP response and error mapping, bounded transport signals and configurable HTTP/gRPC limits. |
 | Health and lifecycle | `servicekit/health`, `servicekit/lifecycle`, `internal/service/service.go` | RPC, Elasticsearch and enabled-worker Kafka readiness, three listener ownership, HTTP drain and bounded ordered worker/client cleanup. |
-| Business architecture | Product application-owned catalog ports and injected adapters | `internal/application` owns the policy-search and policy-view writer ports, stable selected-window ordering and Java-compatible event mapping; `internal/elasticsearch` implements query and whole-document replacement adapters. Runtime composition owns separate query and projection clients. |
+| Business architecture | Product application-owned catalog ports and injected adapters | `internal/application` owns the policy-search and policy-view writer ports, stable selected-window ordering and the event-to-read-model mapping; `internal/elasticsearch` implements query and whole-document replacement adapters. Runtime composition owns separate query and projection clients. |
 
 Review this adaptation map whenever Product changes an operational foundation. Adopt compatible
 fixes with behavior tests and update intentional differences explicitly. This service adopts later
@@ -439,8 +439,12 @@ source improvements through its own reviewed changes.
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/policysearch/v1`, `gen/policysearch/v1`, `gen/openapiv2/policysearch/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
-This component diagram shows source dependencies; construction and runtime dispatch are described
-below it.
+The capabilities are the policy search (`SearchPolicies`) and the policy-view projection
+(`ProjectPolicy`). In this component diagram, solid arrows show source dependencies: the importing
+package points at the package it imports. Dashed arrows show runtime calls and infrastructure;
+they do not assert an import. The
+[service architecture guide](../../docs/go-implementation/service-architecture.md) describes the
+shared structure and this notation. Construction is described below the diagram.
 
 ```mermaid
 flowchart TD
@@ -458,13 +462,21 @@ flowchart TD
     broker[("Kafka TLS")]
     search[("Elasticsearch")]
     composition --> config
+    composition --> application
+    composition --> domain
+    composition --> generated
     grpc --> telemetry
+    grpc --> domain
     grpc --> generated["gen/policysearch/v1"]
     gateway --> generated
+    gateway --> telemetry
     elasticsearchAdapters --> application["internal/application"]
+    elasticsearchAdapters --> domain
     kafka --> application
-    broker --> kafka
-    elasticsearchAdapters --> search
+    kafka --> domain
+    broker -.->|"runtime: policy events"| kafka
+    elasticsearchAdapters -.->|"runtime: search and replace"| search
+    application -.->|"searcher and writer ports"| elasticsearchAdapters
     application --> domain["internal/domain"]
     telemetry --> config
     telemetry --> logger["internal/logger"]
@@ -475,8 +487,8 @@ flowchart TD
 ```
 
 At startup, composition binds all listeners, starts gRPC, derives the same-process client target
-from the bound address and waits for that channel and the exact Elasticsearch index. The external
-Java `/api/policies` controller calls exact downstream `GET /policies`; the Go gateway validates
+from the bound address and waits for that channel and the exact Elasticsearch index. The upstream
+gateway calls exact downstream `GET /policies`; the Go gateway validates
 and translates it through the generated client across the owned instrumented connection. The gRPC
 server invokes the application port, which asks the official Elasticsearch adapter for the capped
 hit window and applies stable date ordering before mapping the response. The request retains the

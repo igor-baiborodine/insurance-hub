@@ -19,29 +19,47 @@ and QA.
 
 ## Architecture and ownership
 
+Chat has one capability: process-local chat rooms. Its single core package, `internal/chat`, owns
+the room hub, its sessions and bounded queues, instead of `domain` and `application` packages, and
+`internal/websocket` calls the hub directly. The
+[service architecture guide](../../docs/go-implementation/service-architecture.md#permitted-variations)
+describes this variation, the shared dependency rule and the arrow notation.
+
+In this component diagram, solid arrows show source dependencies: the importing package points at
+the package it imports. Dashed arrows show runtime calls and listeners; they do not assert an
+import.
+
 ```mermaid
 flowchart LR
-    Main["cmd/server"] -->|"source: loads"| Config["internal/config"]
-    Main -->|"source: calls Run"| Service["internal/service"]
-    Service -->|"source: constructs"| Telemetry["internal/telemetry"]
-    Service -->|"source: composes"| WebSocket["internal/websocket"]
-    Service -->|"source: composes"| Hub["internal/chat hub"]
-    Service -->|"runtime: serves :8080"| Business["drain-guarded Chat handler"]
-    Service -->|"runtime: serves :8081"| Management["Servicekit management server"]
-    Service -->|"runtime: owns lifecycle"| Registry["connection registry"]
-    Business -->|"runtime: exact upgrade route"| WebSocket
-    WebSocket -->|"runtime: join/broadcast/leave"| Hub
-    WebSocket -->|"runtime: tracked Close/Wait"| Registry
-    Management -->|"runtime: reads"| Health["health state"]
-    Telemetry -->|"source: wraps"| KitTelemetry["Servicekit telemetry"]
+    Main["cmd/server"] --> Config["internal/config"]
+    Main --> Service["internal/service<br/>composition root and connection registry"]
+    Service --> Config
+    Service --> Telemetry["internal/telemetry"]
+    Service --> WebSocket["internal/websocket"]
+    Service --> Hub["internal/chat<br/>Hub, sessions and rooms"]
+    WebSocket --> Hub
+    WebSocket --> Config
+    Telemetry --> Hub
+    Telemetry --> WebSocket
+    Telemetry --> Config
+    Telemetry --> Logger["internal/logger"]
+    Telemetry --> KitTelemetry["servicekit/telemetry"]
+    Service -.->|"runtime: serves :8080"| Business["drain-guarded Chat handler"]
+    Service -.->|"runtime: serves :8081"| Management["Servicekit management server"]
+    Business -.->|"runtime: exact upgrade route"| WebSocket
+    WebSocket -.->|"runtime: join, broadcast, leave"| Hub
+    WebSocket -.->|"runtime: tracked Close and Wait"| Service
+    Management -.->|"runtime: reads"| Health["health state"]
 ```
 
-`cmd/server` is the composition root, `internal/config` owns typed environment loading and fixed
-identity, `internal/service` owns both listeners and bounded shutdown, and `internal/telemetry`
-adapts the shared Servicekit telemetry provider. `internal/chat` owns process-local room state and
-bounded queues; `internal/websocket` owns the Gorilla upgrade, frames, deadlines and close policy.
-The protocol-neutral connection registry owns upgraded connections that `net/http` shutdown cannot
-join.
+`cmd/server` loads the settings and calls `internal/service`, the composition root. It constructs
+the hub, the WebSocket handler, telemetry and the connection registry, and owns both listeners and
+bounded shutdown. `internal/config` owns typed environment loading and fixed identity, and
+`internal/telemetry` adapts the shared Servicekit telemetry provider; it imports the hub's delivery
+outcomes and the WebSocket handshake and close reasons to record them as bounded signals.
+`internal/websocket` owns the Gorilla upgrade, frames, deadlines and close policy. The
+protocol-neutral connection registry in `internal/service` owns upgraded connections that
+`net/http` shutdown cannot join.
 
 A representative business connection reaches `:8080`, passes the drain guard and upgrades only at
 `GET /ws/chat/{topic}/{username}`. Wrong paths remain 404, wrong methods remain 405 and a
