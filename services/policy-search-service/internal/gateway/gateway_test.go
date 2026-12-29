@@ -299,7 +299,7 @@ func newTestHandler(
 	return handler
 }
 
-func TestJSONErrorShape(t *testing.T) {
+func TestWriteJSONError_WritesMessageAndPath(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	writeJSONError(recorder, 400, "message", "/path", "/policies")
 	var value map[string]any
