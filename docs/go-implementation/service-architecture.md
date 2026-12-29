@@ -190,7 +190,7 @@ sentence above the diagram states this notation. A component diagram is not a de
 Run the read-only inspection from the module directory:
 
 ```bash
-GOWORK=off go list -f '{{.ImportPath}}: {{join .Imports " "}}' ./internal/...
+GOWORK=off go list -f '{{.ImportPath}}: {{join .Imports " "}}' ./cmd/... ./internal/...
 ```
 
 Then check the output and the code:
@@ -202,8 +202,8 @@ Then check the output and the code:
 3. The port signatures in `internal/application` use only core types.
 4. Each use case has `New<UseCase>` and `Execute`, and each inbound adapter declares one function
    type per use case it calls.
-5. Each solid arrow in the README diagram matches an import, and each import between the drawn
-   module packages has one.
+5. Each solid arrow in the README diagram, including those from the `cmd/` entry points, matches
+   an import, and each import between the drawn module packages has one.
 
 The inspection is a review aid, not an automated gate. Go's `internal` rule and the module checks
 do not enforce layering inside a module, and an import list does not prove runtime behavior; the
