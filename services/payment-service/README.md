@@ -478,6 +478,8 @@ flowchart TD
     importer -.->|"posted sources"| postgres
     grpc --> generated["gen/payment/v1"]
     gateway --> generated
+    gateway --> telemetry
+    composition --> generated
     telemetry --> config
     telemetry --> logger["internal/logger"]
     telemetry --> sharedTelemetry
