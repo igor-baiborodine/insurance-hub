@@ -56,7 +56,7 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		t.Fatal("disabled mode constructed generation resources")
 		return nil, nil
 	}
-	deps.newWorker = func(documentkafka.Settings, generationRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(documentkafka.Settings, documentkafka.GenerateDocument, *slog.Logger) (eventWorker, error) {
 		t.Fatal("disabled mode constructed a Kafka consumer")
 		return nil, nil
 	}
@@ -461,7 +461,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 	worker := &delayedAssignmentWorker{delay: 100 * time.Millisecond}
 	deps.newWorker = func(
 		documentkafka.Settings,
-		generationRuntime,
+		documentkafka.GenerateDocument,
 		*slog.Logger,
 	) (eventWorker, error) {
 		return worker, nil
@@ -531,14 +531,18 @@ func TestRunningService_ConfiguresExactWorkerCoordinatesAndClosesLifecycle(t *te
 	}
 	deps.newWorker = func(
 		got documentkafka.Settings,
-		owned generationRuntime,
+		owned documentkafka.GenerateDocument,
 		_ *slog.Logger,
 	) (eventWorker, error) {
 		if got.ClientID != "policy-registered-document-listener" ||
 			got.Group != "document-service" || got.Topic != "policy-registered" ||
 			got.EventType != "registered" || got.Propagator == nil || got.Observe == nil ||
-			got.CommitFailure == nil || string(got.CACert) != "test CA" || owned != generation {
+			got.CommitFailure == nil || string(got.CACert) != "test CA" || owned == nil {
 			t.Fatalf("worker settings = %+v", got)
+		}
+		if _, err := owned(context.Background(), domain.PolicyRegistration{}); err != nil ||
+			generation.executions.Load() != 1 {
+			t.Fatal("worker does not invoke the owned generation")
 		}
 		return worker, nil
 	}
@@ -602,7 +606,7 @@ func TestRunningService_WorkerConstructionFailureReleasesGeneration(t *testing.T
 	) (generationRuntime, error) {
 		return generation, nil
 	}
-	deps.newWorker = func(documentkafka.Settings, generationRuntime, *slog.Logger) (eventWorker, error) {
+	deps.newWorker = func(documentkafka.Settings, documentkafka.GenerateDocument, *slog.Logger) (eventWorker, error) {
 		return nil, failure
 	}
 	eventObserver, err := telemetry.NewEventObserver(
@@ -799,14 +803,16 @@ type fakeManagedDependency struct {
 }
 
 type fakeGenerationRuntime struct {
-	checks atomic.Int64
-	closed atomic.Bool
+	executions atomic.Int64
+	checks     atomic.Int64
+	closed     atomic.Bool
 }
 
-func (*fakeGenerationRuntime) Execute(
+func (generation *fakeGenerationRuntime) Execute(
 	context.Context,
 	domain.PolicyRegistration,
 ) (application.GenerationResult, error) {
+	generation.executions.Add(1)
 	return application.GenerationResult{}, nil
 }
 

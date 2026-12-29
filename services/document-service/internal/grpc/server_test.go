@@ -40,7 +40,7 @@ func TestNewServer_UsesGeneratedValidationAndInstrumentedRPC(t *testing.T) {
 			RequestTimeout: time.Second, MaxReceiveBytes: 1024, MaxSendBytes: 1024,
 			MaximumResponseBytes: 1024, Observer: observer, MeterProvider: meter,
 		},
-		findDocumentsExecutorFunc(func(
+		FindDocuments(func(
 			_ context.Context,
 			policyNumber string,
 		) (application.LookupResult, error) {
@@ -211,18 +211,6 @@ func newTestDocumentServer(
 	return &documentServer{
 		logger:         slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		requestTimeout: time.Second, maximumResponseBytes: maximumResponseBytes,
-		find: findDocumentsExecutorFunc(find),
+		findDocuments: find,
 	}
-}
-
-type findDocumentsExecutorFunc func(
-	context.Context,
-	string,
-) (application.LookupResult, error)
-
-func (function findDocumentsExecutorFunc) Execute(
-	ctx context.Context,
-	policyNumber string,
-) (application.LookupResult, error) {
-	return function(ctx, policyNumber)
 }

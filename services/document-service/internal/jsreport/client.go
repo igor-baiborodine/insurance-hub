@@ -107,7 +107,7 @@ type reportData struct {
 	AgentLogin   *string         `json:"agentLogin"`
 }
 
-// Render submits one exact legacy-compatible request and accepts only a useful bounded PDF.
+// Render submits one POLICY template request and accepts only a useful bounded PDF.
 func (client *Client) Render(
 	ctx context.Context,
 	registration domain.PolicyRegistration,

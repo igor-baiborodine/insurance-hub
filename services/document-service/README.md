@@ -373,10 +373,10 @@ adopts compatible fixes through its own reviewed changes and behavior tests.
 | `internal/service` | Construct the one provider, three listeners, owned gateway connection and servers; own channel readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `internal/domain`, `internal/application` | Wire-independent Document values, lookup behavior and the generation use case. Generation validates normalized policy data and owns render → upload → metadata order, skipping the metadata row a replay has already recorded, without compensation or repair. |
 | `internal/jsreport` | Fixed `POLICY` request mapping, exact decimal/date/null preservation, two-second connection/eight-second request bounds and useful bounded-PDF validation. |
-| `internal/kafka` | Dashboard-aligned TLS consumer, topic and inactive-group preflight, earliest start, one-record polling, exact event mapping, assignment/readiness state, commit after handling and bounded shutdown. |
+| `internal/kafka` | Dashboard-aligned TLS consumer, topic and inactive-group preflight, earliest start, one-record polling, exact event mapping, the injected `GenerateDocument` function, assignment/readiness state, commit after handling and bounded shutdown. |
 | `internal/postgres`, `internal/objectstore` | Bounded metadata/object reads plus separate metadata-insert and known-size `application/pdf` upload adapters. External SQL/SDK types remain outside the application ports. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
-| `internal/grpc` | Generated lookup registration, request validation, deadlines, size limits, safe status mapping and final-status observation. |
+| `internal/grpc` | Generated lookup registration, request validation, the injected `FindDocuments` function, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Document identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Transport, lookup and dependency signals; shared provider construction with local policy and metric views. |
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |

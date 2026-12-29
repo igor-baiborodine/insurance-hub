@@ -20,7 +20,7 @@ var (
 	)
 )
 
-// PolicyDate is one validated calendar date represented by the legacy three-integer wire shape.
+// PolicyDate is one validated calendar date, carried on the wire as [year, month, day].
 type PolicyDate struct {
 	year  int
 	month int
@@ -49,7 +49,7 @@ type PolicyRegistration struct {
 	agentLogin   *string
 }
 
-// NewPolicyRegistration validates the normalized legacy-compatible event values.
+// NewPolicyRegistration validates the normalized registration event values.
 func NewPolicyRegistration(input PolicyRegistrationInput) (PolicyRegistration, error) {
 	if len(input.Number) == 0 || len(input.Number) > maximumPolicyNumberBytes ||
 		!policyNumberPattern.MatchString(input.Number) {
@@ -111,7 +111,7 @@ func (date PolicyDate) time() time.Time {
 	return time.Date(date.year, time.Month(date.month), date.day, 0, 0, 0, 0, time.UTC)
 }
 
-// Parts returns the legacy three-integer date representation.
+// Parts returns the date as its [year, month, day] wire representation.
 func (date PolicyDate) Parts() [3]int { return [3]int{date.year, date.month, date.day} }
 
 // Year returns the four-digit calendar year.
@@ -129,16 +129,16 @@ func (registration PolicyRegistration) From() PolicyDate { return registration.f
 // To returns the policy end date.
 func (registration PolicyRegistration) To() PolicyDate { return registration.to }
 
-// PolicyHolder returns the legacy policy-holder text.
+// PolicyHolder returns the policy-holder text from the event.
 func (registration PolicyRegistration) PolicyHolder() string { return registration.policyHolder }
 
-// ProductCode returns the legacy product code.
+// ProductCode returns the product code from the event.
 func (registration PolicyRegistration) ProductCode() string { return registration.productCode }
 
 // TotalPremium returns the exact validated JSON number token.
 func (registration PolicyRegistration) TotalPremium() string { return registration.totalPremium }
 
-// AgentLogin returns a copy of the nullable legacy agent login.
+// AgentLogin returns a copy of the event's nullable agent login.
 func (registration PolicyRegistration) AgentLogin() *string {
 	if registration.agentLogin == nil {
 		return nil

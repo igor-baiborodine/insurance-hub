@@ -1,4 +1,4 @@
-// Package kafka consumes the legacy policy registration envelope for Document generation.
+// Package kafka consumes the Policy registration event envelope for Document generation.
 package kafka
 
 import (
@@ -58,9 +58,8 @@ type Settings struct {
 	CommitFailure func(context.Context, string)
 }
 
-type generator interface {
-	Execute(context.Context, domain.PolicyRegistration) (application.GenerationResult, error)
-}
+// GenerateDocument invokes the application use case without exposing Kafka types to it.
+type GenerateDocument func(context.Context, domain.PolicyRegistration) (application.GenerationResult, error)
 
 type pollResult struct {
 	records []*kgo.Record
@@ -100,22 +99,27 @@ func (client franzClient) CloseAllowingRebalance() { client.client.CloseAllowing
 
 // Worker synchronously handles one registration at a time and commits only handled records.
 type Worker struct {
-	client        consumerClient
-	preflight     func(context.Context) (consumerClient, error)
-	generator     generator
-	logger        *slog.Logger
-	assigned      *atomic.Bool
-	eventType     string
-	propagator    propagation.TextMapPropagator
-	observe       func(context.Context, string) (context.Context, func(context.Context, string, error))
-	commitFailure func(context.Context, string)
-	retryInitial  time.Duration
+	client           consumerClient
+	preflight        func(context.Context) (consumerClient, error)
+	generateDocument GenerateDocument
+	logger           *slog.Logger
+	assigned         *atomic.Bool
+	eventType        string
+	propagator       propagation.TextMapPropagator
+	observe          func(context.Context, string) (context.Context, func(context.Context, string, error))
+	commitFailure    func(context.Context, string)
+	retryInitial     time.Duration
 }
 
 // NewWorker constructs one independently owned Document group consumer after preflight.
-func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Worker, error) {
+func NewWorker(
+	settings Settings,
+	generateDocument GenerateDocument,
+	logger *slog.Logger,
+) (*Worker, error) {
 	if len(settings.Brokers) == 0 || settings.Group == "" || settings.Topic == "" ||
-		settings.ClientID == "" || settings.EventType == "" || generator == nil || logger == nil {
+		settings.ClientID == "" || settings.EventType == "" || generateDocument == nil ||
+		logger == nil {
 		return nil, errors.New(
 			"configure Document registration worker: incomplete settings",
 		)
@@ -168,7 +172,7 @@ func NewWorker(settings Settings, generator generator, logger *slog.Logger) (*Wo
 		}),
 	}
 	worker := &Worker{
-		generator: generator, logger: logger, assigned: assigned,
+		generateDocument: generateDocument, logger: logger, assigned: assigned,
 		eventType: settings.EventType, propagator: settings.Propagator,
 		observe: settings.Observe, commitFailure: settings.CommitFailure,
 		retryInitial: retryInitial,
@@ -308,16 +312,20 @@ func describeInactiveGroup(ctx context.Context, client requestClient, group stri
 	return nil
 }
 
-func newWorker(client consumerClient, generator generator, logger *slog.Logger) *Worker {
+func newWorker(
+	client consumerClient,
+	generateDocument GenerateDocument,
+	logger *slog.Logger,
+) *Worker {
 	assigned := &atomic.Bool{}
 	assigned.Store(true)
 	return &Worker{
-		client:       client,
-		generator:    generator,
-		logger:       logger,
-		assigned:     assigned,
-		eventType:    "registered",
-		retryInitial: time.Millisecond,
+		client:           client,
+		generateDocument: generateDocument,
+		logger:           logger,
+		assigned:         assigned,
+		eventType:        "registered",
+		retryInitial:     time.Millisecond,
 	}
 }
 
@@ -454,7 +462,7 @@ func (worker *Worker) attempt(
 			worker.logger.WarnContext(recordCtx, "malformed policy event skipped")
 		}
 	} else if !*handled {
-		if _, err := worker.generator.Execute(recordCtx, registration); err != nil {
+		if _, err := worker.generateDocument(recordCtx, registration); err != nil {
 			// Only shutdown cancels a record; a dependency deadline is a handling failure.
 			if ctx.Err() != nil {
 				finish(recordCtx, "cancelled", err)
