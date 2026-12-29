@@ -8,7 +8,10 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import uuid
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -26,6 +29,62 @@ SMOKE_LABEL = "insurance-hub.io/payment-disposable"
 POSTGRES_IMAGE = (
     "postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 )
+
+
+@pytest.fixture
+def body_server() -> Iterator[tuple[ThreadingHTTPServer, list[bytes]]]:
+    bodies: list[bytes] = [b""]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(bodies[0])))
+            self.end_headers()
+            self.wfile.write(bodies[0])
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, bodies
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_response_reads_an_account_list_larger_than_one_kibibyte(
+    body_server: tuple[ThreadingHTTPServer, list[bytes]],
+) -> None:
+    # given
+    server, bodies = body_server
+    accounts = [
+        {"policyAccountNumber": f"SYN-{index:04d}", "policyNumber": "P"} for index in range(40)
+    ]
+    bodies[0] = json.dumps(accounts).encode()
+    assert len(bodies[0]) > 1024
+
+    # when
+    status, body = payment.response(server.server_address[1], "/payment/accounts")
+
+    # then
+    assert status == 200
+    assert json.loads(body) == accounts
+
+
+def test_response_rejects_a_body_over_the_read_limit(
+    body_server: tuple[ThreadingHTTPServer, list[bytes]],
+) -> None:
+    # given
+    server, bodies = body_server
+    bodies[0] = b"[" + b" " * payment.MAX_RESPONSE_BYTES + b"]"
+
+    # when / then
+    with pytest.raises(DeploymentError, match="exceeds the read limit"):
+        payment.response(server.server_address[1], "/payment/accounts")
 
 
 def disposable_config_data(serving_data: dict[str, str]) -> dict[str, str]:
