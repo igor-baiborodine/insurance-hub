@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres"
 )
 
@@ -154,7 +155,7 @@ func TestStore_SlowStatementTimesOutWithinTheQueryBound(t *testing.T) {
 	started := time.Now()
 
 	// when the statement importer resumes a source
-	_, err = store.ResumeStatement(ctx, application.StatementSnapshot{SourceName: "synthetic"})
+	_, err = store.ResumeStatement(ctx, domain.StatementSnapshot{SourceName: "synthetic"})
 	elapsed := time.Since(started)
 
 	// then
@@ -175,9 +176,9 @@ func TestStore_StatementPostingBudgetGrowsWithItsCredits(t *testing.T) {
 		t.Fatal(err)
 	}
 	post := func(credits int) (time.Duration, error) {
-		statement := application.BankStatement{
-			Snapshot: application.StatementSnapshot{SourceName: "synthetic"},
-			Credits:  make([]application.StatementCredit, credits),
+		statement := domain.BankStatement{
+			Snapshot: domain.StatementSnapshot{SourceName: "synthetic"},
+			Credits:  make([]domain.StatementCredit, credits),
 		}
 		started := time.Now()
 		_, err := store.StoreStatement(t.Context(), statement, time.Now())

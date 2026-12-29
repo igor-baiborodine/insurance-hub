@@ -26,6 +26,7 @@ import (
 	paymentv1 "github.com/igor-baiborodine/insurance-hub/services/payment-service/gen/payment/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/config"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/gateway"
 	transport "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/grpc"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres"
@@ -56,14 +57,21 @@ func TestRun_PaymentAccountReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	businessTime := time.Date(2025, time.December, 31, 23, 0, 0, 0, time.UTC)
-	reads, err := application.NewAccountReads(store, func() time.Time { return businessTime })
+	listAccounts, err := application.NewListAccounts(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getAccountBalance, err := application.NewGetAccountBalance(
+		store,
+		func() time.Time { return businessTime },
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := businessCounts(t, ctx, fixture)
 
 	// when
-	accounts, err := reads.List(ctx)
+	accounts, err := listAccounts.Execute(ctx)
 	// then
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +99,7 @@ func TestRun_PaymentAccountReads(t *testing.T) {
 			businessTime = test.date
 
 			// when
-			got, err := reads.Balance(ctx, "SYN-ACCOUNT-A")
+			got, err := getAccountBalance.Execute(ctx, "SYN-ACCOUNT-A")
 
 			// then
 			if err != nil || got.Balance != test.balance {
@@ -109,7 +117,7 @@ func TestRun_PaymentAccountReads(t *testing.T) {
 	}
 	t.Run("missing account", func(t *testing.T) {
 		// when
-		_, err := reads.Balance(ctx, "SYN-ACCOUNT-MISSING")
+		_, err := getAccountBalance.Execute(ctx, "SYN-ACCOUNT-MISSING")
 
 		// then
 		if !errors.Is(err, application.ErrAccountNotFound) {
@@ -120,7 +128,7 @@ func TestRun_PaymentAccountReads(t *testing.T) {
 	t.Run("composed private HTTP", func(t *testing.T) {
 		// given
 		businessTime = time.Date(2026, time.January, 7, 23, 0, 0, 0, time.UTC)
-		handler := composedAccountHandler(t, reads)
+		handler := composedAccountHandler(t, listAccounts, getAccountBalance)
 
 		// when
 		list := httptest.NewRecorder()
@@ -176,7 +184,11 @@ func TestRun_PaymentAccountReads(t *testing.T) {
 	}
 }
 
-func composedAccountHandler(t *testing.T, reads *application.AccountReads) http.Handler {
+func composedAccountHandler(
+	t *testing.T,
+	listAccounts *application.ListAccounts,
+	getAccountBalance *application.GetAccountBalance,
+) http.Handler {
 	t.Helper()
 	listener := bufconn.Listen(1 << 20)
 	server, err := transport.NewServer(
@@ -188,7 +200,8 @@ func composedAccountHandler(t *testing.T, reads *application.AccountReads) http.
 			MaxReceiveBytes: 1 << 20,
 			MaxSendBytes:    8 << 20,
 		},
-		reads,
+		listAccounts.Execute,
+		getAccountBalance.Execute,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -357,7 +370,7 @@ func writerSettings(t *testing.T, fixture *postgresfixture.Fixture) config.Datab
 	return settings.Database
 }
 
-func findAccount(t *testing.T, accounts []application.Account, number string) application.Account {
+func findAccount(t *testing.T, accounts []domain.Account, number string) domain.Account {
 	t.Helper()
 	for _, account := range accounts {
 		if account.PolicyAccountNumber == number {
@@ -365,7 +378,7 @@ func findAccount(t *testing.T, accounts []application.Account, number string) ap
 		}
 	}
 	t.Fatalf("account %q not found in %+v", number, accounts)
-	return application.Account{}
+	return domain.Account{}
 }
 
 func businessCounts(

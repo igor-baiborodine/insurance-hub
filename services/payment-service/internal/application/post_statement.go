@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 // StatementState is the durable progress of one logical source and digest.
@@ -26,43 +28,43 @@ type StatementReceipt struct {
 
 // StatementStore atomically resolves accounts and stores a receipt with all accepted credits.
 type StatementStore interface {
-	StoreStatement(context.Context, BankStatement, time.Time) (StatementReceipt, error)
+	StoreStatement(context.Context, domain.BankStatement, time.Time) (StatementReceipt, error)
 }
 
-// StatementPostings commits validated bank statements through the Payment-owned transaction.
-type StatementPostings struct {
+// PostStatement commits one validated bank statement through the Payment-owned transaction.
+type PostStatement struct {
 	statements StatementStore
 	now        func() time.Time
 }
 
-// NewStatementPostings wires statement persistence and its UTC creation-date clock.
-func NewStatementPostings(
+// NewPostStatement wires statement persistence and its UTC creation-date clock.
+func NewPostStatement(
 	statements StatementStore,
 	now func() time.Time,
-) (*StatementPostings, error) {
+) (*PostStatement, error) {
 	if statements == nil || now == nil {
-		return nil, errors.New("statement postings: all dependencies are required")
+		return nil, errors.New("post statement: all dependencies are required")
 	}
-	return &StatementPostings{statements: statements, now: now}, nil
+	return &PostStatement{statements: statements, now: now}, nil
 }
 
-// Post stores one durable outcome without exposing statement contents in failures.
-func (postings *StatementPostings) Post(
+// Execute stores one durable outcome without exposing statement contents in failures.
+func (useCase *PostStatement) Execute(
 	ctx context.Context,
-	statement BankStatement,
+	statement domain.BankStatement,
 ) (StatementReceipt, error) {
 	if !validStatementIdentity(statement.Snapshot) {
-		return StatementReceipt{}, ErrStatementInvalid
+		return StatementReceipt{}, domain.ErrStatementInvalid
 	}
-	instant := postings.now().UTC()
+	instant := useCase.now().UTC()
 	creationDate := time.Date(
 		instant.Year(), instant.Month(), instant.Day(), 0, 0, 0, 0, time.UTC,
 	)
-	return postings.statements.StoreStatement(ctx, statement, creationDate)
+	return useCase.statements.StoreStatement(ctx, statement, creationDate)
 }
 
-func validStatementIdentity(snapshot StatementSnapshot) bool {
-	if !ValidStatementSourceName(snapshot.SourceName) ||
+func validStatementIdentity(snapshot domain.StatementSnapshot) bool {
+	if !domain.ValidStatementSourceName(snapshot.SourceName) ||
 		len(snapshot.SHA256) != 64 {
 		return false
 	}

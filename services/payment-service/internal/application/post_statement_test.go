@@ -6,9 +6,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
-func TestNewStatementPostings_RequiresDependencies(t *testing.T) {
+func TestNewPostStatement_RequiresDependencies(t *testing.T) {
 	// given
 	store := &fakeStatementStore{}
 	for _, test := range []struct {
@@ -21,22 +23,22 @@ func TestNewStatementPostings_RequiresDependencies(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// when
-			postings, err := NewStatementPostings(test.store, test.now)
+			postings, err := NewPostStatement(test.store, test.now)
 
 			// then
 			if postings != nil || err == nil {
-				t.Fatalf("NewStatementPostings() = (%v, %v)", postings, err)
+				t.Fatalf("NewPostStatement() = (%v, %v)", postings, err)
 			}
 		})
 	}
 }
 
-func TestStatementPostings_Post_UsesOneUTCCreationDate(t *testing.T) {
+func TestPostStatement_UsesOneUTCCreationDate(t *testing.T) {
 	// given
 	wantReceipt := StatementReceipt{ID: 7, State: StatementPosted}
 	store := &fakeStatementStore{receipt: wantReceipt}
 	clockCalls := 0
-	postings, err := NewStatementPostings(store, func() time.Time {
+	postings, err := NewPostStatement(store, func() time.Time {
 		clockCalls++
 		return time.Date(
 			2018, time.August, 2, 23, 30, 0, 0,
@@ -49,11 +51,11 @@ func TestStatementPostings_Post_UsesOneUTCCreationDate(t *testing.T) {
 	statement := validStatement()
 
 	// when
-	receipt, err := postings.Post(t.Context(), statement)
+	receipt, err := postings.Execute(t.Context(), statement)
 
 	// then
 	if err != nil || receipt != wantReceipt {
-		t.Fatalf("Post() = (%+v, %v)", receipt, err)
+		t.Fatalf("Execute() = (%+v, %v)", receipt, err)
 	}
 	wantDate := time.Date(2018, time.August, 2, 0, 0, 0, 0, time.UTC)
 	if store.statement.Snapshot.SHA256 != statement.Snapshot.SHA256 ||
@@ -65,34 +67,34 @@ func TestStatementPostings_Post_UsesOneUTCCreationDate(t *testing.T) {
 	}
 }
 
-func TestStatementPostings_Post_RejectsInvalidIdentityAndPreservesStoreFailure(t *testing.T) {
+func TestPostStatement_RejectsInvalidIdentityAndPreservesStoreFailure(t *testing.T) {
 	// given
 	storeErr := errors.New("storage marker")
 	store := &fakeStatementStore{err: storeErr}
-	postings, err := NewStatementPostings(store, time.Now)
+	postings, err := NewPostStatement(store, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []BankStatement{
+	for _, statement := range []domain.BankStatement{
 		{},
-		{Snapshot: StatementSnapshot{
+		{Snapshot: domain.StatementSnapshot{
 			SourceName: "../bankStatements_2018_8_2.csv",
 			SHA256:     strings.Repeat("a", 64),
 		}},
-		{Snapshot: StatementSnapshot{SourceName: "bankStatements_2018_8_2.csv", SHA256: "UPPER" +
+		{Snapshot: domain.StatementSnapshot{SourceName: "bankStatements_2018_8_2.csv", SHA256: "UPPER" +
 			strings.Repeat("a", 59)}},
 	} {
 		// when
-		_, err := postings.Post(t.Context(), statement)
+		_, err := postings.Execute(t.Context(), statement)
 
 		// then
-		if !errors.Is(err, ErrStatementInvalid) {
+		if !errors.Is(err, domain.ErrStatementInvalid) {
 			t.Fatalf("invalid identity error = %v", err)
 		}
 	}
 
 	// when
-	_, err = postings.Post(t.Context(), validStatement())
+	_, err = postings.Execute(t.Context(), validStatement())
 
 	// then
 	if !errors.Is(err, storeErr) {
@@ -100,15 +102,15 @@ func TestStatementPostings_Post_RejectsInvalidIdentityAndPreservesStoreFailure(t
 	}
 }
 
-func validStatement() BankStatement {
-	return BankStatement{Snapshot: StatementSnapshot{
+func validStatement() domain.BankStatement {
+	return domain.BankStatement{Snapshot: domain.StatementSnapshot{
 		SourceName: "bankStatements_2018_8_2.csv",
 		SHA256:     strings.Repeat("a", 64),
 	}}
 }
 
 type fakeStatementStore struct {
-	statement    BankStatement
+	statement    domain.BankStatement
 	creationDate time.Time
 	receipt      StatementReceipt
 	err          error
@@ -116,7 +118,7 @@ type fakeStatementStore struct {
 
 func (store *fakeStatementStore) StoreStatement(
 	_ context.Context,
-	statement BankStatement,
+	statement domain.BankStatement,
 	creationDate time.Time,
 ) (StatementReceipt, error) {
 	store.statement = statement

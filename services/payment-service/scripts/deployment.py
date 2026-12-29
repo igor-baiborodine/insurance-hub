@@ -24,6 +24,7 @@ from scripts.go.service import deployment as lifecycle
 from scripts.go.service import release
 from scripts.go.service.configuration import service_record, target_record
 from scripts.go.service.tooling_contracts import (
+    MAX_RESPONSE_BYTES,
     AdministrationError,
     OwnedPortForward,
     PortForwardSpec,
@@ -1118,9 +1119,11 @@ def response(port: int, path: str, payload: bytes | None = None) -> tuple[int, b
             "POST" if payload else "GET", path, payload, {"Content-Type": "application/json"}
         )
         result = conn.getresponse()
-        return result.status, result.read(1024)
+        status, body = result.status, result.read(MAX_RESPONSE_BYTES + 1)
     finally:
         conn.close()
+    require(len(body) <= MAX_RESPONSE_BYTES, f"Payment {path} response exceeds the read limit")
+    return status, body
 
 
 def validate_direct_rpc_output(output: str) -> None:

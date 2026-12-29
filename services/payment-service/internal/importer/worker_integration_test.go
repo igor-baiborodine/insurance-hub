@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/csv"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/config"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/importer"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/objectstore"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres"
@@ -55,13 +57,13 @@ INSERT INTO public.policy_account (
 		t.Fatal(err)
 	}
 	t.Cleanup(reader.Close)
-	postings, err := application.NewStatementPostings(store, func() time.Time {
+	postings, err := application.NewPostStatement(store, func() time.Time {
 		return time.Date(2018, time.August, 2, 12, 0, 0, 0, time.UTC)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	imports, err := application.NewStatementImports(reader, postings, store)
+	imports, err := application.NewImportStatement(reader, postings, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ INSERT INTO public.policy_account (
 	putStatementObject(t, ctx, objects.Client, olderName, olderContent)
 	putStatementObject(t, ctx, objects.Client, futureName, statementWorkerContent("3"))
 	postedStatement := statementWorkerStatement(t, postedName, postedContent)
-	postedReceipt, err := postings.Post(ctx, postedStatement)
+	postedReceipt, err := postings.Execute(ctx, postedStatement)
 	if err != nil || postedReceipt.State != application.StatementPosted {
 		t.Fatalf("prepare posted receipt = (%+v, %v)", postedReceipt, err)
 	}
@@ -82,7 +84,7 @@ INSERT INTO public.policy_account (
 	started := make(chan string, 1)
 	release := make(chan struct{})
 	blocking := &blockingStatementImporter{
-		next: imports, started: started, release: release,
+		next: imports.Execute, started: started, release: release,
 	}
 	outcomes := make(chan importer.Outcome, 2)
 	businessDate := time.Date(2018, time.August, 2, 23, 59, 0, 0, time.UTC)
@@ -102,7 +104,7 @@ INSERT INTO public.policy_account (
 		},
 		reader,
 		store,
-		blocking,
+		blocking.Import,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -147,11 +149,14 @@ SELECT COUNT(*)::text || ':' ||
 FROM public.statement_receipt;`); got != "2:2:2" {
 		t.Fatalf("receipt and credit facts = %q", got)
 	}
-	reads, err := application.NewAccountReads(store, func() time.Time { return businessDate })
+	getAccountBalance, err := application.NewGetAccountBalance(
+		store,
+		func() time.Time { return businessDate },
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	balance, err := reads.Balance(ctx, statementWorkerAccount)
+	balance, err := getAccountBalance.Execute(ctx, statementWorkerAccount)
 	if err != nil || balance.Balance != "20.42" {
 		t.Fatalf("dated balance = (%+v, %v)", balance, err)
 	}
@@ -163,7 +168,7 @@ FROM public.statement_receipt;`); got != "2:2:2" {
 }
 
 type blockingStatementImporter struct {
-	next    importer.StatementImporter
+	next    importer.ImportStatement
 	started chan<- string
 	release <-chan struct{}
 	active  atomic.Int32
@@ -195,7 +200,7 @@ func (imports *blockingStatementImporter) Import(
 	if err := ctx.Err(); err != nil {
 		return application.StatementReceipt{}, err
 	}
-	return imports.next.Import(ctx, source)
+	return imports.next(ctx, source)
 }
 
 func (imports *blockingStatementImporter) sources() []string {
@@ -227,12 +232,12 @@ func statementWorkerStatement(
 	t *testing.T,
 	name string,
 	content []byte,
-) application.BankStatement {
+) domain.BankStatement {
 	t.Helper()
 	digest := sha256.Sum256(content)
-	statement, err := application.ParseBankStatement(application.StatementSnapshot{
+	statement, err := domain.NewBankStatement(domain.StatementSnapshot{
 		SourceName: name, SHA256: fmt.Sprintf("%x", digest), Content: content,
-	})
+	}, statementRows(t, content))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,4 +326,20 @@ func receiveIntegrationError(t *testing.T, ctx context.Context, result <-chan er
 		t.Fatal("statement importer did not drain")
 		return nil
 	}
+}
+
+// statementRows reads the synthetic headered CSV rows that a test statement contains.
+func statementRows(t *testing.T, content []byte) []domain.StatementRow {
+	t.Helper()
+	records, err := csv.NewReader(bytes.NewReader(content)).ReadAll()
+	if err != nil || len(records) == 0 {
+		t.Fatal("read synthetic statement rows:", err)
+	}
+	rows := make([]domain.StatementRow, 0, len(records)-1)
+	for _, record := range records[1:] {
+		rows = append(rows, domain.StatementRow{
+			EffectiveDate: record[2], AccountNumber: record[3], Amount: record[4],
+		})
+	}
+	return rows
 }

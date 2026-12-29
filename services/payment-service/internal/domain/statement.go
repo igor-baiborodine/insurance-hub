@@ -1,11 +1,8 @@
-package application
+package domain
 
 import (
-	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,14 +13,8 @@ var statementSourceName = regexp.MustCompile(
 	`\AbankStatements_[1-9][0-9]{3}_(?:[1-9]|1[0-2])_(?:[1-9]|[12][0-9]|3[01])\.csv\z`,
 )
 
-var (
-	// ErrStatementInvalid reports a statement that cannot be accepted as a complete file.
-	ErrStatementInvalid = errors.New("bank statement is invalid")
-	// ErrStatementLimit reports a statement that exceeds the configured snapshot bound.
-	ErrStatementLimit = errors.New("bank statement exceeds the accepted size")
-	// ErrStatementUnavailable reports a failed object-store snapshot read.
-	ErrStatementUnavailable = errors.New("bank statement is unavailable")
-)
+// ErrStatementInvalid reports a statement that cannot be accepted as a complete file.
+var ErrStatementInvalid = errors.New("bank statement is invalid")
 
 // StatementSnapshot contains the exact source bytes and their digest from one bounded read.
 type StatementSnapshot struct {
@@ -43,6 +34,35 @@ type StatementCredit struct {
 type BankStatement struct {
 	Snapshot StatementSnapshot
 	Credits  []StatementCredit
+}
+
+// StatementRow is one statement line's effective date, account number and amount as written.
+type StatementRow struct {
+	EffectiveDate string
+	AccountNumber string
+	Amount        string
+}
+
+// NewBankStatement accepts every row in file order or rejects the whole statement. A row needs an
+// ISO effective date and an amount that fits numeric(19,2) without rounding.
+func NewBankStatement(snapshot StatementSnapshot, rows []StatementRow) (BankStatement, error) {
+	credits := make([]StatementCredit, 0, len(rows))
+	for _, row := range rows {
+		effectiveDate, err := time.Parse(time.DateOnly, row.EffectiveDate)
+		if err != nil {
+			return BankStatement{}, ErrStatementInvalid
+		}
+		amount, ok := numeric19Scale2(row.Amount)
+		if !ok {
+			return BankStatement{}, ErrStatementInvalid
+		}
+		credits = append(credits, StatementCredit{
+			EffectiveDate: effectiveDate,
+			AccountNumber: row.AccountNumber,
+			Amount:        amount,
+		})
+	}
+	return BankStatement{Snapshot: snapshot, Credits: credits}, nil
 }
 
 // ValidStatementSourceName reports the accepted unpadded UTC daily object-key shape.
@@ -85,41 +105,6 @@ func StatementSourceDate(sourceName string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return date, true
-}
-
-// ParseBankStatement validates a complete headered RFC 4180 statement before returning credits.
-func ParseBankStatement(snapshot StatementSnapshot) (BankStatement, error) {
-	reader := csv.NewReader(bytes.NewReader(snapshot.Content))
-	header, err := reader.Read()
-	if err != nil || len(header) < 5 {
-		return BankStatement{}, ErrStatementInvalid
-	}
-
-	credits := make([]StatementCredit, 0)
-	for {
-		record, readErr := reader.Read()
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil || len(record) < 5 {
-			return BankStatement{}, ErrStatementInvalid
-		}
-		effectiveDate, dateErr := time.Parse("2006-01-02", record[2])
-		if dateErr != nil {
-			return BankStatement{}, ErrStatementInvalid
-		}
-		amount, amountOK := numeric19Scale2(record[4])
-		if !amountOK {
-			return BankStatement{}, ErrStatementInvalid
-		}
-		credits = append(credits, StatementCredit{
-			EffectiveDate: effectiveDate,
-			AccountNumber: record[3],
-			Amount:        amount,
-		})
-	}
-
-	return BankStatement{Snapshot: snapshot, Credits: credits}, nil
 }
 
 func numeric19Scale2(value string) (string, bool) {

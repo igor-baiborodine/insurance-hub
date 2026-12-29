@@ -61,7 +61,7 @@ func TestWorker_ProcessesPostedThenEligibleSourcesWithoutOverlappingTicks(t *tes
 			"bankStatements_2018_8_2.csv",
 		}},
 		&fakePosted{sources: []string{"bankStatements_2018_8_1.csv"}},
-		imports,
+		imports.Import,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +156,7 @@ func TestWorker_ClassifiesBoundedTickOutcomes(t *testing.T) {
 				},
 				&fakeCatalog{sources: test.sources, err: test.catalogErr},
 				&fakePosted{sources: test.posted},
-				&fakeImports{receipt: test.receipt, err: test.err},
+				(&fakeImports{receipt: test.receipt, err: test.err}).Import,
 			)
 			if err != nil {
 				t.Fatal(err)

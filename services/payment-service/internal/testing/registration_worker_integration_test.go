@@ -79,7 +79,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrations, err := application.NewPolicyRegistrations(store, time.Now)
+	registrations, err := application.NewRegisterPolicy(store, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	// when
 	// The disposable broker has no group or committed progress before the first start.
 	produce(t, ctx, kafka.client, registration)
-	worker := qualificationWorker(t, kafka, registrations, observer)
+	worker := qualificationWorker(t, kafka, registrations.Execute, observer)
 	runWorkerUntilOffset(t, ctx, worker, kafka.client, 1)
 
 	// then
@@ -119,8 +119,8 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 				"REVOKE INSERT ON public.accounting_entry FROM go_payment_writer",
 			)
 			produce(t, ctx, kafka.client, rollback)
-			recorder := &recordingOperation{next: registrations}
-			worker := qualificationWorker(t, kafka, recorder, observer)
+			recorder := &recordingOperation{next: registrations.Execute}
+			worker := qualificationWorker(t, kafka, recorder.RegisterPolicy, observer)
 			if err := worker.Preflight(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -163,8 +163,8 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 			// given
 			interrupted := changedPolicyNumber(registration, "SYN-442-INTERRUPTED")
 			produce(t, ctx, kafka.client, interrupted)
-			operation := &cancelAfterSuccess{next: registrations}
-			worker := qualificationWorker(t, kafka, operation, observer)
+			operation := &cancelAfterSuccess{next: registrations.Execute}
+			worker := qualificationWorker(t, kafka, operation.RegisterPolicy, observer)
 			runCtx, cancelRun := context.WithCancel(ctx)
 			operation.cancel = cancelRun
 			if err := worker.Preflight(runCtx); err != nil {
@@ -181,7 +181,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 			}
 			assertOffset(t, ctx, kafka.client, 2)
 			durable := readRegistration(t, ctx, database, interrupted.Key)
-			restarted := qualificationWorker(t, kafka, registrations, observer)
+			restarted := qualificationWorker(t, kafka, registrations.Execute, observer)
 			runWorkerUntilOffset(t, ctx, restarted, kafka.client, 3)
 			if replayed := readRegistration(
 				t,
@@ -193,7 +193,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 			}
 
 			produce(t, ctx, kafka.client, interrupted)
-			identical := qualificationWorker(t, kafka, registrations, observer)
+			identical := qualificationWorker(t, kafka, registrations.Execute, observer)
 			runWorkerUntilOffset(t, ctx, identical, kafka.client, 4)
 			if replayed := readRegistration(
 				t,
@@ -214,9 +214,9 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		operation := &blockingFailure{
-			next: registrations, started: started, release: release,
+			next: registrations.Execute, started: started, release: release,
 		}
-		worker := qualificationWorker(t, kafka, operation, observer)
+		worker := qualificationWorker(t, kafka, operation.RegisterPolicy, observer)
 		if err := worker.Preflight(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -270,8 +270,8 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		}
 		assertOffset(t, ctx, kafka.client, 4)
 		assertRegistrationCounts(t, ctx, database, later.Key, 0, 0)
-		recorder := &recordingOperation{next: registrations}
-		restarted := qualificationWorker(t, kafka, recorder, observer)
+		recorder := &recordingOperation{next: registrations.Execute}
+		restarted := qualificationWorker(t, kafka, recorder.RegisterPolicy, observer)
 		if err := runWorkerUntil(t, ctx, restarted, func() bool {
 			return len(recorder.premiums()) >= 2
 		}); err != nil {
@@ -297,7 +297,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		waitForInactiveGroup(t, ctx, kafka.client)
 		commitOffset(t, ctx, kafka.client, 1006)
 		kafka.logs.Reset()
-		worker := qualificationWorker(t, kafka, registrations, observer)
+		worker := qualificationWorker(t, kafka, registrations.Execute, observer)
 
 		// when: the replay stops at the conflicting registration at offset 4, which is retried
 		runErr := runWorkerUntil(t, ctx, worker, func() bool {
@@ -350,7 +350,7 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 		produce(t, ctx, kafka.client, belowStart)
 		commitOffset(t, ctx, kafka.client, 0)
 		kafka.logs.Reset()
-		worker := qualificationWorker(t, kafka, registrations, observer)
+		worker := qualificationWorker(t, kafka, registrations.Execute, observer)
 
 		// when
 		runWorkerUntilOffset(t, ctx, worker, kafka.client, 7)
@@ -386,10 +386,6 @@ func TestRun_PaymentRegistrationWorker(t *testing.T) {
 	}
 }
 
-type registrationOperation interface {
-	RegisterPolicy(context.Context, application.PolicyRegistration) error
-}
-
 func writerSettings(t *testing.T, fixture *postgresfixture.Fixture) config.Database {
 	t.Helper()
 	t.Setenv("PAYMENT_DATABASE_URL", fixture.WriterURL("payment"))
@@ -406,7 +402,7 @@ func writerSettings(t *testing.T, fixture *postgresfixture.Fixture) config.Datab
 }
 
 type cancelAfterSuccess struct {
-	next   registrationOperation
+	next   paymentkafka.RegisterPolicy
 	cancel context.CancelFunc
 }
 
@@ -414,7 +410,7 @@ func (operation *cancelAfterSuccess) RegisterPolicy(
 	ctx context.Context,
 	registration application.PolicyRegistration,
 ) error {
-	if err := operation.next.RegisterPolicy(ctx, registration); err != nil {
+	if err := operation.next(ctx, registration); err != nil {
 		return err
 	}
 	operation.cancel()
@@ -424,7 +420,7 @@ func (operation *cancelAfterSuccess) RegisterPolicy(
 // recordingOperation records the premium of each registration it passes on, which tells the
 // held registration apart from the original one with the same policy number.
 type recordingOperation struct {
-	next    registrationOperation
+	next    paymentkafka.RegisterPolicy
 	mu      sync.Mutex
 	handled []string
 }
@@ -436,7 +432,7 @@ func (operation *recordingOperation) RegisterPolicy(
 	operation.mu.Lock()
 	operation.handled = append(operation.handled, registration.Premium)
 	operation.mu.Unlock()
-	return operation.next.RegisterPolicy(ctx, registration)
+	return operation.next(ctx, registration)
 }
 
 func (operation *recordingOperation) premiums() []string {
@@ -446,7 +442,7 @@ func (operation *recordingOperation) premiums() []string {
 }
 
 type blockingFailure struct {
-	next     registrationOperation
+	next     paymentkafka.RegisterPolicy
 	started  chan<- struct{}
 	release  <-chan struct{}
 	once     sync.Once
@@ -458,7 +454,7 @@ func (operation *blockingFailure) RegisterPolicy(
 	ctx context.Context,
 	registration application.PolicyRegistration,
 ) error {
-	err := operation.next.RegisterPolicy(ctx, registration)
+	err := operation.next(ctx, registration)
 	if err == nil {
 		return nil
 	}
@@ -499,7 +495,7 @@ func waitForBlockedAttempts(
 func qualificationWorker(
 	t *testing.T,
 	kafka *kafkaFixture,
-	registrations registrationOperation,
+	registerPolicy paymentkafka.RegisterPolicy,
 	observer *telemetry.EventObserver,
 ) *paymentkafka.RegistrationWorker {
 	t.Helper()
@@ -514,7 +510,7 @@ func qualificationWorker(
 			Group: kafkaGroup, Observe: observer.Start,
 			CommitFailure: observer.RecordCommitFailure,
 		},
-		registrations,
+		registerPolicy,
 		slog.New(slog.NewTextHandler(&kafka.logs, nil)),
 	)
 	if err != nil {
@@ -905,11 +901,18 @@ func assertPrivateReads(
 ) {
 	t.Helper()
 	businessDate := time.Date(2025, time.December, 31, 0, 0, 0, 0, time.UTC)
-	reads, err := application.NewAccountReads(store, func() time.Time { return businessDate })
+	listAccounts, err := application.NewListAccounts(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	accounts, err := reads.List(ctx)
+	getAccountBalance, err := application.NewGetAccountBalance(
+		store,
+		func() time.Time { return businessDate },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := listAccounts.Execute(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -922,12 +925,12 @@ func assertPrivateReads(
 	if !found {
 		t.Fatal("registered account is missing from private reads")
 	}
-	before, err := reads.Balance(ctx, accountNumber)
+	before, err := getAccountBalance.Execute(ctx, accountNumber)
 	if err != nil || before.Balance != "0.00" {
 		t.Fatalf("balance before coverage = (%s, %v)", before.Balance, err)
 	}
 	businessDate = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	effective, err := reads.Balance(ctx, accountNumber)
+	effective, err := getAccountBalance.Execute(ctx, accountNumber)
 	if err != nil || effective.Balance != "-120.00" {
 		t.Fatalf("balance at coverage = (%s, %v)", effective.Balance, err)
 	}

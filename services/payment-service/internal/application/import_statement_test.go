@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
-func TestStatementImports_ArchivesOnlyAfterDurablePosting(t *testing.T) {
+func TestImportStatement_ArchivesOnlyAfterDurablePosting(t *testing.T) {
 	// given
 	snapshot := importSnapshot()
 	objects := &fakeStatementObjects{source: snapshot}
@@ -14,14 +16,14 @@ func TestStatementImports_ArchivesOnlyAfterDurablePosting(t *testing.T) {
 	receipts := &fakeStatementReceipts{
 		archived: StatementReceipt{ID: 7, State: StatementArchived},
 	}
-	imports := newStatementImports(t, objects, poster, receipts)
+	imports := newImportStatement(t, objects, poster, receipts)
 
 	// when
-	receipt, err := imports.Import(t.Context(), snapshot.SourceName)
+	receipt, err := imports.Execute(t.Context(), snapshot.SourceName)
 
 	// then
 	if err != nil || receipt != receipts.archived {
-		t.Fatalf("Import() = (%+v, %v)", receipt, err)
+		t.Fatalf("Execute() = (%+v, %v)", receipt, err)
 	}
 	if !objects.archived || poster.calls != 1 || receipts.archiveCalls != 1 ||
 		receipts.resumeCalls != 0 {
@@ -30,7 +32,7 @@ func TestStatementImports_ArchivesOnlyAfterDurablePosting(t *testing.T) {
 	}
 }
 
-func TestStatementImports_ResumesProcessedOnlyReceiptWithoutPosting(t *testing.T) {
+func TestImportStatement_ResumesProcessedOnlyReceiptWithoutPosting(t *testing.T) {
 	// given
 	snapshot := importSnapshot()
 	objects := &fakeStatementObjects{
@@ -42,14 +44,14 @@ func TestStatementImports_ResumesProcessedOnlyReceiptWithoutPosting(t *testing.T
 		resumed:  StatementReceipt{ID: 9, State: StatementPosted},
 		archived: StatementReceipt{ID: 9, State: StatementArchived},
 	}
-	imports := newStatementImports(t, objects, poster, receipts)
+	imports := newImportStatement(t, objects, poster, receipts)
 
 	// when
-	receipt, err := imports.Import(t.Context(), snapshot.SourceName)
+	receipt, err := imports.Execute(t.Context(), snapshot.SourceName)
 
 	// then
 	if err != nil || receipt != receipts.archived {
-		t.Fatalf("Import() = (%+v, %v)", receipt, err)
+		t.Fatalf("Execute() = (%+v, %v)", receipt, err)
 	}
 	if poster.calls != 0 || receipts.resumeCalls != 1 || receipts.archiveCalls != 1 {
 		t.Fatalf("calls = post:%d resume:%d archive:%d",
@@ -57,7 +59,7 @@ func TestStatementImports_ResumesProcessedOnlyReceiptWithoutPosting(t *testing.T
 	}
 }
 
-func TestStatementImports_ReconcilesMatchingSourceForArchivedReceipt(t *testing.T) {
+func TestImportStatement_ReconcilesMatchingSourceForArchivedReceipt(t *testing.T) {
 	// given
 	snapshot := importSnapshot()
 	objects := &fakeStatementObjects{source: snapshot}
@@ -67,10 +69,10 @@ func TestStatementImports_ReconcilesMatchingSourceForArchivedReceipt(t *testing.
 	receipts := &fakeStatementReceipts{
 		archived: StatementReceipt{ID: 11, State: StatementArchived},
 	}
-	imports := newStatementImports(t, objects, poster, receipts)
+	imports := newImportStatement(t, objects, poster, receipts)
 
 	// when
-	receipt, err := imports.Import(t.Context(), snapshot.SourceName)
+	receipt, err := imports.Execute(t.Context(), snapshot.SourceName)
 
 	// then
 	if err != nil || receipt != receipts.archived || !objects.archived ||
@@ -80,7 +82,7 @@ func TestStatementImports_ReconcilesMatchingSourceForArchivedReceipt(t *testing.
 	}
 }
 
-func TestStatementImports_PreservesReviewAndRetryBoundaries(t *testing.T) {
+func TestImportStatement_PreservesReviewAndRetryBoundaries(t *testing.T) {
 	retryErr := errors.New("retry boundary")
 	tests := []struct {
 		name        string
@@ -132,14 +134,14 @@ func TestStatementImports_PreservesReviewAndRetryBoundaries(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			imports := newStatementImports(t, test.objects, test.poster, test.receipts)
+			imports := newImportStatement(t, test.objects, test.poster, test.receipts)
 
 			// when
-			receipt, err := imports.Import(t.Context(), importSnapshot().SourceName)
+			receipt, err := imports.Execute(t.Context(), importSnapshot().SourceName)
 
 			// then
 			if receipt != test.wantReceipt || !errors.Is(err, test.wantErr) {
-				t.Fatalf("Import() = (%+v, %v), want (%+v, %v)",
+				t.Fatalf("Execute() = (%+v, %v), want (%+v, %v)",
 					receipt, err, test.wantReceipt, test.wantErr)
 			}
 			if test.objects.archived || test.receipts.archiveCalls != 0 {
@@ -149,7 +151,28 @@ func TestStatementImports_PreservesReviewAndRetryBoundaries(t *testing.T) {
 	}
 }
 
-func TestNewStatementImports_RequiresDependencies(t *testing.T) {
+func TestImportStatement_RejectsInvalidStatementWithoutPostingOrArchiving(t *testing.T) {
+	// given
+	objects := &fakeStatementObjects{sourceErr: domain.ErrStatementInvalid}
+	poster := &fakeStatementPoster{}
+	receipts := &fakeStatementReceipts{}
+	imports := newImportStatement(t, objects, poster, receipts)
+
+	// when
+	receipt, err := imports.Execute(t.Context(), importSnapshot().SourceName)
+
+	// then
+	if !errors.Is(err, domain.ErrStatementInvalid) || receipt != (StatementReceipt{}) {
+		t.Fatalf("Execute() = (%+v, %v), want invalid statement", receipt, err)
+	}
+	if poster.calls != 0 || objects.archived || receipts.resumeCalls != 0 ||
+		receipts.archiveCalls != 0 {
+		t.Fatalf("calls = post:%d archived:%t resume:%d archive:%d",
+			poster.calls, objects.archived, receipts.resumeCalls, receipts.archiveCalls)
+	}
+}
+
+func TestNewImportStatement_RequiresDependencies(t *testing.T) {
 	objects := &fakeStatementObjects{}
 	poster := &fakeStatementPoster{}
 	receipts := &fakeStatementReceipts{}
@@ -162,30 +185,30 @@ func TestNewStatementImports_RequiresDependencies(t *testing.T) {
 		{objects: objects, receipts: receipts},
 		{objects: objects, poster: poster},
 	} {
-		if imports, err := NewStatementImports(
+		if imports, err := NewImportStatement(
 			test.objects, test.poster, test.receipts,
 		); imports != nil || err == nil {
-			t.Fatalf("NewStatementImports() = (%v, %v)", imports, err)
+			t.Fatalf("NewImportStatement() = (%v, %v)", imports, err)
 		}
 	}
 }
 
-func newStatementImports(
+func newImportStatement(
 	t *testing.T,
 	objects StatementObjects,
 	poster StatementPoster,
 	receipts StatementReceipts,
-) *StatementImports {
+) *ImportStatement {
 	t.Helper()
-	imports, err := NewStatementImports(objects, poster, receipts)
+	imports, err := NewImportStatement(objects, poster, receipts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return imports
 }
 
-func importSnapshot() StatementSnapshot {
-	return StatementSnapshot{
+func importSnapshot() domain.StatementSnapshot {
+	return domain.StatementSnapshot{
 		SourceName: "bankStatements_2018_8_2.csv",
 		SHA256:     "40992d034ec49cffd117038441a38329ae18bdba1d8bf56a1dd6a67010bf8f4a",
 		Content: []byte(
@@ -196,9 +219,9 @@ func importSnapshot() StatementSnapshot {
 }
 
 type fakeStatementObjects struct {
-	source       StatementSnapshot
+	source       domain.StatementSnapshot
 	sourceErr    error
-	processed    StatementSnapshot
+	processed    domain.StatementSnapshot
 	processedErr error
 	archiveErr   error
 	archived     bool
@@ -207,20 +230,26 @@ type fakeStatementObjects struct {
 func (objects *fakeStatementObjects) ReadStatement(
 	context.Context,
 	string,
-) (StatementSnapshot, error) {
-	return objects.source, objects.sourceErr
+) (domain.BankStatement, error) {
+	if objects.sourceErr != nil {
+		return domain.BankStatement{}, objects.sourceErr
+	}
+	return domain.BankStatement{Snapshot: objects.source}, nil
 }
 
 func (objects *fakeStatementObjects) ReadProcessedStatement(
 	context.Context,
 	string,
-) (StatementSnapshot, error) {
-	return objects.processed, objects.processedErr
+) (domain.BankStatement, error) {
+	if objects.processedErr != nil {
+		return domain.BankStatement{}, objects.processedErr
+	}
+	return domain.BankStatement{Snapshot: objects.processed}, nil
 }
 
 func (objects *fakeStatementObjects) ArchiveStatement(
 	context.Context,
-	StatementSnapshot,
+	domain.StatementSnapshot,
 ) error {
 	if objects.archiveErr != nil {
 		return objects.archiveErr
@@ -235,9 +264,9 @@ type fakeStatementPoster struct {
 	calls   int
 }
 
-func (poster *fakeStatementPoster) Post(
+func (poster *fakeStatementPoster) Execute(
 	context.Context,
-	BankStatement,
+	domain.BankStatement,
 ) (StatementReceipt, error) {
 	poster.calls++
 	return poster.receipt, poster.err
@@ -254,7 +283,7 @@ type fakeStatementReceipts struct {
 
 func (receipts *fakeStatementReceipts) ResumeStatement(
 	context.Context,
-	StatementSnapshot,
+	domain.StatementSnapshot,
 ) (StatementReceipt, error) {
 	receipts.resumeCalls++
 	return receipts.resumed, receipts.resumeErr
@@ -263,7 +292,7 @@ func (receipts *fakeStatementReceipts) ResumeStatement(
 func (receipts *fakeStatementReceipts) ArchiveStatement(
 	_ context.Context,
 	_ StatementReceipt,
-	_ StatementSnapshot,
+	_ domain.StatementSnapshot,
 ) (StatementReceipt, error) {
 	receipts.archiveCalls++
 	return receipts.archived, receipts.archiveErr

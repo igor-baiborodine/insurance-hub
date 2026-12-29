@@ -22,6 +22,7 @@ import (
 
 	paymentv1 "github.com/igor-baiborodine/insurance-hub/services/payment-service/gen/payment/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	transport "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/grpc"
 )
 
@@ -73,19 +74,19 @@ func TestPaymentService_GeneratedIdentity(t *testing.T) {
 	}
 }
 
-func TestPaymentService_MapsAccountReads(t *testing.T) {
+func TestPaymentService_MapsAccountListAndBalance(t *testing.T) {
 	// given
 	created := time.Date(2024, time.January, 2, 3, 4, 5, 6000000, time.UTC)
 	updated := created.Add(24 * time.Hour)
 	reads := &fakeAccountReads{
-		accounts: []application.Account{{
+		accounts: []domain.Account{{
 			PolicyAccountNumber: "payment-1",
 			PolicyNumber:        "policy-1",
 			Created:             created,
 			Updated:             updated,
 		}},
-		balance: application.AccountBalance{
-			Account: application.Account{
+		balance: domain.AccountBalance{
+			Account: domain.Account{
 				PolicyAccountNumber: "payment-1",
 				PolicyNumber:        "policy-1",
 				Created:             created,
@@ -219,12 +220,14 @@ func TestNewServer_RejectsMissingDependencies(t *testing.T) {
 		loggerMissing     bool
 		tracerMissing     bool
 		propagatorMissing bool
-		readsMissing      bool
+		listMissing       bool
+		balanceMissing    bool
 	}{
 		{name: "logger", loggerMissing: true},
 		{name: "tracer provider", tracerMissing: true},
 		{name: "propagator", propagatorMissing: true},
-		{name: "account reads", readsMissing: true},
+		{name: "list accounts", listMissing: true},
+		{name: "account balance", balanceMissing: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -232,7 +235,9 @@ func TestNewServer_RejectsMissingDependencies(t *testing.T) {
 			selectedLogger := log
 			selectedTracer := trace.TracerProvider(tracerProvider)
 			selectedPropagator := propagation.TextMapPropagator(propagator)
-			selectedReads := transport.AccountReads(&fakeAccountReads{})
+			reads := &fakeAccountReads{}
+			selectedList := transport.ListAccounts(reads.List)
+			selectedBalance := transport.GetAccountBalance(reads.Balance)
 			if test.loggerMissing {
 				selectedLogger = nil
 			}
@@ -242,8 +247,11 @@ func TestNewServer_RejectsMissingDependencies(t *testing.T) {
 			if test.propagatorMissing {
 				selectedPropagator = nil
 			}
-			if test.readsMissing {
-				selectedReads = nil
+			if test.listMissing {
+				selectedList = nil
+			}
+			if test.balanceMissing {
+				selectedBalance = nil
 			}
 
 			// when
@@ -252,7 +260,8 @@ func TestNewServer_RejectsMissingDependencies(t *testing.T) {
 				selectedTracer,
 				selectedPropagator,
 				defaultSettings(),
-				selectedReads,
+				selectedList,
+				selectedBalance,
 			)
 
 			// then
@@ -265,7 +274,7 @@ func TestNewServer_RejectsMissingDependencies(t *testing.T) {
 
 func newPaymentClient(
 	t *testing.T,
-	reads transport.AccountReads,
+	reads *fakeAccountReads,
 	logs *bytes.Buffer,
 ) paymentv1.PaymentServiceClient {
 	t.Helper()
@@ -278,7 +287,8 @@ func newPaymentClient(
 		noop.NewTracerProvider(),
 		propagation.TraceContext{},
 		defaultSettings(),
-		reads,
+		reads.List,
+		reads.Balance,
 	)
 	if err != nil {
 		_ = listener.Close()
@@ -312,21 +322,21 @@ func newPaymentClient(
 }
 
 type fakeAccountReads struct {
-	accounts      []application.Account
-	balance       application.AccountBalance
+	accounts      []domain.Account
+	balance       domain.AccountBalance
 	err           error
 	accountNumber string
 	balanceCalls  int
 }
 
-func (reads *fakeAccountReads) List(context.Context) ([]application.Account, error) {
+func (reads *fakeAccountReads) List(context.Context) ([]domain.Account, error) {
 	return reads.accounts, reads.err
 }
 
 func (reads *fakeAccountReads) Balance(
 	_ context.Context,
 	accountNumber string,
-) (application.AccountBalance, error) {
+) (domain.AccountBalance, error) {
 	reads.accountNumber = accountNumber
 	reads.balanceCalls++
 	return reads.balance, reads.err

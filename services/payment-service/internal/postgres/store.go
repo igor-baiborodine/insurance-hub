@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres/dbgen"
 )
 
@@ -57,7 +58,7 @@ func NewStore(pool TxBeginner, settings StoreSettings) (*Store, error) {
 // ListAccounts returns the account projections in database-defined order.
 func (store *Store) ListAccounts(
 	ctx context.Context,
-) (result []application.Account, resultErr error) {
+) (result []domain.Account, resultErr error) {
 	resultErr = store.readOnly(
 		ctx,
 		"list_accounts",
@@ -66,7 +67,7 @@ func (store *Store) ListAccounts(
 			if err != nil {
 				return fmt.Errorf("read payment accounts: %w", err)
 			}
-			result = make([]application.Account, 0, len(rows))
+			result = make([]domain.Account, 0, len(rows))
 			for _, row := range rows {
 				account, err := accountProjection(
 					row.PolicyAccountNumber,
@@ -90,7 +91,7 @@ func (store *Store) ReadAccountBalance(
 	ctx context.Context,
 	accountNumber string,
 	businessDate time.Time,
-) (result application.AccountBalance, resultErr error) {
+) (result domain.AccountBalance, resultErr error) {
 	resultErr = store.readOnly(
 		ctx,
 		"read_account_balance",
@@ -118,7 +119,7 @@ func (store *Store) ReadAccountBalance(
 			if err != nil {
 				return fmt.Errorf("read payment account balance: %w", err)
 			}
-			result = application.AccountBalance{Account: account, Balance: balance}
+			result = domain.AccountBalance{Account: account, Balance: balance}
 			return nil
 		},
 	)
@@ -206,7 +207,7 @@ func (store *Store) StoreRegistration(
 // StoreStatement records one review outcome or atomically posts every accepted credit.
 func (store *Store) StoreStatement(
 	ctx context.Context,
-	statement application.BankStatement,
+	statement domain.BankStatement,
 	creationDate time.Time,
 ) (result application.StatementReceipt, resultErr error) {
 	budget := store.settings.QueryTimeout +
@@ -321,7 +322,7 @@ func (store *Store) StoreStatement(
 // ResumeStatement returns only a matching durable posting or completed archive.
 func (store *Store) ResumeStatement(
 	ctx context.Context,
-	snapshot application.StatementSnapshot,
+	snapshot domain.StatementSnapshot,
 ) (result application.StatementReceipt, resultErr error) {
 	resultErr = store.readOnly(
 		ctx,
@@ -380,7 +381,7 @@ func (store *Store) PostedStatementSources(ctx context.Context) (
 func (store *Store) ArchiveStatement(
 	ctx context.Context,
 	receipt application.StatementReceipt,
-	snapshot application.StatementSnapshot,
+	snapshot domain.StatementSnapshot,
 ) (result application.StatementReceipt, resultErr error) {
 	resultErr = store.write(
 		ctx,
@@ -444,7 +445,7 @@ func (store *Store) ArchiveStatement(
 func insertStatementReceipt(
 	ctx context.Context,
 	queries *dbgen.Queries,
-	statement application.BankStatement,
+	statement domain.BankStatement,
 	state application.StatementState,
 ) (application.StatementReceipt, error) {
 	row, err := queries.InsertStatementReceipt(ctx, dbgen.InsertStatementReceiptParams{
@@ -594,13 +595,13 @@ func accountProjection(
 	policyNumber string,
 	created pgtype.Timestamp,
 	updated pgtype.Timestamp,
-) (application.Account, error) {
+) (domain.Account, error) {
 	if !created.Valid || !updated.Valid {
-		return application.Account{}, errors.New(
+		return domain.Account{}, errors.New(
 			"read payment account: timestamp is missing",
 		)
 	}
-	return application.Account{
+	return domain.Account{
 		PolicyAccountNumber: accountNumber,
 		PolicyNumber:        policyNumber,
 		Created:             created.Time.UTC(),

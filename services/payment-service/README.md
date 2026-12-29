@@ -422,19 +422,21 @@ primitives.
 | `cmd/server` | Load validated settings, create identity logger, install safe enabled diagnostics, own signals/exit. |
 | `internal/service` | Construct the one provider, dependency clients, three listeners, owned gateway connection and servers; own dependency-aware readiness, partial-start rollback and the drain order, budgets and cleanup over the shared lifecycle mechanics. |
 | `cmd/migrate`, `internal/administration` | Initialization-Job `migrate` (and `status`) against one protected target enrollment: target identity checks, an advisory lock, the versioned schema and its history in one transaction, and exact schema inspection. |
-| `internal/application` | Account-list, current-UTC-business-date balance, idempotent policy-registration and whole-file bank-statement validation, posting and archive-recovery use cases plus their storage ports and classified failures. |
-| `internal/postgres`, `internal/objectstore` | sqlc-backed account reads, atomic registration/debit and statement receipt/credit state transitions on the verified PostgreSQL writer pool, plus bounded `payments-import` snapshots and digest-guarded processed-copy/source reconciliation. |
-| `internal/kafka` | TLS registration-topic metadata client and opt-in group worker with an inactive-group preflight, earliest start, strict event decoding and commit-after-storage ordering. |
-| `internal/importer` | One non-overlapping UTC scheduler that resumes durable postings from processed objects, discovers eligible source keys through the current business date, and emits bounded tick outcomes. |
+| `internal/domain` | Account and balance values; the bank statement snapshot, credits and daily source-name rules, and `NewBankStatement`, which applies the ISO date and numeric(19,2) amount rules and rejects the whole file on one bad row; and the registration premium and coverage-start rules. |
+| `internal/application` | The `ListAccounts`, `GetAccountBalance` (current UTC business date), `RegisterPolicy` (idempotent), `ImportStatement` (posting and archive recovery) and `PostStatement` use cases, plus their storage ports and classified failures. |
+| `internal/postgres`, `internal/objectstore` | sqlc-backed account reads, atomic registration/debit and statement receipt/credit state transitions on the verified PostgreSQL writer pool, plus bounded `payments-import` snapshots, CSV statement decoding after the observed read, and digest-guarded processed-copy/source reconciliation. |
+| `internal/kafka` | TLS registration-topic metadata client and opt-in group worker with an inactive-group preflight, earliest start, strict envelope decoding with the domain premium and coverage-start rules, the injected `RegisterPolicy` function and commit-after-storage ordering. |
+| `internal/importer` | One non-overlapping UTC scheduler that resumes durable postings from processed objects, discovers eligible source keys through the current business date, invokes the injected `ImportStatement` function, and emits bounded tick outcomes. |
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
-| `internal/grpc` | Generated Payment registration, account projection, request validation, deadlines, size limits, safe status mapping and final-status observation. |
+| `internal/grpc` | Generated Payment registration, the injected `ListAccounts` and `GetAccountBalance` functions, account projection, request validation, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply service identity and cross-setting policy. |
 | `internal/logger`, `internal/telemetry` | Completion-log and bounded account/event/statement signal contracts; shared provider construction with local policy and metric views. Statement diagnostics expose only `idle`, `archived`, `review`, `posted_awaiting_archive` or `dependency_failure`, duration and worker state; they omit keys, rows, accounts and amounts. |
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/payment/v1`, `gen/payment/v1`, `gen/openapiv2/payment/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
-This component diagram shows source dependencies; construction and runtime dispatch are described
-below it.
+In this component diagram, solid arrows show source dependencies: the importing package points at
+the package it imports. Dashed arrows show runtime calls through ports; they do not assert an
+import. Construction is described below it.
 
 ```mermaid
 flowchart TD
@@ -454,18 +456,30 @@ flowchart TD
     composition --> objectstore["internal/objectstore"]
     composition --> kafka["internal/kafka"]
     composition --> importer["internal/importer"]
+    composition --> application["internal/application"]
     postgres --> config
     objectstore --> config
     grpc --> telemetry
-    grpc --> application["internal/application"]
-    application --> postgres
-    application --> objectstore
+    grpc --> application
+    grpc --> domain["internal/domain"]
+    application --> domain
+    kafka --> application
+    kafka --> domain
     importer --> application
-    importer --> postgres
-    importer --> objectstore
-    importer --> telemetry
+    importer --> domain
+    postgres --> application
+    postgres --> domain
+    objectstore --> application
+    objectstore --> domain
+    telemetry --> importer
+    application -.->|"storage ports"| postgres
+    application -.->|"statement objects"| objectstore
+    importer -.->|"source catalog"| objectstore
+    importer -.->|"posted sources"| postgres
     grpc --> generated["gen/payment/v1"]
     gateway --> generated
+    gateway --> telemetry
+    composition --> generated
     telemetry --> config
     telemetry --> logger["internal/logger"]
     telemetry --> sharedTelemetry
@@ -483,14 +497,15 @@ group pass preflight. The enabled statement scheduler runs an immediate tick, th
 Each acquired client is registered for cleanup before the next is constructed, so a partial
 startup releases what it already opened. An HTTP account read obtains a bounded HTTP server span,
 uses the generated client across the instrumented connection, obtains client and server spans,
-passes protobuf validation, enters the application use case and executes a read-only PostgreSQL
-transaction with the shorter deadline.
+passes protobuf validation, enters the injected `ListAccounts` or `GetAccountBalance` use case and
+executes a read-only PostgreSQL transaction with the shorter deadline.
 HTTP, gRPC and registration work record separate bounded completion signals. Shutdown withdraws
 readiness and drains accepted HTTP work before connection and gRPC teardown, then closes
 management and MinIO idle connections, stops the worker without a final commit, closes the
 PostgreSQL pool and finally telemetry within the shared deadline.
 
-The statement-import path validates one bounded snapshot, commits its review or posted outcome, then
+The statement-import path reads one bounded snapshot, decodes it in the object-store adapter and
+validates it as a whole file in the domain, commits its review or posted outcome, then
 creates or verifies the matching processed object, removes only matching source bytes and advances
 the receipt to archived. Matching retries can resume from the source or processed copy without new
 credits. See [statement recovery](observability-runbook.md#statement-review-and-archive-recovery)

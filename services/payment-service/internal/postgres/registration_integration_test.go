@@ -32,7 +32,7 @@ func TestRun_PaymentRegistrationTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	registeredAt := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
-	registrations, err := application.NewPolicyRegistrations(
+	registrations, err := application.NewRegisterPolicy(
 		store,
 		func() time.Time { return registeredAt },
 	)
@@ -45,7 +45,7 @@ func TestRun_PaymentRegistrationTransaction(t *testing.T) {
 	}
 
 	// when
-	err = registrations.RegisterPolicy(ctx, registration)
+	err = registrations.Execute(ctx, registration)
 	// then
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestRun_PaymentRegistrationTransaction(t *testing.T) {
 
 	t.Run("identical replay preserves the original account and debit", func(t *testing.T) {
 		// when
-		err := registrations.RegisterPolicy(ctx, registration)
+		err := registrations.Execute(ctx, registration)
 		// then
 		if err != nil {
 			t.Fatal(err)
@@ -85,7 +85,7 @@ func TestRun_PaymentRegistrationTransaction(t *testing.T) {
 			},
 		} {
 			// when
-			err := registrations.RegisterPolicy(ctx, changed)
+			err := registrations.Execute(ctx, changed)
 
 			// then
 			if !errors.Is(err, application.ErrRegistrationConflict) {
@@ -115,7 +115,7 @@ func TestRun_PaymentRegistrationTransaction(t *testing.T) {
 		)
 
 		// when
-		err := registrations.RegisterPolicy(ctx, rollback)
+		err := registrations.Execute(ctx, rollback)
 		fixture.Exec(
 			t,
 			ctx,
@@ -130,7 +130,7 @@ func TestRun_PaymentRegistrationTransaction(t *testing.T) {
 		if accounts != 0 || entries != 0 {
 			t.Fatal("failed debit left partial registration state")
 		}
-		if err := registrations.RegisterPolicy(ctx, rollback); err != nil {
+		if err := registrations.Execute(ctx, rollback); err != nil {
 			t.Fatal("retry after restored access:", err)
 		}
 		accounts, entries = registrationCounts(t, ctx, fixture, rollback.PolicyNumber)
@@ -153,7 +153,7 @@ func TestRun_PaymentRegistrationTransaction(t *testing.T) {
 			go func() {
 				defer workers.Done()
 				<-start
-				results <- registrations.RegisterPolicy(ctx, overlap)
+				results <- registrations.Execute(ctx, overlap)
 			}()
 		}
 
@@ -248,11 +248,18 @@ func assertRegistrationReads(
 ) {
 	t.Helper()
 	businessTime := time.Date(2025, time.December, 31, 0, 0, 0, 0, time.UTC)
-	reads, err := application.NewAccountReads(store, func() time.Time { return businessTime })
+	listAccounts, err := application.NewListAccounts(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	accounts, err := reads.List(ctx)
+	getAccountBalance, err := application.NewGetAccountBalance(
+		store,
+		func() time.Time { return businessTime },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := listAccounts.Execute(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,12 +273,12 @@ func assertRegistrationReads(
 	if !found {
 		t.Fatal("registered account is missing from the private list")
 	}
-	before, err := reads.Balance(ctx, accountNumber)
+	before, err := getAccountBalance.Execute(ctx, accountNumber)
 	if err != nil || before.Balance != "0.00" {
 		t.Fatal("registered account balance before coverage differs")
 	}
 	businessTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	effective, err := reads.Balance(ctx, accountNumber)
+	effective, err := getAccountBalance.Execute(ctx, accountNumber)
 	if err != nil || effective.Balance != "-120.00" {
 		t.Fatal("registered account balance on coverage start differs")
 	}

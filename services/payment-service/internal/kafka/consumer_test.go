@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
+	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 )
 
 const topic = "policy-registered"
@@ -399,7 +400,7 @@ func TestRegistrationWorker_PreflightConstructsConsumerOnlyAfterGuard(t *testing
 	factory := &fakeClientFactory{inspector: inspector, consumer: consumer}
 	worker, err := newRegistrationWorker(
 		registrationSettings(t),
-		&fakeRegistrationOperation{},
+		(&fakeRegistrationOperation{}).RegisterPolicy,
 		discardLogger,
 		factory,
 	)
@@ -434,7 +435,7 @@ func TestNewRegistrationWorker_RequiresFixedTopicRegistrationsAndLogger(t *testi
 	// when
 	wrongTopic, wrongTopicErr := NewRegistrationWorker(
 		settings,
-		&fakeRegistrationOperation{},
+		(&fakeRegistrationOperation{}).RegisterPolicy,
 		discardLogger,
 	)
 	missingRegistrations, missingRegistrationsErr := NewRegistrationWorker(
@@ -444,7 +445,7 @@ func TestNewRegistrationWorker_RequiresFixedTopicRegistrationsAndLogger(t *testi
 	)
 	missingLogger, missingLoggerErr := newRegistrationWorker(
 		registrationSettings(t),
-		&fakeRegistrationOperation{},
+		(&fakeRegistrationOperation{}).RegisterPolicy,
 		nil,
 		&fakeClientFactory{},
 	)
@@ -496,7 +497,7 @@ func TestRegistrationWorker_PreflightNeverConstructsConsumerWhenGuardFails(t *te
 			}
 			worker, err := newRegistrationWorker(
 				registrationSettings(t),
-				&fakeRegistrationOperation{},
+				(&fakeRegistrationOperation{}).RegisterPolicy,
 				discardLogger,
 				factory,
 			)
@@ -562,7 +563,7 @@ func TestRegistrationWorker_PreflightFailsClosedWithoutUsableClients(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			worker, err := newRegistrationWorker(
 				registrationSettings(t),
-				&fakeRegistrationOperation{},
+				(&fakeRegistrationOperation{}).RegisterPolicy,
 				discardLogger,
 				test.factory,
 			)
@@ -601,7 +602,9 @@ func TestRegistrationWorker_RunFailsClosed(t *testing.T) {
 		}}}}}
 		registrations := &fakeRegistrationOperation{}
 		worker := &RegistrationWorker{
-			client: consumer, registrations: registrations, topic: topic,
+			client:         consumer,
+			registerPolicy: registrations.RegisterPolicy,
+			topic:          topic,
 		}
 		if err := worker.Run(t.Context()); !errors.Is(err, ErrRegistrationHeld) ||
 			registrations.callCount() != 0 || consumer.commitCount() != 0 {
@@ -654,7 +657,7 @@ func TestRegistrationWorker_DataLossLogsFixedWarningAndKeepsRunning(t *testing.T
 	registrations := &fakeRegistrationOperation{}
 	var output bytes.Buffer
 	worker := &RegistrationWorker{
-		client: consumer, registrations: registrations, topic: topic,
+		client: consumer, registerPolicy: registrations.RegisterPolicy, topic: topic,
 		logger: slog.New(slog.NewTextHandler(&output, nil)),
 	}
 
@@ -698,7 +701,7 @@ func TestRegistrationWorker_FetchErrorLogsFixedErrorAndKeepsRunning(t *testing.T
 	registrations := &fakeRegistrationOperation{}
 	var output bytes.Buffer
 	worker := &RegistrationWorker{
-		client: consumer, registrations: registrations, topic: topic,
+		client: consumer, registerPolicy: registrations.RegisterPolicy, topic: topic,
 		logger: slog.New(slog.NewTextHandler(&output, nil)),
 	}
 	worker.state.Store(workerReady)
@@ -740,8 +743,10 @@ func TestRegistrationWorker_ContinuesProducerTraceFromRecordHeaders(t *testing.T
 		commitHook: cancel,
 	}
 	worker := &RegistrationWorker{
-		client: consumer, registrations: &fakeRegistrationOperation{}, topic: topic,
-		propagator: propagation.TraceContext{},
+		client:         consumer,
+		registerPolicy: (&fakeRegistrationOperation{}).RegisterPolicy,
+		topic:          topic,
+		propagator:     propagation.TraceContext{},
 	}
 	var observed trace.SpanContext
 	worker.observe = func(ctx context.Context) (
@@ -817,8 +822,10 @@ func TestRegistrationWorker_SkipsAndCommitsPermanentlyMalformedRegistrations(t *
 			operation := &fakeRegistrationOperation{}
 			var output bytes.Buffer
 			worker := &RegistrationWorker{
-				client: consumer, registrations: operation, topic: topic,
-				logger: slog.New(slog.NewTextHandler(&output, nil)),
+				client:         consumer,
+				registerPolicy: operation.RegisterPolicy,
+				topic:          topic,
+				logger:         slog.New(slog.NewTextHandler(&output, nil)),
 			}
 			var outcomes []string
 			worker.observe = func(ctx context.Context) (
@@ -868,7 +875,7 @@ func TestRegistrationWorker_CommitsHandledRecordBeforeContinuing(t *testing.T) {
 	}
 	registrations := &fakeRegistrationOperation{}
 	worker := &RegistrationWorker{
-		client: consumer, registrations: registrations, topic: topic,
+		client: consumer, registerPolicy: registrations.RegisterPolicy, topic: topic,
 		assigned: assignment(true),
 	}
 	worker.state.Store(workerReady)
@@ -1233,7 +1240,7 @@ func TestNewRegistrationWorker_UsesTheSpecifiedRetryBackoff(t *testing.T) {
 	// when
 	worker, err := NewRegistrationWorker(
 		registrationSettings(t),
-		&fakeRegistrationOperation{},
+		(&fakeRegistrationOperation{}).RegisterPolicy,
 		slog.Default(),
 	)
 	// then
@@ -1252,7 +1259,7 @@ func retryingWorker(
 	assigned := &atomic.Bool{}
 	assigned.Store(true)
 	worker := &RegistrationWorker{
-		client: consumer, registrations: registrations, topic: topic,
+		client: consumer, registerPolicy: registrations.RegisterPolicy, topic: topic,
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), assigned: assigned,
 		retryInitial: time.Millisecond,
 	}
@@ -1702,19 +1709,19 @@ func TestDecodeRegistration_RejectsInvalidContract(t *testing.T) {
 		{
 			name: "impossible coverage date", key: fixtureKey,
 			value:     registrationValue("SYN-442-001", "2026,2,30", "120.00"),
-			wantError: errInvalidCoverageStart,
+			wantError: domain.ErrInvalidCoverageStart,
 		},
 		{
 			name: "premium requires rounding", key: fixtureKey,
 			value:     registrationValue("SYN-442-001", "2026,1,1", "120.001"),
-			wantError: errInvalidPremium,
+			wantError: domain.ErrInvalidPremium,
 		},
 		{
 			name: "premium exceeds precision", key: fixtureKey,
 			value: registrationValue(
 				"SYN-442-001", "2026,1,1", "100000000000000000.00",
 			),
-			wantError: errInvalidPremium,
+			wantError: domain.ErrInvalidPremium,
 		},
 	}
 	for _, test := range tests {

@@ -30,25 +30,25 @@ type RegistrationStore interface {
 	StoreRegistration(context.Context, AccountRegistration) error
 }
 
-// PolicyRegistrations opens Payment accounts for validated Policy registrations.
-type PolicyRegistrations struct {
+// RegisterPolicy opens a Payment account for one validated Policy registration.
+type RegisterPolicy struct {
 	registrations RegistrationStore
 	now           func() time.Time
 }
 
-// NewPolicyRegistrations wires the registration operation and its UTC receipt clock.
-func NewPolicyRegistrations(
+// NewRegisterPolicy wires the registration use case and its UTC receipt clock.
+func NewRegisterPolicy(
 	registrations RegistrationStore,
 	now func() time.Time,
-) (*PolicyRegistrations, error) {
+) (*RegisterPolicy, error) {
 	if registrations == nil || now == nil {
-		return nil, errors.New("policy registrations: all dependencies are required")
+		return nil, errors.New("register policy: all dependencies are required")
 	}
-	return &PolicyRegistrations{registrations: registrations, now: now}, nil
+	return &RegisterPolicy{registrations: registrations, now: now}, nil
 }
 
-// RegisterPolicy stores a new account or accepts a replay only after durable comparison.
-func (useCase *PolicyRegistrations) RegisterPolicy(
+// Execute stores a new account or accepts a replay only after durable comparison.
+func (useCase *RegisterPolicy) Execute(
 	ctx context.Context,
 	registration PolicyRegistration,
 ) error {
