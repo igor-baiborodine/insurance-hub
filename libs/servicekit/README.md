@@ -87,8 +87,10 @@ additional public package roots.
 - **`telemetry` signals:** `ServiceScope` and `RuntimeScope` name the shared instrumentation
   scopes. `NewPoolObserver(meterProvider, poolName, stats)` reports
   `db.client.connection.{count,max,timeouts,wait_time}` for one named pool from a `PoolStats`
-  source such as `*pgxpool.Stat`. `RecordAcquire` counts a timeout only when the acquisition
-  deadline expired while the caller was still waiting, and `Close` unregisters the gauges.
+  source such as `*pgxpool.Stat`. A nil result skips that collection; the source must return a
+  nil `*pgxpool.Stat` as an untyped nil, since a nil pointer in the interface is not nil.
+  `RecordAcquire` counts a timeout only when the acquisition deadline expired while the caller
+  was still waiting, and `Close` unregisters the gauges.
   `NewDependencyObserver` takes `DependencySettings`: a metric `Prefix` and the declared `Calls`
   and `Readiness` sets. `Start` opens the client span `<dependency> <operation>` and returns a
   `finish(ctx, outcome)` that records `<prefix>.dependencies`, `<prefix>.dependency.duration`

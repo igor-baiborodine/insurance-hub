@@ -27,7 +27,15 @@ type PoolObserver struct {
 }
 
 // NewPoolObserver registers the connection gauges of the pool named poolName. stats is called
-// on each collection, for example func() telemetry.PoolStats { return pool.Stat() }.
+// on each collection, and a nil result skips that collection. A nil *pgxpool.Stat must be
+// returned as an untyped nil, because a nil pointer inside the interface is not nil:
+//
+//	func() telemetry.PoolStats {
+//		if stat := pool.Stat(); stat != nil {
+//			return stat
+//		}
+//		return nil
+//	}
 func NewPoolObserver(
 	meterProvider metric.MeterProvider,
 	poolName string,

@@ -74,6 +74,34 @@ func TestPoolObserver_ReportsPoolStateUntilClosed(t *testing.T) {
 	}
 }
 
+func TestPoolObserver_NilStatsSkipsCollection(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	observer, err := NewPoolObserver(
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+		"test-reader",
+		func() PoolStats { return nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = observer.Close() })
+
+	// when
+	collected := collectMetrics(t, reader)
+
+	// then
+	for _, recorded := range collected {
+		if sum, ok := recorded.Data.(metricdata.Sum[int64]); ok && len(sum.DataPoints) > 0 {
+			t.Errorf(
+				"%s observed without pool stats: %v",
+				recorded.Name,
+				sum.DataPoints,
+			)
+		}
+	}
+}
+
 func TestPoolObserver_RecordAcquire_CountsOnlyAcquisitionBoundTimeouts(t *testing.T) {
 	// given
 	reader := sdkmetric.NewManualReader()
