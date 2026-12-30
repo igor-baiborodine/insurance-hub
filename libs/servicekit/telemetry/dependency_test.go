@@ -151,37 +151,52 @@ func TestDependencyObserver_Start_RecordsBoundedCallSignals(t *testing.T) {
 	}
 
 	wantSpans := []struct {
-		name      string
-		errorType string
+		name       string
+		attributes string
+		errorType  string
 	}{
-		{"postgresql list_items", ""},
-		{"postgresql get_item", ""},
-		{"postgresql get_item", "cancelled"},
-		{"object_store read_document", "deadline_exceeded"},
-		{"object_store read_document", "error"},
-		{"object_store unknown", ""},
-		{"unknown unknown", "unknown"},
+		{"postgresql list_items", "postgresql list_items success", ""},
+		{"postgresql get_item", "postgresql get_item invalid_request", ""},
+		{"postgresql get_item", "postgresql get_item cancelled", "cancelled"},
+		{
+			"object_store read_document",
+			"object_store read_document deadline_exceeded",
+			"deadline_exceeded",
+		},
+		{"object_store read_document", "object_store read_document error", "error"},
+		{"object_store unknown", "object_store unknown success", ""},
+		{"unknown unknown", "unknown unknown unknown", "unknown"},
 	}
 	ended := spans.Ended()
 	if len(ended) != len(wantSpans) {
 		t.Fatalf("ended spans = %d, want %d", len(ended), len(wantSpans))
 	}
 	for i, span := range ended {
-		errorType := attributeValue(attribute.NewSet(span.Attributes()...), "error.type")
+		spanAttributes := attribute.NewSet(span.Attributes()...)
+		errorType := attributeValue(spanAttributes, "error.type")
+		attributes := strings.Join([]string{
+			attributeValue(spanAttributes, "insurance_hub.test.dependency"),
+			attributeValue(spanAttributes, "insurance_hub.test.operation"),
+			attributeValue(spanAttributes, "insurance_hub.test.outcome"),
+		}, " ")
 		wantStatus := codes.Unset
 		if wantSpans[i].errorType != "" {
 			wantStatus = codes.Error
 		}
 		if span.Name() != wantSpans[i].name || span.SpanKind() != trace.SpanKindClient ||
-			errorType != wantSpans[i].errorType || span.Status().Code != wantStatus {
+			attributes != wantSpans[i].attributes || errorType != wantSpans[i].errorType ||
+			span.Status().Code != wantStatus {
 			t.Errorf(
-				"span %d = %q kind %v error.type %q status %v, want %q client %q %v",
+				"span %d = %q kind %v attributes %q error.type %q status %v, "+
+					"want %q client %q %q %v",
 				i,
 				span.Name(),
 				span.SpanKind(),
+				attributes,
 				errorType,
 				span.Status().Code,
 				wantSpans[i].name,
+				wantSpans[i].attributes,
 				wantSpans[i].errorType,
 				wantStatus,
 			)
