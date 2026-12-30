@@ -28,7 +28,7 @@ cleanup ownership. No package reads the environment or initializes process state
 | `config` | Explicit parsing and safe validation of neutral setting groups | Environment loading, service-specific settings and startup validation |
 | `identity` | Neutral identity values and canonical deployment validation | Identity loading, the fixed service name and instance generation |
 | `logger` | JSON handlers, recursive attribute redaction and trace correlation | Message wording, severity and business classification |
-| `telemetry` | Explicit provider construction, runtime instruments and bounded cleanup | Scope, view and propagation choices, global installation and business spans |
+| `telemetry` | Explicit provider construction, runtime instruments, the database pool and dependency observers, shared scopes, outcomes and histogram views, and bounded cleanup | Propagation choices, declared dependency and operation sets, global installation and other business instruments |
 | `health` | Readiness state and bounded injected dependency checks | Dependencies, readiness transitions and resource lifetime |
 | `lifecycle` | HTTP drain tracking, bounded HTTP and gRPC stops, gateway connection readiness and listener helpers | Shutdown order, budgets, readiness transitions and service-specific cleanup |
 
@@ -84,6 +84,19 @@ additional public package roots.
   the caller context and the exporter timeout. `InstallDiagnostics` is the only process-global
   action. It returns a cleanup that callers must run in LIFO order after providers shut down. The
   library never installs a global tracer provider, meter provider or propagator.
+- **`telemetry` signals:** `ServiceScope` and `RuntimeScope` name the shared instrumentation
+  scopes. `NewPoolObserver(meterProvider, poolName, stats)` reports
+  `db.client.connection.{count,max,timeouts,wait_time}` for one named pool from a `PoolStats`
+  source such as `*pgxpool.Stat`. `RecordAcquire` counts a timeout only when the acquisition
+  deadline expired while the caller was still waiting, and `Close` unregisters the gauges.
+  `NewDependencyObserver` takes `DependencySettings`: a metric `Prefix` and the declared `Calls`
+  and `Readiness` sets. `Start` opens the client span `<dependency> <operation>` and returns a
+  `finish(ctx, outcome)` that records `<prefix>.dependencies`, `<prefix>.dependency.duration`
+  and a `dependency completed` log line. `Record` sets `<prefix>.dependency.ready`. Values
+  outside the declared sets, and outcomes other than the `Outcome*` constants, are recorded as
+  `unknown`. Every outcome except success and invalid request marks the span as an error.
+  `ErrorOutcome` classifies an error, `LatencyView` gives a duration histogram the shared 5 ms –
+  10 s buckets, and `PoolWaitTimeView` gives the pool wait time its 1 ms – 10 s buckets.
 
 The OpenTelemetry packages are pinned at v1.46.0. The library has no B3 or transport
 instrumentation dependency. Package documentation covers parsing rules, defaults and limits in
