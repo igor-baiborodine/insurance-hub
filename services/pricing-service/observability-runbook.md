@@ -441,7 +441,7 @@ sum by (db_client_connection_pool_name) (
 ```logql
 {service_name="pricing-service",deployment_environment_name="qa",
  service_implementation="go"} | json |
- outcome=~"internal_error|deadline_exceeded|cancelled"
+ outcome=~"internal_error|deadline_exceeded"
 ```
 
 ```traceql
