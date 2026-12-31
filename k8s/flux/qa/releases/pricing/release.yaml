@@ -2,13 +2,13 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-pricing-release-1beca3fd1fbc9e03
+  name: qa-pricing-release-c296157ef471d8e7
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 1beca3fd1fbc9e033b5752cf4550cab737c8a6d747fa69cc8f6e6bb68c0e3005
-    insurance-hub.io/source-revision: 3d6b381eb875cd8e65e9bc968fd19c2c0e126a7a
-    insurance-hub.io/image-digest: sha256:15c7511f4833e153f5857f59f335ce4d3a795ea7238946a631d266c15220b771
-    insurance-hub.io/image-source-revision: 3d6b381eb875cd8e65e9bc968fd19c2c0e126a7a
+    insurance-hub.io/release-identity: c296157ef471d8e75b5be2252bddfad91ce8d3a01b2196332ee8f685c6bd14cf
+    insurance-hub.io/source-revision: 66039e15f0203b6970bc72468b6fc86c8ffcced0
+    insurance-hub.io/image-digest: sha256:15d48b6ab67c0c2d7428c19246a70263eea56796aa2543af2804dfd37ece5801
+    insurance-hub.io/image-source-revision: 66039e15f0203b6970bc72468b6fc86c8ffcced0
     insurance-hub.io/asset-hashes: '{"catalog": "6b0ccb0c732eaa238e874782479e7b288ef37cfeaa1456176b93ae50325bddd6",
       "migration": "0179711d6317917d2f334bb83160f50a1a2103b045c59d86d58cf52169e45e42"}'
     insurance-hub.io/target-revision: '1'
@@ -18,18 +18,18 @@ spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: 3d6b381eb875cd8e65e9bc968fd19c2c0e126a7a
+    commit: 66039e15f0203b6970bc72468b6fc86c8ffcced0
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: qa-pricing-init-1beca3fd1fbc9e03-a3
+  name: qa-pricing-init-c296157ef471d8e7-a3
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 1beca3fd1fbc9e033b5752cf4550cab737c8a6d747fa69cc8f6e6bb68c0e3005
-    insurance-hub.io/source-revision: 3d6b381eb875cd8e65e9bc968fd19c2c0e126a7a
-    insurance-hub.io/image-digest: sha256:15c7511f4833e153f5857f59f335ce4d3a795ea7238946a631d266c15220b771
-    insurance-hub.io/image-source-revision: 3d6b381eb875cd8e65e9bc968fd19c2c0e126a7a
+    insurance-hub.io/release-identity: c296157ef471d8e75b5be2252bddfad91ce8d3a01b2196332ee8f685c6bd14cf
+    insurance-hub.io/source-revision: 66039e15f0203b6970bc72468b6fc86c8ffcced0
+    insurance-hub.io/image-digest: sha256:15d48b6ab67c0c2d7428c19246a70263eea56796aa2543af2804dfd37ece5801
+    insurance-hub.io/image-source-revision: 66039e15f0203b6970bc72468b6fc86c8ffcced0
     insurance-hub.io/asset-hashes: '{"catalog": "6b0ccb0c732eaa238e874782479e7b288ef37cfeaa1456176b93ae50325bddd6",
       "migration": "0179711d6317917d2f334bb83160f50a1a2103b045c59d86d58cf52169e45e42"}'
     insurance-hub.io/target-revision: '1'
@@ -43,22 +43,22 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-pricing-release-1beca3fd1fbc9e03
+    name: qa-pricing-release-c296157ef471d8e7
   path: ./k8s/overlays/qa/svc/pricing/administration
   images:
   - name: insurance-hub-pricing-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/pricing-api
-    newTag: 1.5.2
-    digest: sha256:15c7511f4833e153f5857f59f335ce4d3a795ea7238946a631d266c15220b771
+    newTag: 1.5.3
+    digest: sha256:15d48b6ab67c0c2d7428c19246a70263eea56796aa2543af2804dfd37ece5801
   retryInterval: 1m
-  nameSuffix: -1beca3fd1fbc9e03-a3
+  nameSuffix: -c296157ef471d8e7-a3
   postBuild:
     substitute:
       MIGRATION_TIMEOUT: 120s
   healthChecks:
   - apiVersion: batch/v1
     kind: Job
-    name: qa-pricing-init-1beca3fd1fbc9e03-a3
+    name: qa-pricing-init-c296157ef471d8e7-a3
     namespace: qa-svc
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -67,10 +67,10 @@ metadata:
   name: qa-pricing-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: 1beca3fd1fbc9e033b5752cf4550cab737c8a6d747fa69cc8f6e6bb68c0e3005
-    insurance-hub.io/source-revision: 3d6b381eb875cd8e65e9bc968fd19c2c0e126a7a
-    insurance-hub.io/image-digest: sha256:15c7511f4833e153f5857f59f335ce4d3a795ea7238946a631d266c15220b771
-    insurance-hub.io/image-source-revision: 3d6b381eb875cd8e65e9bc968fd19c2c0e126a7a
+    insurance-hub.io/release-identity: c296157ef471d8e75b5be2252bddfad91ce8d3a01b2196332ee8f685c6bd14cf
+    insurance-hub.io/source-revision: 66039e15f0203b6970bc72468b6fc86c8ffcced0
+    insurance-hub.io/image-digest: sha256:15d48b6ab67c0c2d7428c19246a70263eea56796aa2543af2804dfd37ece5801
+    insurance-hub.io/image-source-revision: 66039e15f0203b6970bc72468b6fc86c8ffcced0
     insurance-hub.io/asset-hashes: '{"catalog": "6b0ccb0c732eaa238e874782479e7b288ef37cfeaa1456176b93ae50325bddd6",
       "migration": "0179711d6317917d2f334bb83160f50a1a2103b045c59d86d58cf52169e45e42"}'
     insurance-hub.io/target-revision: '1'
@@ -84,15 +84,15 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-pricing-release-1beca3fd1fbc9e03
+    name: qa-pricing-release-c296157ef471d8e7
   path: ./k8s/overlays/qa/svc/pricing
   images:
   - name: insurance-hub-pricing-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/pricing-api
-    newTag: 1.5.2
-    digest: sha256:15c7511f4833e153f5857f59f335ce4d3a795ea7238946a631d266c15220b771
+    newTag: 1.5.3
+    digest: sha256:15d48b6ab67c0c2d7428c19246a70263eea56796aa2543af2804dfd37ece5801
   postBuild:
     substitute:
-      PRICING_SERVICE_VERSION: git-3d6b381eb875
+      PRICING_SERVICE_VERSION: git-66039e15f020
   dependsOn:
-  - name: qa-pricing-init-1beca3fd1fbc9e03-a3
+  - name: qa-pricing-init-c296157ef471d8e7-a3
