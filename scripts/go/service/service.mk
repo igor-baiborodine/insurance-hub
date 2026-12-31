@@ -83,7 +83,7 @@ image-build: dockerfile-check python-runtime-check ## Build the pinned linux/amd
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
 		"$(PYTHON)" -m scripts.go.service.image --config "$(GO_SERVICE_TOOLING_CONFIG)" build
 
-image-check: image-build ## Build the image and validate its identity, contents and lifecycle
+image-check: image-build ## Build the image and run the module's image checks
 	@$(MAKE) --no-print-directory _image-check-existing
 
 python-tooling-format-check: python-toolchain-check ## Check the formatting of the module's Python tooling
@@ -188,7 +188,7 @@ define run-resource-administration
 endef
 
 resource-inspect: python-runtime-check ## Inspect the service's dependency resources without mutation
-resource-ensure: python-runtime-check ## Ensure the service's dependency resources and workload Secrets
+resource-ensure: python-runtime-check ## Ensure the service's dependency resources and workload Secrets (confirmed)
 resource-verify: python-runtime-check ## Verify the service's resources and effective workload permissions
 resource-inspect resource-ensure resource-verify:
 	$(run-resource-administration)
