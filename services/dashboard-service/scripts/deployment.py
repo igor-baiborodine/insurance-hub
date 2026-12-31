@@ -14,6 +14,7 @@ REPOSITORY_ROOT = Path(
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import dashboard_deployment_checks as checks  # noqa: E402
+
 from scripts.go.service import deployment as lifecycle  # noqa: E402
 
 

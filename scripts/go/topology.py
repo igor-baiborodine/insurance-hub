@@ -462,9 +462,25 @@ def parse_go_metadata(root: Path, mod_file: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def target_present(makefile: Path, target: str) -> bool:
+REPOSITORY_INCLUDE = re.compile(r"^include\s+\$\(INSURANCE_HUB_ROOT\)/(\S+\.mk)\s*$", re.MULTILINE)
+
+
+def included_fragments(makefile: Path, root: Path) -> list[Path]:
+    """Return the repository fragments a Makefile includes directly through INSURANCE_HUB_ROOT."""
+    resolved_root = root.resolve()
+    fragments = []
+    for match in REPOSITORY_INCLUDE.finditer(makefile.read_text(encoding="utf-8")):
+        fragment = (resolved_root / match.group(1)).resolve()
+        if fragment.is_relative_to(resolved_root) and fragment.is_file():
+            fragments.append(fragment)
+    return fragments
+
+
+def target_present(makefile: Path, target: str, root: Path | None = None) -> bool:
+    """Return whether the Makefile, or with root a repository fragment it includes, declares target."""
     pattern = re.compile(rf"^{re.escape(target)}(?:\s*|[^A-Za-z0-9._-].*):", re.MULTILINE)
-    return bool(pattern.search(makefile.read_text(encoding="utf-8")))
+    sources = [makefile, *(included_fragments(makefile, root) if root is not None else [])]
+    return any(pattern.search(source.read_text(encoding="utf-8")) for source in sources)
 
 
 def topology_errors(root: Path, inventory: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -485,7 +501,7 @@ def topology_errors(root: Path, inventory: dict[str, Any]) -> tuple[list[str], l
         makefile = root / prefix / "Makefile"
         if not makefile.is_file():
             errors.append(f"missing owning Makefile for {directory}: {prefix}Makefile")
-        elif not target_present(makefile, module["validationTarget"]):
+        elif not target_present(makefile, module["validationTarget"], root):
             errors.append(
                 f"missing validation target {module['validationTarget']} in {prefix}Makefile"
             )

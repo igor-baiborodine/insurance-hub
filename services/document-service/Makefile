@@ -107,36 +107,17 @@ COMMON_GO_TOOLING_DIR ?= $(INSURANCE_HUB_ROOT)/scripts/go/module
 COMMON_GO_TOOLING_DIR := $(abspath $(COMMON_GO_TOOLING_DIR))
 include $(COMMON_GO_TOOLING_DIR)/common.mk
 
-.PHONY: python-tooling-format-check python-tooling-lint-fix python-tooling-lint python-tooling-test-fast python-check \
-	bootstrap-go-tools bootstrap-tools verify-tools format format-check update-deps check-deps \
-	update-proto-deps format-proto format-proto-check lint-proto check-proto-breaking \
-	gen-proto check-proto-drift check-gateway-contract lint test test-race coverage coverage-validate coverage-check \
-	test-coverage-tooling test-integration build vulncheck check-go-pr check test-tooling check-servicekit check-candidate-servicekit run \
-	dockerfile-generate dockerfile-check image-build image-check _image-check-existing \
-	deploy-render deploy-check deploy-preflight deploy-status image-load deploy deploy-verify stop \
-	deploy-test-tooling deploy-smoke \
-	shared-fast-build shared-fast-unit shared-candidate-format shared-candidate-lint \
-	shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability \
-	shared-candidate-generated shared-candidate-breaking shared-candidate-integration shared-candidate-copy shared-candidate-image
+SERVICE_DEPLOYMENT_CHECKS := scripts/document_deployment_checks.py
+SERVICE_RESOURCE_ADMINISTRATION := scripts/resource_administration.py
+include $(INSURANCE_HUB_ROOT)/scripts/go/service/service.mk
+
+.PHONY: bootstrap-go-tools bootstrap-tools verify-tools format format-check update-deps check-deps \
+	update-proto-deps format-proto format-proto-check lint-proto check-proto-breaking gen-proto \
+	check-proto-drift check-gateway-contract lint test test-race coverage coverage-validate \
+	coverage-check test-coverage-tooling test-integration build vulncheck check-go-pr check \
+	test-tooling _image-check-existing deploy-test-tooling deploy-smoke
 
 export IMAGE_NAME IMAGE_TAG IMAGE_REF SOURCE_CREATED SOURCE_REPOSITORY SOURCE_REVISION SOURCE_VERSION TARGET_PLATFORM
-
-dockerfile-generate: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		"$(PYTHON)" -m scripts.go.service.dockerfile \
-		--config "$(GO_SERVICE_TOOLING_CONFIG)" --repository-root "$(TOOLING_REPOSITORY_ROOT)" generate
-
-dockerfile-check: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		"$(PYTHON)" -m scripts.go.service.dockerfile \
-		--config "$(GO_SERVICE_TOOLING_CONFIG)" --repository-root "$(TOOLING_REPOSITORY_ROOT)" check
-
-image-build: dockerfile-check python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
-		"$(PYTHON)" -m scripts.go.service.image --config "$(GO_SERVICE_TOOLING_CONFIG)" build
-
-image-check: image-build
-	@$(MAKE) --no-print-directory _image-check-existing
 
 _image-check-existing: dockerfile-check python-runtime-check build-migrator
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
@@ -147,18 +128,6 @@ _image-check-existing: dockerfile-check python-runtime-check build-migrator
 		MIGRATOR_OUTPUT="$(MIGRATOR_OUTPUT)" SERVER_IMAGE="$(IMAGE_REF)" DOCKER="$(DOCKER)" \
 		SOURCE_VERSION="$(SOURCE_VERSION)" "$(PYTHON)" -m pytest -q -m integration \
 		scripts/test_administration_integration.py -k lookup_traverses_real_rpc_postgres_and_minio
-
-deploy-render: python-runtime-check ## Render one Document overlay without applying it
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/document_deployment_checks.py render
-
-deploy-check: python-runtime-check ## Validate ordinary Document overlays and safeguards
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/document_deployment_checks.py check
-
-deploy-preflight deploy-status image-load deploy deploy-verify stop: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" "$(PYTHON)" scripts/deployment.py '$@'
 
 deploy-test-tooling: python-toolchain-check ## Exercise fail-closed Document deployment guards
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
@@ -171,31 +140,7 @@ deploy-smoke: python-toolchain-check image-check ## Smoke Document in an owned d
 		KUBECTL="$(KUBECTL)" "$(PYTHON)" -m pytest -q -m integration \
 		scripts/test_disposable_deployment.py
 
-python-tooling-format-check: python-toolchain-check
-	@cd "$(CURDIR)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff format --check \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-lint: python-toolchain-check
-	@cd "$(CURDIR)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff check \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-lint-fix: python-toolchain-check
-	@cd "$(CURDIR)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff check --fix \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-test-fast: python-toolchain-check
-	@cd "$(CURDIR)" && PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q -p no:cacheprovider \
-		-c "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" --rootdir "$(CURDIR)" \
-		-m 'not integration and not acceptance' $(PYTHON_FAST_TEST_FILES)
-
-python-check: python-tooling-format-check python-tooling-lint python-tooling-test-fast
-
-bootstrap-go-tools bootstrap-tools: python-toolchain-setup
-
-update-deps:
+update-deps: ## Update the pinned Go dependencies and tidy go.mod
 	GOWORK=off $(GO) get \
 		github.com/jackc/pgx/v5@$(PGX_VERSION) \
 		github.com/pressly/goose/v3@$(GOOSE_VERSION) \
@@ -221,27 +166,16 @@ update-deps:
 	GOWORK=off $(GO) mod tidy
 
 check-go-pr: INTEGRATION_COVERAGE_FILE = integration-coverage.txt
+check-go-pr: ## Run the pull request validation gate
 check-go-pr: verify-tools dockerfile-check format-check format-proto-check lint lint-proto coverage-check test-integration build \
 	check-deps check-proto-drift check-proto-breaking check-gateway-contract vulncheck python-check check-servicekit
 
-check-gateway-contract: python-runtime-check
+check-gateway-contract: python-runtime-check ## Check the generated Swagger against the HTTP contract fixture
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/check_gateway_contract.py \
 		--contract testdata/http-contract.json \
 		--swagger gen/openapiv2/document/v1/document_service.swagger.json
 
-check-servicekit:
-	@case "$${GOWORK:-}" in ''|off) ;; *) echo 'check-servicekit: workspace override rejected' >&2; exit 1;; esac
-	@case " $${GOFLAGS:-} " in *-modfile*) echo 'check-servicekit: alternate module file rejected' >&2; exit 1;; esac
-	@test "$$(GOWORK=off $(GO) list -mod=readonly -m -f '{{.Version}}{{if .Replace}} replaced{{end}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$(SERVICEKIT_VERSION)" || { echo 'check-servicekit: selected version or source differs' >&2; exit 1; }
-	@GOWORK=off $(GO) mod verify
-	@echo "check-servicekit: selected public servicekit $(SERVICEKIT_VERSION) with verified modules"
-
-check-candidate-servicekit:
-	@test -n "$${SERVICEKIT_CANDIDATE_LIBRARY:-}" && test -d "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: candidate library missing' >&2; exit 1; }
-	@test "$$(GOWORK=off $(GO) list -m -f '{{.Replace.Dir}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: wrong library source selected' >&2; exit 1; }
-	@echo 'check-candidate-servicekit: selected verified candidate directory'
-
-check: check-go-pr
+check: check-go-pr ## Run the module validation without source mutation
 
 test-integration: python-toolchain-check build-migrator build-integration-server build-generation-integration-test build-event-integration-test ## Exercise real lookup, generation and event handling with disposable dependencies
 	@if [ -n "$(strip $(INTEGRATION_COVERAGE_FILE))" ]; then \
@@ -259,43 +193,8 @@ test-integration: python-toolchain-check build-migrator build-integration-server
 		"$(PYTHON)" -m pytest -q -m integration scripts/test_administration_integration.py \
 		-k 'lookup_traverses_real_rpc_postgres_and_minio or generation_traverses_real_dependencies or event_worker_traverses_owned_kafka or event_to_http_lookup_traverses_real_dependencies'
 
-shared-fast-build:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE=build PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; \
-	else $(MAKE) --no-print-directory build; fi
 
-shared-fast-unit:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE=unit PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; \
-	else $(MAKE) --no-print-directory test; fi
-
-shared-candidate-format:
-shared-candidate-lint:
-shared-candidate-race:
-shared-candidate-dependency:
-shared-candidate-vulnerability:
-shared-candidate-format shared-candidate-lint shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability:
-	@phase="$(@:shared-candidate-%=%)"; \
-	if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE="$$phase" PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; \
-	else case "$$phase" in format) target=format-check;; race) target=test-race;; dependency) target=check-deps;; vulnerability) target=vulncheck;; *) target="$$phase";; esac; \
-		$(MAKE) --no-print-directory "$$target"; fi
-
-shared-candidate-generated:
-shared-candidate-breaking:
-shared-candidate-integration:
-shared-candidate-image:
-shared-candidate-generated shared-candidate-breaking shared-candidate-integration shared-candidate-image:
-	@phase="$(@:shared-candidate-%=%)"; \
-	if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-			"$(PYTHON)" -m scripts.go.service.shared_phase \
-			--config "$(GO_SERVICE_TOOLING_CONFIG)" "$$phase"; \
-	else case "$$phase" in generated) target=check-proto-drift;; breaking) target=check-proto-breaking;; integration) target=test-integration;; image) target=image-check;; esac; \
-		$(MAKE) --no-print-directory "$$target"; fi
-
-
-test-tooling: verify-tools python-toolchain-check
+test-tooling: verify-tools python-toolchain-check ## Exercise the module tooling against controlled defects
 	@MODULE_ROOT="$(CURDIR)" INSURANCE_HUB_ROOT="$(INSURANCE_HUB_ROOT)" \
 		COMMON_GO_TOOLING_DIR="$(COMMON_GO_TOOLING_DIR)" \
 		MAKE_COMMAND="$(MAKE)" TOOLS_BIN="$(TOOLS_BIN)" \
@@ -307,24 +206,9 @@ test-tooling: verify-tools python-toolchain-check
 	@$(MAKE) --no-print-directory test-coverage-tooling
 
 
-run:
-	GOWORK=off $(GO) run -mod=readonly ./cmd/server
 
-.PHONY: help
-help: ## Show the explicit setup and validation entry points without installing tools
-	@printf '%s\n' 'Go service commands (see README.md for the full interface):' \
-		'  make bootstrap-tools  Install pinned local tools explicitly' \
-		'  make check            Validate the module without source mutation' \
-		'  make run              Start the service with environment configuration' \
-		'  make build-migrator   Build the migrator for disposable administration tests' \
-		'  make build-generation-integration-test Build the disposable generation smoke' \
-		'  make build-event-integration-test Build the disposable Kafka worker smoke' \
-		'  make resource-inspect Inspect the explicitly selected Document dependencies' \
-		'  make resource-ensure  Guarded role/credential/read-resource setup' \
-		'  make resource-verify  Verify Document grants, MinIO access, template and Kafka trust'
-
-.PHONY: build-migrator build-integration-server build-generation-integration-test build-event-integration-test resource-inspect resource-ensure resource-verify \
-	resource-test-fast resource-test-integration check-migration-schema
+.PHONY: build-migrator build-integration-server build-generation-integration-test \
+	build-event-integration-test resource-test-fast resource-test-integration check-migration-schema
 
 build-migrator: ## Build the migrator for disposable administration tests and the image check
 	@test -n "$(strip $(MIGRATOR_OUTPUT))" || { echo 'MIGRATOR_OUTPUT is required' >&2; exit 1; }
@@ -344,13 +228,6 @@ build-event-integration-test: ## Build the owned Kafka worker smoke outside the 
 	GOWORK=off $(GO) test -mod=readonly -tags=integration -c \
 		-o "$(EVENT_TEST_OUTPUT)" ./internal/testing
 
-resource-inspect: ## Inspect Document PostgreSQL, MinIO, JSReport and Kafka trust resources without mutation
-resource-ensure: ## Ensure Document roles, buckets, template, enrollment and workload Secrets (confirmed)
-resource-verify: ## Verify Document grants, MinIO access, template and Kafka trust
-resource-inspect resource-ensure resource-verify: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
-		KUBECTL="$(KUBECTL)" "$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
-
 resource-test-fast: python-toolchain-check ## Exercise Document administration guards without contact
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
 		"$(PYTHON)" -m pytest -q -m 'not integration and not acceptance' scripts/test_resource_administration.py
@@ -365,7 +242,7 @@ resource-test-integration: python-toolchain-check build-migrator build-integrati
 		"$(PYTHON)" -m pytest -q -m integration scripts/test_administration_integration.py $(RESOURCE_TEST_ARGS)
 
 check-migration-schema: RESOURCE_TEST_ARGS := -k 'fresh_refusal or rejects_unsafe'
-check-migration-schema: resource-test-integration
+check-migration-schema: resource-test-integration ## Run the migration refusal cases of the resource integration suite
 
 .PHONY: test-administration
 test-administration: verify-tools ## Focused command, connection-guard and common-logger smoke

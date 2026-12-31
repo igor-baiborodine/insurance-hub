@@ -231,7 +231,8 @@ def registration_check(root: Path, inventory: dict[str, Any]) -> list[dict[str, 
         makefile = directory / "Makefile"
         for binding in record["phase_bindings"].values():
             require(
-                topology.target_present(makefile, binding["target"]), "missing owning phase target"
+                topology.target_present(makefile, binding["target"], root),
+                "missing owning phase target",
             )
         fast_targets = {record["phase_bindings"][phase]["target"] for phase in CI_CANDIDATE_PHASES}
         require(

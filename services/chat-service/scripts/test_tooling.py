@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -106,12 +107,10 @@ def mutate(fixture: Path, case: str) -> tuple[str, str, tuple[str, ...]]:
         return "test", ": test] Error", ("TEST_PACKAGES=./internal/config",)
     if case == "dependency":
         path = fixture / "go.mod"
-        path.write_text(
-            path.read_text(encoding="utf-8").replace(
-                "libs/servicekit v1.1.0", "libs/servicekit v1.0.0", 1
-            ),
-            encoding="utf-8",
-        )
+        original = path.read_text(encoding="utf-8")
+        mutated = re.sub(r"libs/servicekit v\S+", "libs/servicekit v1.0.0", original, count=1)
+        assert mutated != original, "go.mod does not pin servicekit"
+        path.write_text(mutated, encoding="utf-8")
         return "check-deps", "go.mod is not synchronized with update-deps", ()
     raise AssertionError(f"unknown controlled defect: {case}")
 

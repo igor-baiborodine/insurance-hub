@@ -1152,3 +1152,40 @@ def test_current_repository_topology_is_read_only() -> None:
     # then
     assert errors == []
     assert topology_source_snapshot(root) == before
+
+
+def test_target_present_reads_repository_fragments_the_makefile_includes(tmp_path: Path) -> None:
+    # given
+    fragment = tmp_path / "scripts" / "go" / "service" / "service.mk"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text("shared-fast-unit: ## Shared phase\n\t@true\n", encoding="utf-8")
+    module = tmp_path / "services" / "orders-service"
+    module.mkdir(parents=True)
+    makefile = module / "Makefile"
+    makefile.write_text(
+        "include $(INSURANCE_HUB_ROOT)/scripts/go/service/service.mk\ncheck-go-pr:\n\t@true\n",
+        encoding="utf-8",
+    )
+
+    # when / then
+    assert topology.target_present(makefile, "check-go-pr")
+    assert topology.target_present(makefile, "shared-fast-unit", tmp_path)
+    assert not topology.target_present(makefile, "shared-fast-unit")
+    assert not topology.target_present(makefile, "shared-fast-build", tmp_path)
+
+
+def test_target_present_ignores_fragments_outside_the_repository(tmp_path: Path) -> None:
+    # given
+    root = tmp_path / "repository"
+    module = root / "services" / "orders-service"
+    module.mkdir(parents=True)
+    (tmp_path / "outside.mk").write_text("shared-fast-unit:\n\t@true\n", encoding="utf-8")
+    makefile = module / "Makefile"
+    makefile.write_text(
+        "include $(INSURANCE_HUB_ROOT)/../outside.mk\n"
+        "include $(INSURANCE_HUB_ROOT)/scripts/go/service/missing.mk\n",
+        encoding="utf-8",
+    )
+
+    # when / then
+    assert not topology.target_present(makefile, "shared-fast-unit", root)

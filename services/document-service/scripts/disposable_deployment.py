@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 import document_deployment_checks as checks  # noqa: E402
 import resource_administration as administration  # noqa: E402
+
 from scripts.go.service.configuration import service_record, target_record  # noqa: E402
 from scripts.go.service.tooling_contracts import OwnedPortForward, PortForwardSpec, loopback_port  # noqa: E402
 from scripts.python.process_runner import CommandError  # noqa: E402

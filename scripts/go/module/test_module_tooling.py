@@ -445,3 +445,46 @@ def test_run_command_cleans_descendant_after_uncaptured_leader_exits(
     pid = int(descendant_pid.read_text(encoding="utf-8"))
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+@pytest.fixture
+def tools_without_protobuf(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GOLANGCI_LINT", "/tools/golangci-lint")
+    monkeypatch.setenv("GOVULNCHECK", "/tools/govulncheck")
+    for name in ("BUF", "PROTOC_GEN_GO", "PROTOC_GEN_GO_GRPC"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("tools_without_protobuf")
+def test_tool_paths_skip_protobuf_tools_for_a_module_without_protobuf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    monkeypatch.setenv("VERIFY_PROTO_TOOLS", "0")
+
+    # when
+    tools = module_tooling.module_tool_paths(module_tooling.proto_tools_required())
+
+    # then
+    assert tools == {"golangci-lint": "/tools/golangci-lint", "govulncheck": "/tools/govulncheck"}
+
+
+@pytest.mark.usefixtures("tools_without_protobuf")
+def test_tool_paths_require_protobuf_tools_for_a_protobuf_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    monkeypatch.setenv("VERIFY_PROTO_TOOLS", "1")
+
+    # when / then
+    with pytest.raises(module_tooling.ToolingError, match="BUF is required"):
+        module_tooling.module_tool_paths(module_tooling.proto_tools_required())
+
+
+def test_tool_paths_reject_an_invalid_protobuf_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    # given
+    monkeypatch.setenv("VERIFY_PROTO_TOOLS", "yes")
+
+    # when / then
+    with pytest.raises(module_tooling.ToolingError, match="VERIFY_PROTO_TOOLS must be 0 or 1"):
+        module_tooling.proto_tools_required()

@@ -99,39 +99,18 @@ COMMON_GO_TOOLING_DIR ?= $(INSURANCE_HUB_ROOT)/scripts/go/module
 COMMON_GO_TOOLING_DIR := $(abspath $(COMMON_GO_TOOLING_DIR))
 include $(COMMON_GO_TOOLING_DIR)/common.mk
 
-.PHONY: python-tooling-format-check python-tooling-lint-fix python-tooling-lint python-tooling-test-fast python-check \
-	bootstrap-go-tools bootstrap-tools verify-tools format format-check update-deps check-deps \
-	update-proto-deps format-proto format-proto-check lint-proto check-proto-breaking \
-	gen-proto check-proto-drift check-gateway-contract lint test test-race coverage coverage-validate coverage-check \
-	test-coverage-tooling build vulncheck check-go-pr check test-tooling check-servicekit check-candidate-servicekit run \
-	dockerfile-generate dockerfile-check image-build image-check _image-check-existing test-integration test-elasticsearch-integration \
-	test-event-integration deploy-render deploy-check \
-	deploy-preflight deploy-status image-load deploy deploy-verify stop \
-	resource-inspect resource-ensure resource-verify resource-test-fast \
-	deploy-test-tooling deploy-test \
-	build-smoke-client \
-	shared-fast-build shared-fast-unit shared-candidate-format shared-candidate-lint \
-	shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability \
-	shared-candidate-generated shared-candidate-breaking shared-candidate-integration shared-candidate-image
+SERVICE_DEPLOYMENT_CHECKS := scripts/policy_search_deployment_checks.py
+SERVICE_RESOURCE_ADMINISTRATION := scripts/resource_administration.py
+include $(INSURANCE_HUB_ROOT)/scripts/go/service/service.mk
+
+.PHONY: bootstrap-go-tools bootstrap-tools verify-tools format format-check update-deps check-deps \
+	update-proto-deps format-proto format-proto-check lint-proto check-proto-breaking gen-proto \
+	check-proto-drift check-gateway-contract lint test test-race coverage coverage-validate \
+	coverage-check test-coverage-tooling build vulncheck check-go-pr check test-tooling \
+	_image-check-existing test-integration test-elasticsearch-integration test-event-integration \
+	resource-test-fast deploy-test-tooling deploy-test build-smoke-client
 
 export IMAGE_NAME IMAGE_TAG IMAGE_REF SOURCE_CREATED SOURCE_REPOSITORY SOURCE_REVISION SOURCE_VERSION TARGET_PLATFORM
-
-dockerfile-generate: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		"$(PYTHON)" -m scripts.go.service.dockerfile \
-		--config "$(GO_SERVICE_TOOLING_CONFIG)" --repository-root "$(TOOLING_REPOSITORY_ROOT)" generate
-
-dockerfile-check: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		"$(PYTHON)" -m scripts.go.service.dockerfile \
-		--config "$(GO_SERVICE_TOOLING_CONFIG)" --repository-root "$(TOOLING_REPOSITORY_ROOT)" check
-
-image-build: dockerfile-check python-runtime-check ## Build the pinned linux/amd64 Policy Search runtime image
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
-		"$(PYTHON)" -m scripts.go.service.image --config "$(GO_SERVICE_TOOLING_CONFIG)" build
-
-image-check: image-build ## Build and validate image identity, search, dependency lifecycle, and shutdown
-	@$(MAKE) --no-print-directory _image-check-existing
 
 _image-check-existing: dockerfile-check python-runtime-check
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
@@ -161,25 +140,6 @@ test-event-integration: python-runtime-check ## Exercise Go events against owned
 		PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
 		"$(PYTHON)" scripts/event_integration.py
 
-deploy-render: ## Render one Policy Search overlay without applying it
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/policy_search_deployment_checks.py render
-
-deploy-check: python-runtime-check ## Validate isolated Policy Search steady-state overlays
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/policy_search_deployment_checks.py check
-
-deploy-preflight deploy-status image-load deploy deploy-verify stop: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" "$(PYTHON)" scripts/deployment.py '$@'
-
-resource-inspect: ## Inspect the Policy Search resources without mutation
-resource-ensure: ## Create missing Policy Search resources without changing compatible state (confirmed)
-resource-verify: ## Verify the Policy Search index and least-privilege identities
-resource-inspect resource-ensure resource-verify: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
-
 resource-test-fast: python-toolchain-check ## Exercise Policy Search resource guards with fake adapters
 	@cd "$(CURDIR)" && PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
 		-p no:cacheprovider -c "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" --rootdir "$(CURDIR)" \
@@ -200,31 +160,7 @@ build-smoke-client: ## Build the read-only disposable HTTP/gRPC smoke client
 		-mod=readonly -trimpath -o "$(SMOKE_CLIENT_OUTPUT)" \
 		./internal/testing/cmd/smokeclient
 
-python-tooling-format-check: python-toolchain-check
-	@cd "$(CURDIR)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff format --check \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-lint: python-toolchain-check
-	@cd "$(CURDIR)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff check \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-lint-fix: python-toolchain-check
-	@cd "$(CURDIR)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff check --fix \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-test-fast: python-toolchain-check
-	@cd "$(CURDIR)" && PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q -p no:cacheprovider \
-		-c "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" --rootdir "$(CURDIR)" \
-		-m 'not integration and not acceptance' $(PYTHON_FAST_TEST_FILES)
-
-python-check: python-tooling-format-check python-tooling-lint python-tooling-test-fast
-
-bootstrap-go-tools bootstrap-tools: python-toolchain-setup
-
-update-deps:
+update-deps: ## Update the pinned Go dependencies and tidy go.mod
 	GOWORK=off $(GO) get \
 		buf.build/go/protovalidate@$(PROTOVALIDATE_GO_VERSION) \
 		buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go@$(PROTOVALIDATE_SCHEMA_GO_VERSION) \
@@ -246,65 +182,19 @@ update-deps:
 	GOWORK=off $(GO) mod tidy
 
 check-go-pr: INTEGRATION_COVERAGE_FILE = integration-coverage.txt
+check-go-pr: ## Run the pull request validation gate
 check-go-pr: verify-tools dockerfile-check format-check format-proto-check lint lint-proto coverage-check test-integration \
 	test-elasticsearch-integration test-event-integration build \
 	check-deps check-proto-drift check-proto-breaking check-gateway-contract vulncheck python-check check-servicekit
 
-check-gateway-contract: python-runtime-check
+check-gateway-contract: python-runtime-check ## Check the generated Swagger against the HTTP contract fixture
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/check_gateway_contract.py \
 		--contract testdata/http-contract.json \
 		--swagger gen/openapiv2/policysearch/v1/policy_search_service.swagger.json
 
-check-servicekit:
-	@case "$${GOWORK:-}" in ''|off) ;; *) echo 'check-servicekit: workspace override rejected' >&2; exit 1;; esac
-	@case " $${GOFLAGS:-} " in *-modfile*) echo 'check-servicekit: alternate module file rejected' >&2; exit 1;; esac
-	@test "$$(GOWORK=off $(GO) list -mod=readonly -m -f '{{.Version}}{{if .Replace}} replaced{{end}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$(SERVICEKIT_VERSION)" || { echo 'check-servicekit: selected version or source differs' >&2; exit 1; }
-	@GOWORK=off $(GO) mod verify
-	@echo "check-servicekit: selected public servicekit $(SERVICEKIT_VERSION) with verified modules"
+check: check-go-pr ## Run the module validation without source mutation
 
-check-candidate-servicekit:
-	@test -n "$${SERVICEKIT_CANDIDATE_LIBRARY:-}" && test -d "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: candidate library missing' >&2; exit 1; }
-	@test "$$(GOWORK=off $(GO) list -m -f '{{.Replace.Dir}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: wrong library source selected' >&2; exit 1; }
-	@echo 'check-candidate-servicekit: selected verified candidate directory'
-
-check: check-go-pr
-
-shared-fast-build:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE=build PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; \
-	else $(MAKE) --no-print-directory build; fi
-
-shared-fast-unit:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE=unit PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; \
-	else $(MAKE) --no-print-directory test; fi
-
-shared-candidate-format:
-shared-candidate-lint:
-shared-candidate-race:
-shared-candidate-dependency:
-shared-candidate-vulnerability:
-shared-candidate-format shared-candidate-lint shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability:
-	@phase="$(@:shared-candidate-%=%)"; \
-	if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE="$$phase" PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; \
-	else case "$$phase" in format) target=format-check;; race) target=test-race;; dependency) target=check-deps;; vulnerability) target=vulncheck;; *) target="$$phase";; esac; \
-		$(MAKE) --no-print-directory "$$target"; fi
-
-shared-candidate-generated:
-shared-candidate-breaking:
-shared-candidate-integration:
-shared-candidate-image:
-shared-candidate-generated shared-candidate-breaking shared-candidate-integration shared-candidate-image:
-	@phase="$(@:shared-candidate-%=%)"; \
-	if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-			"$(PYTHON)" -m scripts.go.service.shared_phase \
-			--config "$(GO_SERVICE_TOOLING_CONFIG)" "$$phase"; \
-	else case "$$phase" in generated) target=check-proto-drift;; breaking) target=check-proto-breaking;; integration) target=test-integration;; image) target=image-check;; esac; \
-		$(MAKE) --no-print-directory "$$target"; fi
-
-test-tooling: verify-tools python-toolchain-check
+test-tooling: verify-tools python-toolchain-check ## Exercise the module tooling against controlled defects
 	@MODULE_ROOT="$(CURDIR)" INSURANCE_HUB_ROOT="$(INSURANCE_HUB_ROOT)" \
 		COMMON_GO_TOOLING_DIR="$(COMMON_GO_TOOLING_DIR)" \
 		MAKE_COMMAND="$(MAKE)" TOOLS_BIN="$(TOOLS_BIN)" \
@@ -315,12 +205,3 @@ test-tooling: verify-tools python-toolchain-check
 		--repository-root "$(TOOLING_REPOSITORY_ROOT)" --tooling-root "$(INSURANCE_HUB_ROOT)" suite
 	@$(MAKE) --no-print-directory test-coverage-tooling
 
-run:
-	GOWORK=off $(GO) run -mod=readonly ./cmd/server
-
-.PHONY: help
-help: ## Show the explicit setup and validation entry points without installing tools
-	@printf '%s\n' 'Go service commands (see README.md for the full interface):' \
-		'  make bootstrap-tools  Install pinned local tools explicitly' \
-		'  make check            Validate the module without source mutation' \
-		'  make run              Start the service with environment configuration'

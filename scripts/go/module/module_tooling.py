@@ -645,6 +645,26 @@ def parse_extra_tool_specification(specification: str) -> tuple[str, str, str, s
     return name, path, expected, version_argument
 
 
+def proto_tools_required() -> bool:
+    """Return whether the module owns a protobuf contract and so needs the protobuf tools."""
+    value = os.environ.get("VERIFY_PROTO_TOOLS", "1")
+    require(value in {"0", "1"}, "VERIFY_PROTO_TOOLS must be 0 or 1")
+    return value == "1"
+
+
+def module_tool_paths(proto_tools: bool) -> dict[str, str]:
+    """Return the required tool paths; the protobuf tools only for a protobuf module."""
+    names = {"golangci-lint": "GOLANGCI_LINT", "govulncheck": "GOVULNCHECK"}
+    if proto_tools:
+        names = {
+            "buf": "BUF",
+            "protoc-gen-go": "PROTOC_GEN_GO",
+            "protoc-gen-go-grpc": "PROTOC_GEN_GO_GRPC",
+            **names,
+        }
+    return {name: required_environment(variable) for name, variable in names.items()}
+
+
 def verify_tools_command(_: argparse.Namespace) -> int:
     module_root = Path(required_environment("MODULE_ROOT")).resolve(strict=True)
     config_name = os.environ.get("GOLANGCI_CONFIG", ".golangci.yml")
@@ -652,13 +672,8 @@ def verify_tools_command(_: argparse.Namespace) -> int:
     module_lines = (module_root / "go.mod").read_text(encoding="utf-8").splitlines()
     module_path = next((line.split()[1] for line in module_lines if line.startswith("module ")), "")
     module_go = next((line.split()[1] for line in module_lines if line.startswith("go ")), "")
-    tools = {
-        "buf": required_environment("BUF"),
-        "protoc-gen-go": required_environment("PROTOC_GEN_GO"),
-        "protoc-gen-go-grpc": required_environment("PROTOC_GEN_GO_GRPC"),
-        "golangci-lint": required_environment("GOLANGCI_LINT"),
-        "govulncheck": required_environment("GOVULNCHECK"),
-    }
+    proto_tools = proto_tools_required()
+    tools = module_tool_paths(proto_tools)
     for name, value in tools.items():
         require(
             os.access(value, os.X_OK),
@@ -671,23 +686,27 @@ def verify_tools_command(_: argparse.Namespace) -> int:
         f"go{module_go}",
         command_output([go, "env", "GOVERSION"], module_root, "verify Go"),
     )
-    expect_equal(
-        "Buf version",
-        required_environment("BUF_VERSION").removeprefix("v"),
-        command_output([tools["buf"], "--version"], module_root, "verify Buf"),
-    )
-    expect_equal(
-        "protoc-gen-go version",
-        f"protoc-gen-go {required_environment('PROTOC_GEN_GO_VERSION')}",
-        command_output([tools["protoc-gen-go"], "--version"], module_root, "verify protoc-gen-go"),
-    )
-    expect_equal(
-        "protoc-gen-go-grpc version",
-        f"protoc-gen-go-grpc {required_environment('PROTOC_GEN_GO_GRPC_VERSION').removeprefix('v')}",
-        command_output(
-            [tools["protoc-gen-go-grpc"], "--version"], module_root, "verify protoc-gen-go-grpc"
-        ),
-    )
+    if proto_tools:
+        expect_equal(
+            "Buf version",
+            required_environment("BUF_VERSION").removeprefix("v"),
+            command_output([tools["buf"], "--version"], module_root, "verify Buf"),
+        )
+        expect_equal(
+            "protoc-gen-go version",
+            f"protoc-gen-go {required_environment('PROTOC_GEN_GO_VERSION')}",
+            command_output(
+                [tools["protoc-gen-go"], "--version"], module_root, "verify protoc-gen-go"
+            ),
+        )
+        expect_equal(
+            "protoc-gen-go-grpc version",
+            "protoc-gen-go-grpc "
+            + required_environment("PROTOC_GEN_GO_GRPC_VERSION").removeprefix("v"),
+            command_output(
+                [tools["protoc-gen-go-grpc"], "--version"], module_root, "verify protoc-gen-go-grpc"
+            ),
+        )
     lint_version_output = command_output(
         [tools["golangci-lint"], "version"], module_root, "verify golangci-lint"
     )

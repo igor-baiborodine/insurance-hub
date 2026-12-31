@@ -7,6 +7,7 @@ from pathlib import Path
 
 import event_integration as integration
 import pytest
+
 from scripts.python.process_runner import CommandError
 
 
