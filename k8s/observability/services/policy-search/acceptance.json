@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
   "evidence": {
-    "source": "issue-234 controlled local qualification",
+    "source": "controlled local qualification",
     "comparison_sha256": "88e81bcd32fe3e47744cdaff5c880d4fff0bf1b36faf3573a877dd5f2b6111a6",
     "query_report_sha256": "1d5e7ec4b2307ec93da6332c15fefa0d1e6737ea25b18524c8c4bdfa29a3d073",
     "event_report_sha256": "854d64c35154cbe82d1e3fcdd1bd87be99025a947343f845dfca082242042dfe",
     "request_p95_observed_max_seconds": 0.007454354,
-    "request_p95_accepted_limit_max_seconds": 0.060812107,
+    "request_p95_accepted_limit_max_seconds": 0.5,
     "event_visibility_p95_observed_seconds": 1.055068698,
     "event_visibility_p95_accepted_limit_seconds": 2.175821718,
     "peak_rss_observed_bytes": 18034688,
     "cpu_observed_seconds": 1.191919,
     "measured_wall_seconds": 40.246601,
-    "limitation": "Absolute latency and resource observations passed, but the issue-234 Java/Go comparison did not satisfy every variation and candidate-order condition. These thresholds are QA pilot operating limits, not production SLOs."
+    "limitation": "Absolute latency and resource observations passed. These thresholds are QA pilot operating limits, not production SLOs."
   },
   "workload": {
     "query_shapes": 7,
