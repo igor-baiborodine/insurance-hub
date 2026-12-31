@@ -716,8 +716,8 @@ func TestHandler_HTTPOnlyFailuresUseBoundedSignalsWithoutSensitiveValues(t *test
 	}
 	handler, err := NewHandler(&fakeClient{}, Settings{
 		RequestTimeout: time.Second, MaxBodyBytes: 4096,
-		TracerProvider: tracerProvider, MeterProvider: meterProvider,
-		Propagator: propagation.TraceContext{}, Observer: observer,
+		TracerProvider: tracerProvider,
+		Propagator:     propagation.TraceContext{}, Observer: observer,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -790,8 +790,8 @@ func TestUnavailableHandler_WritesFixedEnvelopeAndTelemetry(t *testing.T) {
 	}
 	handler, err := NewUnavailableHandler(Settings{
 		RequestTimeout: time.Second, MaxBodyBytes: 4096,
-		TracerProvider: tracerProvider, MeterProvider: meterProvider,
-		Propagator: propagation.TraceContext{}, Observer: observer,
+		TracerProvider: tracerProvider,
+		Propagator:     propagation.TraceContext{}, Observer: observer,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -858,8 +858,8 @@ func newTestHandlerWithSettings(
 	}
 	handler, err := NewHandler(client, Settings{
 		RequestTimeout: timeout, MaxBodyBytes: maxBody,
-		TracerProvider: noop.NewTracerProvider(), MeterProvider: meter,
-		Propagator: propagation.TraceContext{}, Observer: observer,
+		TracerProvider: noop.NewTracerProvider(),
+		Propagator:     propagation.TraceContext{}, Observer: observer,
 	})
 	if err != nil {
 		t.Fatal(err)

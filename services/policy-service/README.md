@@ -245,7 +245,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.3.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -255,12 +255,21 @@ diagnostic handler before enabled providers and restores the previous handler af
 `insurance_hub.policy.requests` and `insurance_hub.policy.request.duration` separately record
 bounded HTTP and gRPC transport outcomes by the fixed `create_offer`, `issue_policy`, `get_policy`
 and `terminate_policy` operations (`unknown` for an unmatched HTTP route) and final status; the
-matched HTTP route stays on the span. `insurance_hub.policy.dependencies` and
-`insurance_hub.policy.dependency.duration` record Product and Pricing calls by dependency,
-operation and outcome, and `insurance_hub.policy.events` and `insurance_hub.policy.event.duration`
-record publications by event type and outcome. Request paths, queries,
-payloads, raw errors, headers and instance IDs are not metric labels. The same provider connects
-the HTTP server, gRPC client and gRPC server trace. Service identity stays on the resource.
+matched HTTP route stays on the span as `http.route`. Request outcomes are `success`,
+`invalid_request`, `cancelled`, `deadline_exceeded` and `internal_error`, recorded under the shared
+`insurance-hub/service` scope; the `otelhttp` and `otelgrpc` handlers record no library metrics.
+`insurance_hub.policy.dependencies` and `insurance_hub.policy.dependency.duration` record
+PostgreSQL, Product and Pricing calls by dependency, operation and outcome, and
+`insurance_hub.policy.dependency.ready` records `gateway`, `postgresql` and `kafka` readiness.
+ServiceKit's dependency observer records these signals from Policy's declared values; any other
+value records `unknown`. The writer pool reports `db.client.connection.count`, `.max`,
+`.wait_time` and `.timeouts` under `policy-writer` through ServiceKit's pool observer.
+`insurance_hub.policy.events` and `insurance_hub.policy.event.duration` record publications by
+event type and outcome, and the `Kafka policy event publish` producer span carries only those two
+attributes. Request, dependency and event durations use ServiceKit's shared 5 ms – 10 s buckets.
+Request paths, queries, payloads, raw errors, headers and instance IDs are not metric labels. The
+same provider connects the HTTP server, gRPC client and gRPC server trace. Service identity stays
+on the resource.
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
@@ -511,8 +520,8 @@ analysis and consumer recovery.
 | `internal/kafka` | The optional TLS outbox publisher: drains committed event intents through `EventIntentStore` and sends each to its policy event topic. |
 | `cmd/migrate`, `internal/administration` | Initialization-Job schema migration and status against one protected target. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Policy identity and cross-setting policy. |
-| `internal/logger`, `internal/telemetry` | Completion-log and lifecycle signal contracts; shared provider construction with local policy and metric views. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
+| `internal/logger`, `internal/telemetry` | Completion-log and lifecycle signal contracts, Policy's declared dependency values; shared provider construction with local policy and ServiceKit metric views. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, SDK resource ownership, and the pool and dependency observers. |
 | `api/policy/v1`, `gen/policy/v1`, `gen/openapiv2/policy/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 | `api/product/v1`, `api/pricing/v1`, `gen/product/v1`, `gen/pricing/v1` | Exact provider contract copies and the generated Policy-local clients. |
 

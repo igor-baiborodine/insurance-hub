@@ -12,8 +12,13 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	servicelogger "github.com/igor-baiborodine/insurance-hub/services/policy-service/internal/logger"
 )
+
+// outcomeInternalError is the request outcome of every failure the caller did not cause.
+const outcomeInternalError = "internal_error"
 
 // RequestObserver records only fixed operations and bounded transport outcomes.
 type RequestObserver struct {
@@ -31,7 +36,7 @@ func NewRequestObserver(
 			"create request observer: logger and meter provider are required",
 		)
 	}
-	meter := provider.Meter("insurance-hub/service")
+	meter := provider.Meter(kittelemetry.ServiceScope)
 	requests, err := meter.Int64Counter(
 		"insurance_hub.policy.requests",
 		metric.WithUnit("{request}"),
@@ -88,19 +93,19 @@ func (observer *RequestObserver) StartHTTP(ctx context.Context, route string) *R
 
 // Finish runs at the transport End event, including decoding and response-size failures.
 func (request *Request) Finish(ctx context.Context, status string) {
-	outcome := "internal_error"
+	outcome := outcomeInternalError
 	level := slog.LevelError
 	switch status {
 	case "OK":
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED", "NOT_FOUND", "ALREADY_EXISTS",
 		"PERMISSION_DENIED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
 		"UNIMPLEMENTED", "UNAUTHENTICATED":
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	case "CANCELLED":
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case "DEADLINE_EXCEEDED":
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case "UNKNOWN", "INTERNAL", "UNAVAILABLE", "DATA_LOSS":
 		// Retain the final transport status independently of the bounded outcome.
 	default:
@@ -114,7 +119,7 @@ func (request *Request) Finish(ctx context.Context, status string) {
 		attribute.String("rpc.response.status_code", status),
 	}
 	request.span.SetAttributes(attrs...)
-	if outcome != "success" {
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}
@@ -137,16 +142,16 @@ func (request *Request) Finish(ctx context.Context, status string) {
 
 // FinishHTTP records a fixed protocol outcome without attaching request data.
 func (request *Request) FinishHTTP(ctx context.Context, status int) {
-	outcome, level := "internal_error", slog.LevelError
+	outcome, level := outcomeInternalError, slog.LevelError
 	switch {
 	case status >= 200 && status < 300:
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case status == 499:
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case status == 504:
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case status >= 400 && status < 500:
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	}
 	elapsed := time.Since(request.started)
 	attrs := []attribute.KeyValue{
@@ -164,7 +169,7 @@ func (request *Request) FinishHTTP(ctx context.Context, status int) {
 		request.operation != "unknown" {
 		request.span.SetAttributes(attribute.String("http.route", path))
 	}
-	if outcome != "success" {
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}

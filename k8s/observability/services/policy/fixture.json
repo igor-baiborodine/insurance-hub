@@ -45,18 +45,7 @@
     {
       "labels": {
         "insurance_hub_policy_operation": "create_offer",
-        "insurance_hub_policy_outcome": "internal_error",
         "insurance_hub_policy_transport": "grpc",
-        "rpc_response_status_code": "UNAVAILABLE"
-      },
-      "name": "insurance_hub_policy_requests_total",
-      "use_common_labels": true,
-      "value": 0
-    },
-    {
-      "labels": {
-        "insurance_hub_policy_operation": "create_offer",
-        "insurance_hub_policy_transport": "http",
         "le": "0.1"
       },
       "name": "insurance_hub_policy_request_duration_seconds_bucket",
@@ -70,7 +59,7 @@
     {
       "labels": {
         "insurance_hub_policy_operation": "create_offer",
-        "insurance_hub_policy_transport": "http",
+        "insurance_hub_policy_transport": "grpc",
         "le": "0.5"
       },
       "name": "insurance_hub_policy_request_duration_seconds_bucket",
@@ -84,7 +73,7 @@
     {
       "labels": {
         "insurance_hub_policy_operation": "create_offer",
-        "insurance_hub_policy_transport": "http",
+        "insurance_hub_policy_transport": "grpc",
         "le": "+Inf"
       },
       "name": "insurance_hub_policy_request_duration_seconds_bucket",

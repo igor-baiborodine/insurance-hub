@@ -12,6 +12,14 @@
         "insurance_hub_policy_dependency=\"postgresql\"",
         "< 1"
       ],
+      "PolicyDatabasePoolPressure": [
+        "db_client_connection_state=\"used\"",
+        "> 0.8"
+      ],
+      "PolicyDatabasePoolTimeouts": [
+        "db_client_connection_timeouts_total",
+        "[5m]"
+      ],
       "PolicyEventPublicationFailure": [
         "insurance_hub_policy_events_total",
         "insurance_hub_policy_outcome=\"error\"",
@@ -20,7 +28,7 @@
       ],
       "PolicyHighLatency": [
         "histogram_quantile(0.95",
-        "insurance_hub_policy_transport=\"http\"",
+        "insurance_hub_policy_transport=\"grpc\"",
         "> 0.5",
         ">= 20"
       ],
@@ -30,11 +38,10 @@
       ],
       "PolicyResourcePressure": [
         "> 107374182.4",
-        "> 0.16",
-        "pod!~\"qa-policy-api-legacy-.*\""
+        "> 0.16"
       ],
       "PolicyServiceErrorRate": [
-        "insurance_hub_policy_transport=\"http\"",
+        "insurance_hub_policy_transport=\"grpc\"",
         "> 0.05",
         ">= 20",
         "[5m]"
@@ -74,6 +81,8 @@
     },
     "for": {
       "PolicyDatabaseNotReady": "2m",
+      "PolicyDatabasePoolPressure": "5m",
+      "PolicyDatabasePoolTimeouts": null,
       "PolicyEventPublicationFailure": null,
       "PolicyHighLatency": "5m",
       "PolicyKafkaNotReady": "2m",
@@ -102,7 +111,9 @@
       ],
       "dependencies": {
         "postgresql": [
-          "PolicyDatabaseNotReady"
+          "PolicyDatabaseNotReady",
+          "PolicyDatabasePoolPressure",
+          "PolicyDatabasePoolTimeouts"
         ]
       },
       "workers": {
@@ -132,7 +143,7 @@
   "dashboard": {
     "application_selector": "service_name=\"policy-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 41,
+    "minimum_prometheus_targets": 40,
     "outcomes": {
       "common": {
         "availability": [
@@ -186,10 +197,9 @@
       "missing telemetry",
       "collection failure",
       "shared Alloy pipeline",
-      "insurance_hub_policy_transport=\\\"http\\\"",
+      "insurance_hub_policy_transport=\\\"grpc\\\"",
       "insurance_hub_policy_dependency=~\\\"product|pricing\\\"",
-      "policy event publication deferred",
-      "pod!~\\\"qa-policy-api-legacy-.*\\\""
+      "policy event publication deferred"
     ],
     "required_query_filters": [
       "deployment_environment_name=~\"$environment\"",

@@ -17,9 +17,9 @@
       "window": "5m",
       "for": "2m",
       "minimum_requests": 20,
-      "transport": "http",
+      "transport": "grpc",
       "severity": "warning",
-      "suppression": "Fewer than 20 HTTP requests, only success/invalid_request/cancelled outcomes, or failures on the internal gRPC hop.",
+      "suppression": "Fewer than 20 requests, only success/invalid_request/cancelled outcomes, or failures recorded only at the HTTP gateway.",
       "recovery": "The five-minute unexpected-error ratio returns to 5% or lower.",
       "response": "Split failures by operation, inspect safe logs and traces, then check upstream RPC, database and Kafka readiness."
     },
@@ -30,10 +30,10 @@
       "window": "5m",
       "for": "5m",
       "minimum_requests": 20,
-      "transport": "http",
+      "transport": "grpc",
       "severity": "warning",
-      "suppression": "Fewer than 20 HTTP requests.",
-      "recovery": "The five-minute HTTP request p95 returns to 500ms or lower.",
+      "suppression": "Fewer than 20 requests.",
+      "recovery": "The five-minute request p95 returns to 500ms or lower.",
       "response": "Split latency by operation, compare upstream RPC latency per provider and open a slow trace."
     },
     "PolicyUpstreamRPCFailure": {
@@ -64,6 +64,31 @@
       "recovery": "Database readiness returns to 1.",
       "response": "Check PostgreSQL availability, writer credentials and TLS; expect deferred outbox publication until recovery."
     },
+    "PolicyDatabasePoolPressure": {
+      "threshold": 0.8,
+      "comparison": ">",
+      "for": "5m",
+      "group_by": [
+        "db_client_connection_pool_name"
+      ],
+      "severity": "warning",
+      "suppression": "Used connections stay at or below 80% of the pool maximum, per pool.",
+      "recovery": "Used connections return to 80% of the pool maximum or lower.",
+      "response": "Check pool wait time, timeouts, slow database operations, outbox relay load and PostgreSQL capacity before changing the pool limit."
+    },
+    "PolicyDatabasePoolTimeouts": {
+      "threshold": 0,
+      "comparison": ">",
+      "window": "5m",
+      "for": null,
+      "group_by": [
+        "db_client_connection_pool_name"
+      ],
+      "severity": "warning",
+      "suppression": "No acquisition timed out in five minutes.",
+      "recovery": "The last timeout ages out of the five-minute window.",
+      "response": "Correlate the timeout with pool pressure and database latency, then verify offer and policy writes."
+    },
     "PolicyKafkaNotReady": {
       "threshold": 1,
       "comparison": "<",
@@ -90,7 +115,7 @@
       "window": "5m",
       "for": "5m",
       "severity": "warning",
-      "suppression": "Both CPU and memory remain at or below 80% of their deployment limits; legacy Pods are excluded.",
+      "suppression": "Both CPU and memory remain at or below 80% of their deployment limits.",
       "recovery": "Both resource signals remain below their thresholds.",
       "response": "Inspect request and publication load, runtime memory, throttling, pod events and rollout identity."
     },

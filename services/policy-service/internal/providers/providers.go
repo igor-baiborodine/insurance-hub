@@ -12,6 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	pricingv1 "github.com/igor-baiborodine/insurance-hub/services/policy-service/gen/pricing/v1"
 	productv1 "github.com/igor-baiborodine/insurance-hub/services/policy-service/gen/product/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-service/internal/application"
@@ -134,15 +136,15 @@ func (calculator *PricingCalculator) CalculatePrice(
 func callOutcome(err error, expected codes.Code) string {
 	switch code := status.Code(err); code {
 	case codes.OK:
-		return "success"
+		return kittelemetry.OutcomeSuccess
 	case codes.Canceled:
-		return "cancelled"
+		return kittelemetry.OutcomeCancelled
 	case codes.DeadlineExceeded:
-		return "deadline_exceeded"
+		return kittelemetry.OutcomeDeadlineExceeded
 	case expected:
-		return "invalid_request"
+		return kittelemetry.OutcomeInvalidRequest
 	default:
-		return "error"
+		return kittelemetry.OutcomeError
 	}
 }
 

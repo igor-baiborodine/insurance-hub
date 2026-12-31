@@ -5,14 +5,51 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"testing"
 	"time"
 
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
+
+func TestEventObserver_ProducerSpanCarriesOnlyEventDimensions(t *testing.T) {
+	// given
+	spans := tracetest.NewSpanRecorder()
+	observer, err := NewEventObserver(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		metricnoop.NewMeterProvider(),
+		sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	ctx, observation := observer.Start(context.Background(), "registered")
+	observation.Finish(ctx, "success", nil)
+
+	// then
+	ended := spans.Ended()
+	if len(ended) != 1 || ended[0].Name() != "Kafka policy event publish" ||
+		ended[0].SpanKind() != trace.SpanKindProducer {
+		t.Fatalf("producer spans = %v", ended)
+	}
+	var keys []string
+	for _, attr := range ended[0].Attributes() {
+		keys = append(keys, string(attr.Key))
+	}
+	sort.Strings(keys)
+	want := "[insurance_hub.policy.event.type insurance_hub.policy.outcome]"
+	if got := fmt.Sprint(keys); got != want {
+		t.Errorf("producer span attributes = %s, want %s", got, want)
+	}
+}
 
 func TestEventObserver_UsesOnlyBoundedProducerDimensions(t *testing.T) {
 	// given

@@ -36,8 +36,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (insurance_hub_policy_operation, insurance_hub_policy_outcome) (rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"http\"}[$__rate_interval]))",
-          "legendFormat": "{{insurance_hub_policy_operation}} {{insurance_hub_policy_outcome}}",
+          "expr": "sum by (insurance_hub_policy_operation, insurance_hub_policy_transport, service_implementation) (rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
+          "legendFormat": "{{insurance_hub_policy_operation}} {{insurance_hub_policy_transport}} {{service_implementation}}",
           "refId": "A"
         }
       ],
@@ -71,8 +71,8 @@
       },
       "targets": [
         {
-          "expr": "(sum(rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"http\",insurance_hub_policy_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) or 0 * sum(rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"http\"}[$__rate_interval]))) / clamp_min(sum(rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"http\"}[$__rate_interval])), 0.000001)",
-          "legendFormat": "unexpected HTTP errors",
+          "expr": "(sum(rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"grpc\",insurance_hub_policy_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) or 0 * sum(rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"grpc\"}[$__rate_interval]))) / clamp_min(sum(rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"grpc\"}[$__rate_interval])), 0.000001)",
+          "legendFormat": "unexpected error ratio",
           "refId": "A"
         }
       ],
@@ -106,17 +106,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_policy_request_duration_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"http\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_policy_request_duration_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_policy_request_duration_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"http\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_policy_request_duration_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_policy_request_duration_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"http\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_policy_request_duration_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C"
         }
@@ -234,11 +234,6 @@
           "expr": "min(insurance_hub_policy_dependency_ready{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_dependency=\"postgresql\"})",
           "legendFormat": "postgresql ready",
           "refId": "A"
-        },
-        {
-          "expr": "sum by (insurance_hub_policy_operation) (rate(insurance_hub_policy_requests_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_policy_transport=\"grpc\",rpc_response_status_code=\"UNAVAILABLE\"}[$__rate_interval]))",
-          "legendFormat": "{{insurance_hub_policy_operation}} UNAVAILABLE",
-          "refId": "B"
         }
       ],
       "title": "Database readiness",
@@ -321,8 +316,8 @@
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"policy-.*\"}[$__rate_interval])))",
-          "legendFormat": "pool wait p95",
+          "expr": "histogram_quantile(0.95, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "legendFormat": "{{db_client_connection_pool_name}} pool wait p95",
           "refId": "C"
         }
       ],
@@ -356,23 +351,23 @@
       },
       "targets": [
         {
-          "expr": "sum(db_client_connection_count{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"policy-.*\",db_client_connection_state=\"used\"})",
-          "legendFormat": "used",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"used\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} used",
           "refId": "A"
         },
         {
-          "expr": "sum(db_client_connection_count{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"policy-.*\",db_client_connection_state=\"idle\"})",
-          "legendFormat": "idle",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"idle\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} idle",
           "refId": "B"
         },
         {
-          "expr": "sum(db_client_connection_max{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"policy-.*\"})",
-          "legendFormat": "maximum",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_max{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} maximum",
           "refId": "C"
         },
         {
-          "expr": "sum(increase(db_client_connection_timeouts_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"policy-.*\"}[$__rate_interval]))",
-          "legendFormat": "timeouts",
+          "expr": "sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name=\"policy-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
+          "legendFormat": "{{db_client_connection_pool_name}} timeouts",
           "refId": "D"
         }
       ],
@@ -566,12 +561,12 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",pod!~\"qa-policy-api-legacy-.*\",container=\"policy-api\"}[$__rate_interval]))",
+          "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",container=\"policy-api\"}[$__rate_interval]))",
           "legendFormat": "CPU cores",
           "refId": "A"
         },
         {
-          "expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",pod!~\"qa-policy-api-legacy-.*\",container=\"policy-api\"})",
+          "expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",container=\"policy-api\"})",
           "legendFormat": "working set bytes",
           "refId": "B"
         }
@@ -616,12 +611,12 @@
           "refId": "B"
         },
         {
-          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",pod!~\"qa-policy-api-legacy-.*\",condition=\"true\"})",
+          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",condition=\"true\"})",
           "legendFormat": "ready pods",
           "refId": "C"
         },
         {
-          "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",pod!~\"qa-policy-api-legacy-.*\",container=\"policy-api\"}[$__rate_interval]))",
+          "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-policy-api-.*\",container=\"policy-api\"}[$__rate_interval]))",
           "legendFormat": "restarts",
           "refId": "D"
         },
@@ -756,7 +751,7 @@
       },
       "id": 16,
       "options": {
-        "content": "Use `trace_id` from a Policy completion log to open the matching Tempo trace. Request panels count the private HTTP edge only (`insurance_hub_policy_transport=\"http\"`); the internal gRPC hop is excluded so requests are not counted twice. Separate the failing boundary before acting: upstream RPC failures show as `error` or `deadline_exceeded` outcomes on the `product` or `pricing` dependency; PostgreSQL loss shows database readiness 0 with lifecycle operations ending `UNAVAILABLE`; Kafka loss shows Kafka publisher readiness 0 or publication `error` outcomes. Database readiness 0 with `policy event publication deferred` warnings and no publication errors is delayed outbox publication, not a Kafka failure; check pending intents with the read-only outbox query in the runbook. Legitimate idle time has zero request and publication rates, present Go runtime samples and readiness 1. An available deployment without a runtime sample is missing telemetry. Telemetry delivery panels describe the shared Alloy pipeline, not Policy: rising drop, failure, lag or queue signals indicate collection failure. Labels remain bounded and never expose policy, offer or customer data, amounts, credentials, topics, arbitrary errors or trace IDs.",
+        "content": "Use `trace_id` from a Policy completion log to open the matching Tempo trace. Every request, through the HTTP gateway or direct, reaches the gRPC server exactly once, so the error-rate and latency panels count `insurance_hub_policy_transport=\"grpc\"`; the request-rate panel shows both transports. Separate the failing boundary before acting: upstream RPC failures show as `error` or `deadline_exceeded` outcomes on the `product` or `pricing` dependency; PostgreSQL loss shows database readiness 0 with `error` outcomes on the `postgresql` dependency; Kafka loss shows Kafka publisher readiness 0 or publication `error` outcomes. Database readiness 0 with `policy event publication deferred` warnings and no publication errors is delayed outbox publication, not a Kafka failure; check pending intents with the read-only outbox query in the runbook. Legitimate idle time has zero request and publication rates, present Go runtime samples and readiness 1. An available deployment without a runtime sample is missing telemetry. Telemetry delivery panels describe the shared Alloy pipeline, not Policy: rising drop, failure, lag or queue signals indicate collection failure. Labels remain bounded and never expose policy, offer or customer data, amounts, credentials, topics, arbitrary errors or trace IDs.",
         "mode": "markdown"
       },
       "title": "Investigation workflow",

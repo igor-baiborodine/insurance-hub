@@ -10,6 +10,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 )
 
 // EventObserver records bounded producer outcomes without keys, payloads, broker addresses or
@@ -40,7 +42,7 @@ func newEventObserver(
 	if logger == nil || meterProvider == nil || tracerProvider == nil || now == nil {
 		return nil, errors.New("create Policy event observer: dependencies are required")
 	}
-	meter := meterProvider.Meter("insurance-hub/service")
+	meter := meterProvider.Meter(kittelemetry.ServiceScope)
 	events, err := meter.Int64Counter(
 		"insurance_hub.policy.events",
 		metric.WithUnit("{event}"),
@@ -63,7 +65,7 @@ func newEventObserver(
 		return nil, errors.New("create Policy event publication duration")
 	}
 	return &EventObserver{
-		logger: logger, tracer: tracerProvider.Tracer("insurance-hub/service"),
+		logger: logger, tracer: tracerProvider.Tracer(kittelemetry.ServiceScope),
 		events: events, duration: duration, now: now,
 	}, nil
 }
@@ -86,7 +88,6 @@ func (observer *EventObserver) Start(
 		ctx,
 		"Kafka policy event publish",
 		trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithAttributes(attribute.String("messaging.operation.type", "send")),
 	)
 	return ctx, &EventObservation{
 		observer: observer, started: observer.now(), span: span, eventType: eventType,
