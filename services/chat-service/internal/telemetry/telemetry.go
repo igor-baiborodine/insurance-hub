@@ -11,23 +11,6 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/chat-service/internal/config"
 )
 
-var handshakeBuckets = []float64{
-	0.005,
-	0.01,
-	0.025,
-	0.05,
-	0.075,
-	0.1,
-	0.25,
-	0.5,
-	0.75,
-	1,
-	2.5,
-	5,
-	7.5,
-	10,
-}
-
 // Provider retains Chat's service-facing interface while Servicekit owns SDK resources.
 type Provider struct{ *kittelemetry.Provider }
 
@@ -48,16 +31,19 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		}
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
-		RuntimeScope: "insurance-hub/service/runtime",
-		MetricViews: []sdkmetric.View{
-			kittelemetry.HistogramView(
-				"insurance_hub.chat.handshake.duration",
-				handshakeBuckets,
-			),
-		},
+		RuntimeScope: kittelemetry.RuntimeScope,
+		MetricViews:  metricViews(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &Provider{Provider: provider}, nil
+}
+
+// metricViews gives seconds-scale buckets to Chat's handshake histogram; the SDK default
+// boundaries start at 5 and cannot resolve subsecond handshakes.
+func metricViews() []sdkmetric.View {
+	return []sdkmetric.View{
+		kittelemetry.LatencyView("insurance_hub.chat.handshake.duration"),
+	}
 }

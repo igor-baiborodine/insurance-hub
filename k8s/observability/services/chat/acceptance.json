@@ -15,6 +15,7 @@
   "rules": {
     "handshake_failure_ratio": 0.1,
     "handshake_minimum_attempts": 20,
+    "handshake_latency_p95_seconds": 0.5,
     "failure_window": "5m",
     "telemetry_absence_window": "2m",
     "telemetry_recovery_for": "1m",

@@ -21,7 +21,7 @@ and workload operations.
 ## Signal and privacy boundary
 
 The Chat dashboard and rules cover availability, active connections including healthy idle zero,
-handshake outcomes/duration, bounded broadcast outcomes, close reasons, shutdown failures, Go
+handshake outcomes, failure ratio and p95 latency, bounded broadcast outcomes, close reasons, shutdown failures, Go
 runtime, Pod resources and shared telemetry delivery. Username, topic, avatar, payload, Origin,
 credential and arbitrary error values must not be metric attributes or indexed log labels.
 `trace_id` and `span_id` may remain structured log correlation metadata but are not metric or Loki
@@ -81,7 +81,8 @@ make verify-service-observability \
 ```
 
 The verifier may create bounded local port-forwards and must remove them. A present active-
-connection value of zero is healthy idle; an available Deployment with no series is telemetry loss.
+connection value of zero with a present Go runtime sample is healthy idle; an available Deployment
+without the `go_goroutine_count` series is telemetry loss.
 Keep render, apply/read-back and live signal evidence distinct.
 
 ## Investigation workflow
@@ -114,6 +115,12 @@ sum by (insurance_hub_chat_broadcast_event,insurance_hub_chat_broadcast_outcome)
 )
 ```
 
+```promql
+histogram_quantile(0.95, sum by (le) (
+  rate(insurance_hub_chat_handshake_duration_seconds_bucket{service_name="chat-service"}[5m])
+))
+```
+
 ```logql
 {service_name="chat-service",deployment_environment_name="qa",
  service_implementation="go"} | json | level=~"WARN|ERROR"
@@ -125,7 +132,8 @@ sum by (insurance_hub_chat_broadcast_event,insurance_hub_chat_broadcast_outcome)
   resource.deployment.environment.name = "qa" }
 ```
 
-Handshake failure requires both the tested ratio and minimum traffic. Any queue-full delivery,
+Handshake failure (ratio above 10%) and high handshake latency (p95 above 500 ms, for five
+minutes) both require at least 20 handshakes in five minutes. Any queue-full delivery,
 slow-peer close or shutdown failure is actionable in the accepted window. Exporter failures,
 backlog or drops indicate shared delivery trouble; they do not alone prove Chat is unhealthy.
 Never stop shared Alloy, Prometheus, Loki or Tempo to manufacture evidence.
