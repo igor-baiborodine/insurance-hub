@@ -2,18 +2,18 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: qa-chat-release-f4918517086337e6
+  name: qa-chat-release-3e048a9ee01fd5e8
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: f4918517086337e691721a0805308f3a9855f166cd924dd46373df92145bc571
-    insurance-hub.io/source-revision: 93535156ec6ac4bce8ba5830dd604ad21e4f5e61
-    insurance-hub.io/image-digest: sha256:62eeb6fa01cd951e129c59d4508ef489e8d844f51955e69b614db6388c909777
-    insurance-hub.io/image-source-revision: 7cabeccf499ae5d4dcd2affb0045b597270d3a84
+    insurance-hub.io/release-identity: 3e048a9ee01fd5e8453c5cc90e2714a7bee70bb283e0da2559ceb0bbecc0adf9
+    insurance-hub.io/source-revision: 7929f92c0cce21bdfccb5f0157ddde628447af03
+    insurance-hub.io/image-digest: sha256:9590ceb2b29b0afd71f69c582823c5806ccfc86575657d899765e57aea3f6602
+    insurance-hub.io/image-source-revision: 7929f92c0cce21bdfccb5f0157ddde628447af03
 spec:
   interval: 5m
   url: https://github.com/igor-baiborodine/insurance-hub
   ref:
-    commit: 93535156ec6ac4bce8ba5830dd604ad21e4f5e61
+    commit: 7929f92c0cce21bdfccb5f0157ddde628447af03
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -21,10 +21,10 @@ metadata:
   name: qa-chat-api
   namespace: flux-system
   annotations:
-    insurance-hub.io/release-identity: f4918517086337e691721a0805308f3a9855f166cd924dd46373df92145bc571
-    insurance-hub.io/source-revision: 93535156ec6ac4bce8ba5830dd604ad21e4f5e61
-    insurance-hub.io/image-digest: sha256:62eeb6fa01cd951e129c59d4508ef489e8d844f51955e69b614db6388c909777
-    insurance-hub.io/image-source-revision: 7cabeccf499ae5d4dcd2affb0045b597270d3a84
+    insurance-hub.io/release-identity: 3e048a9ee01fd5e8453c5cc90e2714a7bee70bb283e0da2559ceb0bbecc0adf9
+    insurance-hub.io/source-revision: 7929f92c0cce21bdfccb5f0157ddde628447af03
+    insurance-hub.io/image-digest: sha256:9590ceb2b29b0afd71f69c582823c5806ccfc86575657d899765e57aea3f6602
+    insurance-hub.io/image-source-revision: 7929f92c0cce21bdfccb5f0157ddde628447af03
 spec:
   interval: 5m
   timeout: 5m
@@ -33,13 +33,13 @@ spec:
   force: false
   sourceRef:
     kind: GitRepository
-    name: qa-chat-release-f4918517086337e6
+    name: qa-chat-release-3e048a9ee01fd5e8
   path: ./k8s/overlays/qa/svc/chat
   images:
   - name: insurance-hub-chat-api
     newName: ghcr.io/igor-baiborodine/insurance-hub/chat-api
-    newTag: 1.2.3
-    digest: sha256:62eeb6fa01cd951e129c59d4508ef489e8d844f51955e69b614db6388c909777
+    newTag: 1.2.4
+    digest: sha256:9590ceb2b29b0afd71f69c582823c5806ccfc86575657d899765e57aea3f6602
   postBuild:
     substitute:
-      CHAT_SERVICE_VERSION: git-7cabeccf499a
+      CHAT_SERVICE_VERSION: git-7929f92c0cce
