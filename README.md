@@ -106,6 +106,7 @@ These cross-service guides describe how the Go services implement a shared capab
 | [Dependency resource administration](docs/go-implementation/dependency-resource-administration.md) | The shared `resource-*` interface for database, search and storage identities, workload Secrets and trust, with its naming and safety rules. |
 | [Service identity](docs/go-implementation/service-identity.md) | The runtime identity every service emits, who validates it, and how a release sets the version. |
 | [Service architecture](docs/go-implementation/service-architecture.md) | How each service arranges its packages: the inward dependency rule, business names, use cases and ports, the composition root, the README architecture sections and how to inspect a module. |
+| [Observability](docs/go-implementation/observability.md) | The traces, metrics and logs every service emits, their naming, units, buckets and labels, the alert and dashboard conventions, trace propagation and log correlation, how to verify a service and the intentional differences. |
 
 ## Getting started
 

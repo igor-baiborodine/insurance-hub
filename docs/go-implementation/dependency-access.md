@@ -43,6 +43,8 @@ Related guides own the neighbouring topics:
 - [Dependency resource administration](dependency-resource-administration.md): the roles, users,
   Secrets and trust copies that the services consume.
 - [Service identity](service-identity.md): the runtime identity every signal carries.
+- [Observability](observability.md): the serving, runtime and event signals, the alert and
+  dashboard conventions, and trace and log correlation.
 
 ## Dependencies by service
 
@@ -250,6 +252,11 @@ service (`insurance_hub.<service>.…`):
   `pricing-reader`, `policy-writer`, `payment-writer`, `document-reader` and `document-writer`.
 - The request, dependency and event duration histograms share explicit buckets from 5 ms through
   10 s.
+
+ServiceKit's pool and dependency observers record these signals from each service's metric prefix,
+pool names and declared dependency, operation and readiness values; any other value records
+`unknown`. The [observability guide](observability.md) describes the signals around them and the
+alert and dashboard conventions.
 
 Each service's dashboard charts its call outcomes, latency and readiness, and alerts on a
 dependency readiness gauge that stays below 1 for two minutes, such as `PaymentDatabaseNotReady`
