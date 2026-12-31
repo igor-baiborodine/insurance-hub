@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -111,11 +112,11 @@ func run(traceIDValue string) error {
 			attribute.String("rpc.method", "ListAccounts"),
 		),
 	)
-	grpcRequest := requestObserver.StartGRPCOperation(serverContext, "list_accounts")
+	grpcRequest := requestObserver.StartGRPC(serverContext, "list_accounts")
 	databaseContext, finishDatabase := dependencyObserver.Start(
-		serverContext, telemetry.DependencyPostgreSQL, "list_accounts",
+		serverContext, telemetry.DependencyPostgreSQL, telemetry.OperationListAccounts,
 	)
-	finishDatabase(databaseContext, "success")
+	finishDatabase(databaseContext, kittelemetry.OutcomeSuccess)
 	grpcRequest.Finish(serverContext, "OK")
 	serverSpan.End()
 	clientSpan.End()
@@ -123,7 +124,8 @@ func run(traceIDValue string) error {
 	httpSpan.End()
 
 	for _, dependency := range []string{
-		"gateway", "postgresql", "object_store", "registration", "statement",
+		telemetry.ReadinessGateway, telemetry.DependencyPostgreSQL, telemetry.DependencyObjectStore,
+		telemetry.ReadinessRegistration, telemetry.ReadinessStatement,
 	} {
 		dependencyObserver.Record(ctx, dependency, nil)
 	}
@@ -137,9 +139,9 @@ func run(traceIDValue string) error {
 		finishStatement(statementContext, outcome, nil)
 	}
 	objectContext, finishObject := dependencyObserver.Start(
-		ctx, telemetry.DependencyObjectStore, "read_statement",
+		ctx, telemetry.DependencyObjectStore, telemetry.OperationReadStatement,
 	)
-	finishObject(objectContext, "success")
+	finishObject(objectContext, kittelemetry.OutcomeSuccess)
 
 	flushContext, cancel := context.WithTimeout(context.Background(), settings.ExporterTimeout)
 	defer cancel()

@@ -12,6 +12,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/importer"
 )
 
@@ -55,7 +57,7 @@ func newStatementObserver(
 			"create statement observer: logger, providers and clock are required",
 		)
 	}
-	meter := meterProvider.Meter("insurance-hub/service")
+	meter := meterProvider.Meter(kittelemetry.ServiceScope)
 	imports, err := meter.Int64Counter(
 		"insurance_hub.payment.statement.imports",
 		metric.WithUnit("{tick}"),
@@ -85,7 +87,7 @@ func newStatementObserver(
 		return nil, errors.New("create statement worker in-flight age gauge")
 	}
 	observer := &StatementObserver{
-		logger: logger, tracer: tracerProvider.Tracer("insurance-hub/service"),
+		logger: logger, tracer: tracerProvider.Tracer(kittelemetry.ServiceScope),
 		imports: imports, duration: duration, now: now, enabled: workerEnabled,
 	}
 	registration, err := meter.RegisterCallback(

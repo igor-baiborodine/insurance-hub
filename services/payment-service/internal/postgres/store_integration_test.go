@@ -243,7 +243,6 @@ func composedAccountHandler(
 			RequestTimeout: time.Second,
 			MaxBodyBytes:   4096,
 			TracerProvider: noop.NewTracerProvider(),
-			MeterProvider:  meter,
 			Propagator:     propagation.TraceContext{},
 			Observer:       observer,
 		},

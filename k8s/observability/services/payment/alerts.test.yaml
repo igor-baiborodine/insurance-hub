@@ -7,9 +7,9 @@ tests:
   - name: Payment request error rate fires and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome="success"}'
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc",insurance_hub_payment_outcome="success"}'
         values: '0+9x30'
-      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome="internal_error"}'
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc",insurance_hub_payment_outcome="internal_error"}'
         values: '0+1x16 16+0x14'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PaymentServiceErrorRate",alertstate="firing"}) or vector(0)'
@@ -23,16 +23,30 @@ tests:
           - labels: '{}'
             value: 0
 
+  - name: Payment request errors recorded only at the HTTP gateway stay quiet
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc",insurance_hub_payment_outcome="success"}'
+        values: '0+9x30'
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome="internal_error"}'
+        values: '0+5x30'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentServiceErrorRate",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
   - name: Payment latency fires with traffic and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome="success"}'
+      - series: 'insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc",insurance_hub_payment_outcome="success"}'
         values: '0+10x40'
-      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http",le="0.5"}'
+      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="grpc",le="0.5"}'
         values: '0+1x20 20+10x20'
-      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http",le="1"}'
+      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="grpc",le="1"}'
         values: '0+10x40'
-      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http",le="+Inf"}'
+      - series: 'insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="grpc",le="+Inf"}'
         values: '0+10x40'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PaymentHighLatency",alertstate="firing"}) or vector(0)'
@@ -174,94 +188,176 @@ tests:
           - labels: '{}'
             value: 1
 
-  - name: Registration intervention alerts fire and recover
+  - name: Registration error and commit failure alerts fire and recover
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="error"}'
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_event_type="registered",insurance_hub_payment_outcome="error"}'
         values: '0+1x4 4+0x20'
-      - series: 'insurance_hub_payment_event_commit_failures_total{service_name="payment-service"}'
+      - series: 'insurance_hub_payment_event_commit_failures_total{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
         values: '0+1x4 4+0x20'
-      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service"}'
-        values: '1x8 0x16'
-      - series: 'insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service"}'
-        values: '180x8 0x16'
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
+        values: '1x24'
     promql_expr_test:
-      - expr: 'count(ALERTS{alertname=~"PaymentRegistrationHeld|PaymentRegistrationCommitFailure|PaymentRegistrationStalled",alertstate="firing"}) or vector(0)'
-        eval_time: 3m30s
+      - expr: 'count(ALERTS{alertname=~"PaymentEventFailure|PaymentEventCommitFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 30s
         exp_samples:
           - labels: '{}'
-            value: 3
-      - expr: 'count(ALERTS{alertname="PaymentRegistrationMalformed",alertstate="firing"}) or vector(0)'
-        eval_time: 3m30s
-        exp_samples:
-          - labels: '{}'
-            value: 0
-      - expr: 'count(ALERTS{alertname=~"PaymentRegistrationHeld|PaymentRegistrationCommitFailure|PaymentRegistrationStalled",alertstate="firing"}) or vector(0)'
+            value: 2
+      - expr: 'count(ALERTS{alertname=~"PaymentEventFailure|PaymentEventCommitFailure",alertstate="firing"}) or vector(0)'
         eval_time: 9m
         exp_samples:
           - labels: '{}'
             value: 0
 
-  - name: Malformed registration skip alert fires and recovers without a hold
+  - name: Malformed registration skip fires the failure alert and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="malformed"}'
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_event_type="registered",insurance_hub_payment_outcome="malformed"}'
         values: '0+1x4 4+0x20'
-      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="success"}'
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_event_type="registered",insurance_hub_payment_outcome="success"}'
         values: '0+1x24'
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
+        values: '1x24'
     alert_rule_test:
       - eval_time: 2m
-        alertname: PaymentRegistrationMalformed
+        alertname: PaymentEventFailure
         exp_alerts:
           - exp_labels:
               service: payment-service
               severity: warning
+              insurance_hub_payment_event_type: registered
             exp_annotations:
-              summary: Payment skipped a malformed registration
-              description: A registration that could not be decoded or validated was skipped and committed during five minutes, so its policy has no account or debit.
-              runbook_action: services/payment-service/observability-runbook.md#malformed-registration-skip
-      - eval_time: 2m
-        alertname: PaymentRegistrationHeld
-        exp_alerts: []
+              summary: A Payment registration event failed
+              description: The enabled registration worker completed at least one malformed, exhausted or error event during the last five minutes.
+              runbook_action: services/payment-service/observability-runbook.md#registration-event-failures
       - eval_time: 9m
-        alertname: PaymentRegistrationMalformed
+        alertname: PaymentEventFailure
         exp_alerts: []
 
-  - name: Exhausted registration skip alert fires and recovers without a hold
+  - name: Exhausted registration skip fires the failure alert and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="exhausted"}'
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_event_type="registered",insurance_hub_payment_outcome="exhausted"}'
         values: '0+1x4 4+0x20'
-      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="success"}'
-        values: '0+1x24'
-    alert_rule_test:
-      - eval_time: 2m
-        alertname: PaymentRegistrationExhausted
-        exp_alerts:
-          - exp_labels:
-              service: payment-service
-              severity: warning
-            exp_annotations:
-              summary: Payment skipped a registration after its retries
-              description: A registration whose account operation still failed after three retries was skipped and committed during five minutes, so its policy has no account or debit.
-              runbook_action: services/payment-service/observability-runbook.md#exhausted-registration-skip
-      - eval_time: 2m
-        alertname: PaymentRegistrationMalformed
-        exp_alerts: []
-      - eval_time: 9m
-        alertname: PaymentRegistrationExhausted
-        exp_alerts: []
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentEventFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentEventFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0
 
-  - name: Disabled registration worker does not fire on stale age
+  - name: Cancelled registrations are not event failures
     interval: 30s
     input_series:
-      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service"}'
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_event_type="registered",insurance_hub_payment_outcome="cancelled"}'
+        values: '0+1x20'
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentEventFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Enabled registration stall fires after two minutes and recovers
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
+        values: '1x20'
+      - series: 'insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
+        values: '0 31x9 0x10'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentEventStalled",alertstate="firing"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PaymentEventStalled",alertstate="firing"}) or vector(0)'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentEventStalled",alertstate="firing"}) or vector(0)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Disabled registration worker suppresses failure and stall alerts
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_event_type="registered",insurance_hub_payment_outcome="error"}'
+        values: '0+1x20'
+      - series: 'insurance_hub_payment_event_worker_enabled{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
         values: '0x20'
-      - series: 'insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service"}'
+      - series: 'insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service",insurance_hub_payment_event_type="registered"}'
         values: '600x20'
     promql_expr_test:
-      - expr: 'count(ALERTS{alertname=~"PaymentRegistration.*",alertstate="firing"}) or vector(0)'
+      - expr: 'count(ALERTS{alertname=~"PaymentEventFailure|PaymentEventStalled",alertstate="firing"}) or vector(0)'
         eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Database pool pressure fires per pool and recovers
+    interval: 30s
+    input_series:
+      - series: 'db_client_connection_count{service_name="payment-service",db_client_connection_pool_name="payment-writer",db_client_connection_state="used"}'
+        values: '4x14 1x10'
+      - series: 'db_client_connection_max{service_name="payment-service",db_client_connection_pool_name="payment-writer"}'
+        values: '4x24'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentDatabasePoolPressure",alertstate="firing",db_client_connection_pool_name="payment-writer"}) or vector(0)'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PaymentDatabasePoolPressure",alertstate="firing",db_client_connection_pool_name="payment-writer"}) or vector(0)'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentDatabasePoolPressure",alertstate="firing"}) or vector(0)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Database pool pressure stays inactive at 80 percent
+    interval: 30s
+    input_series:
+      - series: 'db_client_connection_count{service_name="payment-service",db_client_connection_pool_name="payment-writer",db_client_connection_state="used"}'
+        values: '8x24'
+      - series: 'db_client_connection_max{service_name="payment-service",db_client_connection_pool_name="payment-writer"}'
+        values: '10x24'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentDatabasePoolPressure",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: Database pool timeout increase fires per pool and ages out
+    interval: 30s
+    input_series:
+      - series: 'db_client_connection_timeouts_total{service_name="payment-service",db_client_connection_pool_name="payment-writer"}'
+        values: '0+1x12 12+0x26'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaymentDatabasePoolTimeouts",alertstate="firing",db_client_connection_pool_name="payment-writer"}) or vector(0)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PaymentDatabasePoolTimeouts",alertstate="firing"}) or vector(0)'
+        eval_time: 12m
         exp_samples:
           - labels: '{}'
             value: 0

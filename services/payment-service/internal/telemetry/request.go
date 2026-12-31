@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -11,10 +12,15 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	servicelogger "github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/logger"
 )
 
-// RequestObserver records fixed operations and bounded transport outcomes.
+// outcomeInternalError is the request outcome of every failure the caller did not cause.
+const outcomeInternalError = "internal_error"
+
+// RequestObserver records only fixed operations and bounded transport outcomes.
 type RequestObserver struct {
 	logger   *slog.Logger
 	requests metric.Int64Counter
@@ -30,7 +36,7 @@ func NewRequestObserver(
 			"create request observer: logger and meter provider are required",
 		)
 	}
-	meter := provider.Meter("insurance-hub/service")
+	meter := provider.Meter(kittelemetry.ServiceScope)
 	requests, err := meter.Int64Counter(
 		"insurance_hub.payment.requests",
 		metric.WithUnit("{request}"),
@@ -57,25 +63,25 @@ type Request struct {
 	route     string
 }
 
-// StartGRPCOperation begins one observation using a fixed operation selected by the transport.
-func (observer *RequestObserver) StartGRPCOperation(
-	ctx context.Context,
-	operation string,
-) *Request {
+// StartGRPC begins a gRPC transport observation for one of the service's fixed operations.
+func (observer *RequestObserver) StartGRPC(ctx context.Context, operation string) *Request {
 	return &Request{
 		observer: observer, started: time.Now(), span: trace.SpanFromContext(ctx),
 		transport: "grpc", operation: operation,
 	}
 }
 
+// httpOperations names the operation of each fixed HTTP route.
+var httpOperations = map[string]string{
+	"GET /payment/accounts":                 "list_accounts",
+	"GET /payment/accounts/{accountNumber}": "get_account_balance",
+}
+
 // StartHTTP begins a bounded HTTP transport observation after trace extraction.
 func (observer *RequestObserver) StartHTTP(ctx context.Context, route string) *Request {
-	operation := "unknown"
-	switch route {
-	case "GET /payment/accounts":
-		operation = "list_accounts"
-	case "GET /payment/accounts/{accountNumber}":
-		operation = "get_account_balance"
+	operation, known := httpOperations[route]
+	if !known {
+		operation = "unknown"
 	}
 	return &Request{
 		observer: observer, started: time.Now(), span: trace.SpanFromContext(ctx),
@@ -85,19 +91,19 @@ func (observer *RequestObserver) StartHTTP(ctx context.Context, route string) *R
 
 // Finish runs at the transport End event, including decoding and response-size failures.
 func (request *Request) Finish(ctx context.Context, status string) {
-	outcome := "internal_error"
+	outcome := outcomeInternalError
 	level := slog.LevelError
 	switch status {
 	case "OK":
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED", "NOT_FOUND", "ALREADY_EXISTS",
 		"PERMISSION_DENIED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
 		"UNIMPLEMENTED", "UNAUTHENTICATED":
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	case "CANCELLED":
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case "DEADLINE_EXCEEDED":
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case "UNKNOWN", "INTERNAL", "UNAVAILABLE", "DATA_LOSS":
 		// Retain the final transport status independently of the bounded outcome.
 	default:
@@ -111,7 +117,7 @@ func (request *Request) Finish(ctx context.Context, status string) {
 		attribute.String("rpc.response.status_code", status),
 	}
 	request.span.SetAttributes(attrs...)
-	if outcome != "success" {
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}
@@ -134,16 +140,16 @@ func (request *Request) Finish(ctx context.Context, status string) {
 
 // FinishHTTP records a fixed protocol outcome without attaching request data.
 func (request *Request) FinishHTTP(ctx context.Context, status int) {
-	outcome, level := "internal_error", slog.LevelError
+	outcome, level := outcomeInternalError, slog.LevelError
 	switch {
 	case status >= 200 && status < 300:
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case status == 499:
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case status == 504:
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case status >= 400 && status < 500:
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	}
 	elapsed := time.Since(request.started)
 	attrs := []attribute.KeyValue{
@@ -153,9 +159,15 @@ func (request *Request) FinishHTTP(ctx context.Context, status int) {
 		attribute.Int("http.response.status_code", status),
 	}
 	request.span.SetAttributes(attrs...)
-	// The route stays on the span; it is not a collector-retained metric dimension.
-	request.span.SetAttributes(attribute.String("insurance_hub.payment.route", request.route))
-	if outcome != "success" {
+	// Only matched spans carry the fixed path template; metrics omit it to stay bounded.
+	if _, path, found := strings.Cut(
+		request.route,
+		" ",
+	); found &&
+		request.operation != "unknown" {
+		request.span.SetAttributes(attribute.String("http.route", path))
+	}
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}
@@ -170,7 +182,6 @@ func (request *Request) FinishHTTP(ctx context.Context, status int) {
 			request.operation,
 		),
 		slog.String("transport", request.transport),
-		slog.String("route", request.route),
 		slog.String("outcome", outcome),
 		slog.Int("http_status_code", status),
 		slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),

@@ -11,6 +11,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 )
 
 const registrationEventType = "registered"
@@ -60,7 +62,7 @@ func newEventObserver(
 			"create event observer: logger, providers and clock are required",
 		)
 	}
-	meter := meterProvider.Meter("insurance-hub/service")
+	meter := meterProvider.Meter(kittelemetry.ServiceScope)
 	events, err := meter.Int64Counter(
 		"insurance_hub.payment.events",
 		metric.WithUnit("{event}"),
@@ -101,7 +103,7 @@ func newEventObserver(
 	}
 	observer := &EventObserver{
 		logger:       logger,
-		tracer:       tracerProvider.Tracer("insurance-hub/service"),
+		tracer:       tracerProvider.Tracer(kittelemetry.ServiceScope),
 		events:       events,
 		duration:     duration,
 		commitErrors: commitErrors,

@@ -12,7 +12,7 @@
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
       "id": 1,
       "targets": [
-        {"expr": "sum by (insurance_hub_payment_operation, insurance_hub_payment_outcome) (rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"http\"}[$__rate_interval]))", "refId": "A"}
+        {"expr": "sum by (insurance_hub_payment_operation, insurance_hub_payment_transport, service_implementation) (rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "A"}
       ],
       "title": "Request rate",
       "type": "timeseries"
@@ -22,7 +22,7 @@
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
       "id": 2,
       "targets": [
-        {"expr": "(sum(rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"http\",insurance_hub_payment_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) or 0 * sum(rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"http\"}[$__rate_interval]))) / clamp_min(sum(rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"http\"}[$__rate_interval])), 0.000001)", "refId": "A"}
+        {"expr": "(sum(rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"grpc\",insurance_hub_payment_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) or 0 * sum(rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"grpc\"}[$__rate_interval]))) / clamp_min(sum(rate(insurance_hub_payment_requests_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"grpc\"}[$__rate_interval])), 0.000001)", "refId": "A"}
       ],
       "title": "Service error rate",
       "type": "timeseries"
@@ -32,9 +32,9 @@
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
       "id": 3,
       "targets": [
-        {"expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"http\"}[$__rate_interval])))", "refId": "A"},
-        {"expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"http\"}[$__rate_interval])))", "refId": "B"},
-        {"expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"http\"}[$__rate_interval])))", "refId": "C"}
+        {"expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"grpc\"}[$__rate_interval])))", "refId": "A"},
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"grpc\"}[$__rate_interval])))", "refId": "B"},
+        {"expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_transport=\"grpc\"}[$__rate_interval])))", "refId": "C"}
       ],
       "title": "Request latency percentiles",
       "type": "timeseries"
@@ -77,7 +77,7 @@
       "targets": [
         {"expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_payment_dependency_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"}[$__rate_interval])))", "refId": "A"},
         {"expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_payment_dependency_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"postgresql\"}[$__rate_interval])))", "refId": "B"},
-        {"expr": "histogram_quantile(0.95, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\"}[$__rate_interval])))", "refId": "C"}
+        {"expr": "histogram_quantile(0.95, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))", "refId": "C"}
       ],
       "title": "PostgreSQL and pool latency",
       "type": "timeseries"
@@ -87,10 +87,10 @@
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 15},
       "id": 21,
       "targets": [
-        {"expr": "sum(db_client_connection_count{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\",db_client_connection_state=\"used\"})", "refId": "A"},
-        {"expr": "sum(db_client_connection_count{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\",db_client_connection_state=\"idle\"})", "refId": "B"},
-        {"expr": "sum(db_client_connection_max{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\"})", "refId": "C"},
-        {"expr": "sum(increase(db_client_connection_timeouts_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"payment-writer\"}[$__rate_interval]))", "refId": "D"}
+        {"expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"used\"})", "refId": "A"},
+        {"expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"idle\"})", "refId": "B"},
+        {"expr": "sum by (db_client_connection_pool_name) (db_client_connection_max{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "C"},
+        {"expr": "sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "D"}
       ],
       "title": "Database pool pressure",
       "type": "timeseries"
@@ -123,10 +123,10 @@
       "id": 6,
       "targets": [
         {"expr": "sum by (insurance_hub_payment_event_type, insurance_hub_payment_outcome) (rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "A"},
-        {"expr": "sum(increase(insurance_hub_payment_event_commit_failures_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "B"},
-        {"expr": "sum(rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_outcome=\"error\"}[$__rate_interval]))", "refId": "C"}
+        {"expr": "sum(rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_outcome=~\"malformed|exhausted|error\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_payment_events_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)", "refId": "B"},
+        {"expr": "sum(increase(insurance_hub_payment_event_commit_failures_total{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))", "refId": "C"}
       ],
-      "title": "Registration outcomes and commit failures",
+      "title": "Event rate and outcomes",
       "type": "timeseries"
     },
     {
@@ -137,7 +137,7 @@
         {"expr": "histogram_quantile(0.50, sum by (le, insurance_hub_payment_event_type) (rate(insurance_hub_payment_event_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))", "refId": "A"},
         {"expr": "histogram_quantile(0.95, sum by (le, insurance_hub_payment_event_type) (rate(insurance_hub_payment_event_duration_seconds_bucket{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))", "refId": "B"}
       ],
-      "title": "Registration duration percentiles",
+      "title": "Event duration percentiles",
       "type": "timeseries"
     },
     {
@@ -145,10 +145,11 @@
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 31},
       "id": 8,
       "targets": [
-        {"expr": "max(insurance_hub_payment_event_worker_enabled{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "A"},
-        {"expr": "max(insurance_hub_payment_event_worker_in_flight_age_seconds{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "B"}
+        {"expr": "max by (insurance_hub_payment_event_type) (insurance_hub_payment_event_worker_enabled{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "A"},
+        {"expr": "max by (insurance_hub_payment_event_type) (insurance_hub_payment_event_worker_in_flight_age_seconds{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})", "refId": "B"},
+        {"expr": "min(insurance_hub_payment_dependency_ready{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"registration\"})", "refId": "C"}
       ],
-      "title": "Registration worker state",
+      "title": "Event worker state",
       "type": "timeseries"
     },
     {
@@ -201,8 +202,8 @@
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 47},
       "id": 13,
       "targets": [
-        {"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",pod!~\"qa-payment-api-legacy-.*\",container=\"payment-api\"}[$__rate_interval]))", "refId": "A"},
-        {"expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",pod!~\"qa-payment-api-legacy-.*\",container=\"payment-api\"})", "refId": "B"}
+        {"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",container=\"payment-api\"}[$__rate_interval]))", "refId": "A"},
+        {"expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",container=\"payment-api\"})", "refId": "B"}
       ],
       "title": "Pod CPU and memory",
       "type": "timeseries"
@@ -214,8 +215,8 @@
       "targets": [
         {"expr": "sum(kube_deployment_spec_replicas{namespace=\"qa-svc\",deployment=\"qa-payment-api\"})", "refId": "A"},
         {"expr": "sum(kube_deployment_status_replicas_available{namespace=\"qa-svc\",deployment=\"qa-payment-api\"})", "refId": "B"},
-        {"expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",pod!~\"qa-payment-api-legacy-.*\",condition=\"true\"})", "refId": "C"},
-        {"expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",pod!~\"qa-payment-api-legacy-.*\",container=\"payment-api\"}[$__rate_interval]))", "refId": "D"},
+        {"expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",condition=\"true\"})", "refId": "C"},
+        {"expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-payment-api-.*\",container=\"payment-api\"}[$__rate_interval]))", "refId": "D"},
         {"expr": "min(insurance_hub_payment_dependency_ready{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_payment_dependency=\"gateway\"})", "refId": "E"}
       ],
       "title": "Readiness and restarts",
@@ -241,7 +242,7 @@
       "gridPos": {"h": 10, "w": 12, "x": 0, "y": 64},
       "id": 16,
       "targets": [
-        {"expr": "{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|error|review|posted_awaiting_archive|dependency_failure\"", "queryType": "range", "refId": "A"}
+        {"expr": "{service_name=\"payment-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|malformed|exhausted|error|review|posted_awaiting_archive|dependency_failure\"", "queryType": "range", "refId": "A"}
       ],
       "title": "Failed request and worker investigation logs",
       "type": "logs"
@@ -260,7 +261,7 @@
       "gridPos": {"h": 8, "w": 24, "x": 0, "y": 74},
       "id": 18,
       "options": {
-        "content": "Use `trace_id` from a Payment completion log to open the connected HTTP-to-gRPC trace. Request panels count only `insurance_hub_payment_transport=\"http\"`. Database and object-store readiness identify reached dependency checks; a short-circuited readiness pass can leave later values stale, so confirm the probe and bounded dependency query before acting. A registration `error` holds the record without a commit, and a commit failure, counted separately, requires read-only broker/database comparison. Statement `review`, `posted_awaiting_archive` and `dependency_failure` require distinct runbook actions. Disabled workers report zero and must not page. A completed `idle` tick is healthy. An available deployment without Go runtime samples is missing telemetry. Delivery failures belong to the shared Alloy pipeline rather than Payment. Labels and annotations remain bounded and omit account identifiers, amounts, rows, object keys, payloads and credentials.",
+        "content": "Use `trace_id` from a Payment completion log to open the connected HTTP-to-gRPC trace. Every request, through the HTTP gateway or direct, reaches the gRPC server exactly once, so the error-rate and latency panels count `insurance_hub_payment_transport=\"grpc\"`; the request-rate panel shows both transports. Database and object-store readiness identify reached dependency checks; a short-circuited readiness pass can leave later values stale, so confirm the probe and bounded dependency query before acting. A registration `error` is retried and then skipped as `exhausted`; a `malformed` record is skipped at once. A commit failure, counted separately, requires read-only broker/database comparison, and `cancelled` is not a failure. Statement `review`, `posted_awaiting_archive` and `dependency_failure` require distinct runbook actions. Disabled workers report zero and must not page. A completed `idle` tick is healthy. An available deployment without Go runtime samples is missing telemetry. Delivery failures belong to the shared Alloy pipeline rather than Payment. Labels and annotations remain bounded and omit account identifiers, amounts, rows, object keys, payloads and credentials.",
         "mode": "markdown"
       },
       "title": "Investigation workflow",

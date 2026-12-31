@@ -12,9 +12,34 @@
         "insurance_hub_payment_dependency=\"postgresql\"",
         "< 1"
       ],
+      "PaymentDatabasePoolPressure": [
+        "sum by (db_client_connection_pool_name)",
+        "db_client_connection_state=\"used\"",
+        "> 0.8"
+      ],
+      "PaymentDatabasePoolTimeouts": [
+        "sum by (db_client_connection_pool_name)",
+        "db_client_connection_timeouts_total",
+        "> 0"
+      ],
+      "PaymentEventCommitFailure": [
+        "insurance_hub_payment_event_commit_failures_total",
+        "[5m]",
+        "> 0"
+      ],
+      "PaymentEventFailure": [
+        "insurance_hub_payment_event_worker_enabled",
+        "insurance_hub_payment_outcome=~\"malformed|exhausted|error\"",
+        "> 0"
+      ],
+      "PaymentEventStalled": [
+        "insurance_hub_payment_event_worker_in_flight_age_seconds",
+        "> 30",
+        "insurance_hub_payment_event_worker_enabled"
+      ],
       "PaymentHighLatency": [
         "histogram_quantile(0.95",
-        "insurance_hub_payment_transport=\"http\"",
+        "insurance_hub_payment_transport=\"grpc\"",
         "> 0.5",
         ">= 20"
       ],
@@ -22,41 +47,12 @@
         "insurance_hub_payment_dependency=\"object_store\"",
         "< 1"
       ],
-      "PaymentRegistrationCommitFailure": [
-        "insurance_hub_payment_event_commit_failures_total",
-        "[5m]",
-        "> 0"
-      ],
-      "PaymentRegistrationHeld": [
-        "insurance_hub_payment_events_total",
-        "insurance_hub_payment_outcome=\"error\"",
-        "[5m]",
-        "> 0"
-      ],
-      "PaymentRegistrationMalformed": [
-        "insurance_hub_payment_events_total",
-        "insurance_hub_payment_outcome=\"malformed\"",
-        "[5m]",
-        "> 0"
-      ],
-      "PaymentRegistrationExhausted": [
-        "insurance_hub_payment_events_total",
-        "insurance_hub_payment_outcome=\"exhausted\"",
-        "[5m]",
-        "> 0"
-      ],
-      "PaymentRegistrationStalled": [
-        "insurance_hub_payment_event_worker_enabled",
-        "insurance_hub_payment_event_worker_in_flight_age_seconds",
-        "> 120"
-      ],
       "PaymentResourcePressure": [
         "> 107374182.4",
-        "> 0.16",
-        "pod!~\"qa-payment-api-legacy-.*\""
+        "> 0.16"
       ],
       "PaymentServiceErrorRate": [
-        "insurance_hub_payment_transport=\"http\"",
+        "insurance_hub_payment_transport=\"grpc\"",
         "> 0.05",
         ">= 20",
         "[5m]"
@@ -109,13 +105,13 @@
     },
     "for": {
       "PaymentDatabaseNotReady": "2m",
+      "PaymentDatabasePoolPressure": "5m",
+      "PaymentDatabasePoolTimeouts": null,
+      "PaymentEventCommitFailure": null,
+      "PaymentEventFailure": null,
+      "PaymentEventStalled": "2m",
       "PaymentHighLatency": "5m",
       "PaymentObjectStoreNotReady": "2m",
-      "PaymentRegistrationCommitFailure": null,
-      "PaymentRegistrationHeld": null,
-      "PaymentRegistrationMalformed": null,
-      "PaymentRegistrationExhausted": null,
-      "PaymentRegistrationStalled": "2m",
       "PaymentResourcePressure": "5m",
       "PaymentServiceErrorRate": "2m",
       "PaymentStatementDependencyFailure": null,
@@ -146,16 +142,16 @@
           "PaymentObjectStoreNotReady"
         ],
         "postgresql": [
-          "PaymentDatabaseNotReady"
+          "PaymentDatabaseNotReady",
+          "PaymentDatabasePoolPressure",
+          "PaymentDatabasePoolTimeouts"
         ]
       },
       "workers": {
         "events": [
-          "PaymentRegistrationHeld",
-          "PaymentRegistrationMalformed",
-          "PaymentRegistrationExhausted",
-          "PaymentRegistrationCommitFailure",
-          "PaymentRegistrationStalled"
+          "PaymentEventFailure",
+          "PaymentEventStalled",
+          "PaymentEventCommitFailure"
         ],
         "statements": [
           "PaymentStatementReview",
@@ -187,7 +183,7 @@
   "dashboard": {
     "application_selector": "service_name=\"payment-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 47,
+    "minimum_prometheus_targets": 50,
     "outcomes": {
       "common": {
         "availability": [
@@ -228,9 +224,9 @@
       },
       "workers": {
         "events": [
-          "Registration outcomes and commit failures",
-          "Registration duration percentiles",
-          "Registration worker state"
+          "Event rate and outcomes",
+          "Event duration percentiles",
+          "Event worker state"
         ],
         "statements": [
           "Statement outcomes",
@@ -249,9 +245,8 @@
       "idle",
       "missing telemetry",
       "shared Alloy pipeline",
-      "insurance_hub_payment_transport=\\\"http\\\"",
-      "posted_awaiting_archive",
-      "pod!~\\\"qa-payment-api-legacy-.*\\\""
+      "insurance_hub_payment_transport=\\\"grpc\\\"",
+      "posted_awaiting_archive"
     ],
     "required_query_filters": [
       "deployment_environment_name=~\"$environment\"",

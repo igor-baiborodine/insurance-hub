@@ -12,12 +12,14 @@
   },
   "rules": {
     "request_error_ratio": {
+      "transport": "grpc",
       "window": "5m",
       "minimum_requests": 20,
       "threshold": 0.05,
       "for": "2m"
     },
     "request_latency_p95": {
+      "transport": "grpc",
       "window": "5m",
       "minimum_requests": 20,
       "threshold_seconds": 0.5,
@@ -31,19 +33,27 @@
       "threshold": 1,
       "for": "2m"
     },
-    "registration": {
-      "held_outcomes": [
+    "database_pool": {
+      "group_by": [
+        "db_client_connection_pool_name"
+      ],
+      "used_ratio": 0.8,
+      "pressure_for": "5m",
+      "timeout_window": "5m"
+    },
+    "events": {
+      "group_by": [
+        "insurance_hub_payment_event_type"
+      ],
+      "failure_outcomes": [
+        "malformed",
+        "exhausted",
         "error"
       ],
-      "malformed_outcomes": [
-        "malformed"
-      ],
-      "exhausted_outcomes": [
-        "exhausted"
-      ],
       "outcome_window": "5m",
-      "stalled_seconds": 120,
-      "disabled_control": "worker enabled equals zero suppresses the stalled alert"
+      "stalled_seconds": 30,
+      "stalled_for": "2m",
+      "suppression": "A cancelled record is not a failure; worker enabled equals zero suppresses the failure and stalled alerts"
     },
     "statements": {
       "intervention_outcomes": [

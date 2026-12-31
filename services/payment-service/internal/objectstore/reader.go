@@ -20,6 +20,8 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/config"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
@@ -296,16 +298,12 @@ func (reader *Reader) observe(
 // objects, such as a missing, oversized or changed statement, is a successful call.
 func callOutcome(err error) string {
 	switch {
-	case err == nil, errors.Is(err, application.ErrStatementNotFound),
+	case errors.Is(err, application.ErrStatementNotFound),
 		errors.Is(err, application.ErrStatementLimit),
 		errors.Is(err, application.ErrStatementConflict):
-		return "success"
-	case errors.Is(err, context.Canceled):
-		return "cancelled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
+		return kittelemetry.OutcomeSuccess
 	default:
-		return "error"
+		return kittelemetry.ErrorOutcome(err)
 	}
 }
 

@@ -4,29 +4,29 @@ groups:
     rules:
       - alert: PaymentServiceErrorRate
         annotations:
-          summary: Payment HTTP error rate is elevated
-          description: More than 5% of at least 20 private HTTP requests failed unexpectedly for two minutes.
+          summary: Payment error rate is elevated
+          description: More than 5% of at least 20 Payment requests failed unexpectedly for two minutes.
           runbook_action: services/payment-service/observability-runbook.md#service-errors-and-latency
         expr: |-
           (
-            sum(rate(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http",insurance_hub_payment_outcome=~"internal_error|deadline_exceeded"}[5m]))
+            sum(rate(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc",insurance_hub_payment_outcome=~"internal_error|deadline_exceeded"}[5m]))
             /
-            clamp_min(sum(rate(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http"}[5m])), 0.000001)
+            clamp_min(sum(rate(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc"}[5m])), 0.000001)
           ) > 0.05
-          and sum(increase(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http"}[5m])) >= 20
+          and sum(increase(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc"}[5m])) >= 20
         for: 2m
         labels:
           service: payment-service
           severity: warning
       - alert: PaymentHighLatency
         annotations:
-          summary: Payment HTTP latency is elevated
-          description: Private HTTP p95 exceeded 500ms with at least 20 requests for five minutes.
+          summary: Payment request latency is elevated
+          description: Payment request p95 exceeded 500ms with at least 20 requests for five minutes.
           runbook_action: services/payment-service/observability-runbook.md#service-errors-and-latency
         expr: |-
           histogram_quantile(0.95,
-            sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="http"}[5m]))) > 0.5
-          and sum(increase(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="http"}[5m])) >= 20
+            sum by (le) (rate(insurance_hub_payment_request_duration_seconds_bucket{service_name="payment-service",insurance_hub_payment_transport="grpc"}[5m]))) > 0.5
+          and sum(increase(insurance_hub_payment_requests_total{service_name="payment-service",insurance_hub_payment_transport="grpc"}[5m])) >= 20
         for: 5m
         labels:
           service: payment-service
@@ -37,8 +37,8 @@ groups:
           description: Go Payment memory exceeded 80% of its limit or CPU exceeded 80% of its limit for five minutes.
           runbook_action: services/payment-service/observability-runbook.md#resource-pressure-and-unavailability
         expr: |-
-          sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-payment-api-.*",pod!~"qa-payment-api-legacy-.*",container="payment-api"}) > 107374182.4
-          or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-payment-api-.*",pod!~"qa-payment-api-legacy-.*",container="payment-api"}[5m])) > 0.16
+          sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-payment-api-.*",container="payment-api"}) > 107374182.4
+          or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-payment-api-.*",container="payment-api"}[5m])) > 0.16
         for: 5m
         labels:
           service: payment-service
@@ -100,7 +100,7 @@ groups:
           description: A Go Payment container restarted during the last 15 minutes.
           runbook_action: services/payment-service/observability-runbook.md#resource-pressure-and-unavailability
         expr: |-
-          sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-payment-api-.*",pod!~"qa-payment-api-legacy-.*",container="payment-api"}[15m])) > 0
+          sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-payment-api-.*",container="payment-api"}[15m])) > 0
         labels:
           service: payment-service
           severity: warning
@@ -115,6 +115,28 @@ groups:
         labels:
           service: payment-service
           severity: warning
+      - alert: PaymentDatabasePoolPressure
+        annotations:
+          summary: Payment database pool usage exceeds 80 percent
+          description: Used connections of the Payment database pool exceeded 80% of its configured maximum for five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#database-pool-pressure-and-timeouts
+        expr: |-
+          sum by (db_client_connection_pool_name) (db_client_connection_count{service_name="payment-service",db_client_connection_state="used"})
+          / clamp_min(sum by (db_client_connection_pool_name) (db_client_connection_max{service_name="payment-service"}), 1) > 0.8
+        for: 5m
+        labels:
+          service: payment-service
+          severity: warning
+      - alert: PaymentDatabasePoolTimeouts
+        annotations:
+          summary: Payment database pool acquisition timed out
+          description: At least one Payment database connection acquisition timed out in five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#database-pool-pressure-and-timeouts
+        expr: |-
+          sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name="payment-service"}[5m])) > 0
+        labels:
+          service: payment-service
+          severity: warning
       - alert: PaymentObjectStoreNotReady
         annotations:
           summary: Payment cannot reach its statement object store
@@ -126,55 +148,36 @@ groups:
         labels:
           service: payment-service
           severity: warning
-      - alert: PaymentRegistrationHeld
+      - alert: PaymentEventFailure
         annotations:
-          summary: Payment registration requires operator diagnosis
-          description: A registration failed after an account operation failure, or its offset commit became uncertain, during five minutes.
-          runbook_action: services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit
+          summary: A Payment registration event failed
+          description: The enabled registration worker completed at least one malformed, exhausted or error event during the last five minutes.
+          runbook_action: services/payment-service/observability-runbook.md#registration-event-failures
         expr: |-
-          sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="error"}[5m])) > 0
+          sum by (insurance_hub_payment_event_type) (increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome=~"malformed|exhausted|error"}[5m])) > 0
+          and on (insurance_hub_payment_event_type) max by (insurance_hub_payment_event_type) (insurance_hub_payment_event_worker_enabled{service_name="payment-service"}) == 1
         labels:
           service: payment-service
           severity: warning
-      - alert: PaymentRegistrationMalformed
+      - alert: PaymentEventStalled
         annotations:
-          summary: Payment skipped a malformed registration
-          description: A registration that could not be decoded or validated was skipped and committed during five minutes, so its policy has no account or debit.
-          runbook_action: services/payment-service/observability-runbook.md#malformed-registration-skip
+          summary: The Payment registration worker appears stalled
+          description: The enabled registration worker has held one record for more than 30 seconds for two minutes.
+          runbook_action: services/payment-service/observability-runbook.md#worker-stalls-and-disabled-controls
         expr: |-
-          sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="malformed"}[5m])) > 0
+          max by (insurance_hub_payment_event_type) (insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service"}) > 30
+          and on (insurance_hub_payment_event_type) max by (insurance_hub_payment_event_type) (insurance_hub_payment_event_worker_enabled{service_name="payment-service"}) == 1
+        for: 2m
         labels:
           service: payment-service
           severity: warning
-      - alert: PaymentRegistrationExhausted
-        annotations:
-          summary: Payment skipped a registration after its retries
-          description: A registration whose account operation still failed after three retries was skipped and committed during five minutes, so its policy has no account or debit.
-          runbook_action: services/payment-service/observability-runbook.md#exhausted-registration-skip
-        expr: |-
-          sum(increase(insurance_hub_payment_events_total{service_name="payment-service",insurance_hub_payment_outcome="exhausted"}[5m])) > 0
-        labels:
-          service: payment-service
-          severity: warning
-      - alert: PaymentRegistrationCommitFailure
+      - alert: PaymentEventCommitFailure
         annotations:
           summary: Payment registration offset commit failed
           description: A registration offset commit failure was observed during five minutes.
-          runbook_action: services/payment-service/observability-runbook.md#registration-hold-and-uncertain-commit
+          runbook_action: services/payment-service/observability-runbook.md#registration-event-failures
         expr: |-
           sum(increase(insurance_hub_payment_event_commit_failures_total{service_name="payment-service"}[5m])) > 0
-        labels:
-          service: payment-service
-          severity: warning
-      - alert: PaymentRegistrationStalled
-        annotations:
-          summary: Payment registration worker is active too long
-          description: The enabled registration worker remained in flight for more than two minutes.
-          runbook_action: services/payment-service/observability-runbook.md#worker-stalls-and-disabled-controls
-        expr: |-
-          max(insurance_hub_payment_event_worker_enabled{service_name="payment-service"}) == 1
-          and max(insurance_hub_payment_event_worker_in_flight_age_seconds{service_name="payment-service"}) > 120
-        for: 2m
         labels:
           service: payment-service
           severity: warning

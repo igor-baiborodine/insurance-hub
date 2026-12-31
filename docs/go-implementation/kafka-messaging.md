@@ -355,7 +355,7 @@ Each consumer emits the same bounded event signals, named after its service
 The commit-failure counter records a zero for each event type when the service starts, so the
 commit-failure alert, which fires on any increase within five minutes, detects the first failed
 attempt of a process. Each consumer also alerts on failed or exhausted records and on a stalled
-in-flight record; Payment raises a separate `PaymentRegistrationExhausted` warning.
+in-flight record.
 Policy alerts on publication failures and on broker readiness.
 
 Logs, metric labels and spans never carry an event body, topic, group, partition, offset, policy or
