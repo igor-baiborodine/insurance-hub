@@ -10,6 +10,11 @@
         "> 0.1",
         ">= 20"
       ],
+      "ChatHighLatency": [
+        "histogram_quantile(0.95",
+        "> 0.5",
+        ">= 20"
+      ],
       "ChatResourcePressure": [
         "> 107374182.4",
         "> 0.16"
@@ -36,7 +41,7 @@
       ],
       "ChatTelemetryMissing": [
         "absent_over_time",
-        "insurance_hub_chat_connections_active",
+        "go_goroutine_count",
         "[2m]"
       ],
       "ChatUnavailable": [
@@ -51,6 +56,7 @@
     "for": {
       "ChatBroadcastDeliveryFailure": null,
       "ChatHandshakeFailureRate": "2m",
+      "ChatHighLatency": "5m",
       "ChatResourcePressure": "5m",
       "ChatShutdownFailure": null,
       "ChatSlowPeerCloses": null,
@@ -69,6 +75,7 @@
     "inventory": {
       "common": [
         "ChatHandshakeFailureRate",
+        "ChatHighLatency",
         "ChatBroadcastDeliveryFailure",
         "ChatSlowPeerCloses",
         "ChatShutdownFailure",

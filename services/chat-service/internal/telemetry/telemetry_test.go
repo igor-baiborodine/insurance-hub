@@ -112,7 +112,10 @@ func TestNew_InvalidIdentityDoesNotDiscloseValues(t *testing.T) {
 func TestObserver_ExportsBoundedSignalsAndHealthyIdleZero(t *testing.T) {
 	// given
 	reader := sdkmetric.NewManualReader()
-	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	meterProvider := sdkmetric.NewMeterProvider(
+		sdkmetric.WithReader(reader),
+		sdkmetric.WithView(metricViews()...),
+	)
 	spanRecorder := tracetest.NewSpanRecorder()
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithSpanProcessor(spanRecorder),
@@ -169,6 +172,7 @@ func TestObserver_ExportsBoundedSignalsAndHealthyIdleZero(t *testing.T) {
 	assertHistogramPoint(t, final, "insurance_hub.chat.handshake.duration", map[string]string{
 		"insurance_hub.chat.handshake.outcome": "accepted",
 	}, 1)
+	assertHandshakeBounds(t, final)
 	assertCounterPoint(t, final, "insurance_hub.chat.broadcast.deliveries", map[string]string{
 		"insurance_hub.chat.broadcast.event":   "message",
 		"insurance_hub.chat.broadcast.outcome": "delivered",
@@ -353,6 +357,16 @@ func assertHistogramPoint(
 		}
 	}
 	t.Fatalf("histogram %q missing attributes %v", name, wantAttributes)
+}
+
+func assertHandshakeBounds(t *testing.T, metrics metricdata.ResourceMetrics) {
+	t.Helper()
+	histogram := findMetric(t, metrics, "insurance_hub.chat.handshake.duration").
+		Data.(metricdata.Histogram[float64])
+	bounds := histogram.DataPoints[0].Bounds
+	if len(bounds) != 14 || bounds[0] != 0.005 || bounds[13] != 10 {
+		t.Fatalf("handshake duration bounds = %v, want 5 ms to 10 s", bounds)
+	}
 }
 
 func attributesEqual(values attribute.Set, want map[string]string) bool {

@@ -246,8 +246,8 @@
           "refId": "E"
         },
         {
-          "expr": "time() - max(timestamp(insurance_hub_chat_connections_active{service_name=\"chat-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}))",
-          "legendFormat": "Chat idle-safe metric age seconds",
+          "expr": "time() - max(timestamp(go_goroutine_count{service_name=\"chat-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}))",
+          "legendFormat": "Chat metric age seconds",
           "refId": "F"
         }
       ],
@@ -289,7 +289,7 @@
     {
       "id": 13,
       "options": {
-        "content": "Use `trace_id` from a Chat handshake log to open the matching Tempo trace. Healthy idle means the active-session series is present with value zero; an available deployment without that series is missing telemetry. Keep selectors on `qa-chat-api` Pods.",
+        "content": "Use `trace_id` from a Chat handshake log to open the matching Tempo trace. Healthy idle means zero active sessions with a present Go runtime sample; an available deployment without that sample is missing telemetry. Keep selectors on `qa-chat-api` Pods.",
         "mode": "markdown"
       },
       "title": "Investigation workflow",

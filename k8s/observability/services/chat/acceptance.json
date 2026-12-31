@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "decision": "issue-390-chat-observability",
+  "decision": "chat-observability",
   "status": "specified",
   "evidence": {
-    "basis": "Issue 390 bounded Chat transport and deployment contracts",
+    "basis": "Bounded Chat transport and deployment contracts",
     "limitation": "These warning thresholds support source and disposable validation. They are not production SLOs, load capacity evidence or shared-environment acceptance."
   },
   "resource_budget": {
@@ -15,6 +15,7 @@
   "rules": {
     "handshake_failure_ratio": 0.1,
     "handshake_minimum_attempts": 20,
+    "handshake_latency_p95_seconds": 0.5,
     "failure_window": "5m",
     "telemetry_absence_window": "2m",
     "telemetry_recovery_for": "1m",

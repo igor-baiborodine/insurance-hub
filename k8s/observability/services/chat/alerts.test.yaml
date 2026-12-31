@@ -37,13 +37,52 @@ tests:
           - labels: '{}'
             value: 0
 
-  - name: healthy idle zero is present and keeps missing telemetry inactive
+  - name: high handshake latency fires with traffic and recovers
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_chat_handshakes_total{service_name="chat-service",insurance_hub_chat_handshake_outcome="accepted"}'
+        values: '0+10x34'
+      - series: 'insurance_hub_chat_handshake_duration_seconds_bucket{service_name="chat-service",insurance_hub_chat_handshake_outcome="accepted",le="0.5"}'
+        values: '0+1x16 16+10x18'
+      - series: 'insurance_hub_chat_handshake_duration_seconds_bucket{service_name="chat-service",insurance_hub_chat_handshake_outcome="accepted",le="1"}'
+        values: '0+10x34'
+      - series: 'insurance_hub_chat_handshake_duration_seconds_bucket{service_name="chat-service",insurance_hub_chat_handshake_outcome="accepted",le="+Inf"}'
+        values: '0+10x34'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="ChatHighLatency",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ChatHighLatency",alertstate="firing"}) or vector(0)'
+        eval_time: 16m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: slow handshakes stay inactive below minimum traffic
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_chat_handshakes_total{service_name="chat-service",insurance_hub_chat_handshake_outcome="accepted"}'
+        values: '0+0.5x20'
+      - series: 'insurance_hub_chat_handshake_duration_seconds_bucket{service_name="chat-service",insurance_hub_chat_handshake_outcome="accepted",le="0.5"}'
+        values: '0x20'
+      - series: 'insurance_hub_chat_handshake_duration_seconds_bucket{service_name="chat-service",insurance_hub_chat_handshake_outcome="accepted",le="+Inf"}'
+        values: '0+0.5x20'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="ChatHighLatency",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: healthy runtime telemetry keeps missing telemetry inactive
     interval: 30s
     input_series:
       - series: 'kube_deployment_status_replicas_available{namespace="qa-svc",deployment="qa-chat-api"}'
         values: '1x20'
-      - series: 'insurance_hub_chat_connections_active{service_name="chat-service",deployment_environment_name="qa",service_implementation="go"}'
-        values: '0x20'
+      - series: 'go_goroutine_count{service_name="chat-service",deployment_environment_name="qa",service_implementation="go"}'
+        values: '12x20'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="ChatTelemetryMissing",alertstate="firing"}) or vector(0)'
         eval_time: 9m
@@ -51,13 +90,13 @@ tests:
           - labels: '{}'
             value: 0
 
-  - name: available deployment with absent idle series fires and recovers
+  - name: available deployment with absent runtime series fires and recovers
     interval: 30s
     input_series:
       - series: 'kube_deployment_status_replicas_available{namespace="qa-svc",deployment="qa-chat-api"}'
         values: '1x20'
-      - series: 'insurance_hub_chat_connections_active{service_name="chat-service",deployment_environment_name="qa",service_implementation="go"}'
-        values: '_x10 0x10'
+      - series: 'go_goroutine_count{service_name="chat-service",deployment_environment_name="qa",service_implementation="go"}'
+        values: '_x10 12x10'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="ChatTelemetryMissing",alertstate="firing"}) or vector(0)'
         eval_time: 4m

@@ -56,7 +56,9 @@ flowchart LR
 the hub, the WebSocket handler, telemetry and the connection registry, and owns both listeners and
 bounded shutdown. `internal/config` owns typed environment loading and fixed identity, and
 `internal/telemetry` adapts the shared Servicekit telemetry provider; it imports the hub's delivery
-outcomes and the WebSocket handshake and close reasons to record them as bounded signals.
+outcomes and the WebSocket handshake and close reasons to record them as bounded signals. Chat's
+instruments use the shared `insurance-hub/service` scope, and the handshake duration uses the shared
+5 ms to 10 s latency buckets.
 `internal/websocket` owns the Gorilla upgrade, frames, deadlines and close policy. The
 protocol-neutral connection registry in `internal/service` owns upgraded connections that
 `net/http` shutdown cannot join.

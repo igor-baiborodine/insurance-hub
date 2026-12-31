@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
@@ -46,7 +47,7 @@ func NewObserver(
 			"create Chat observer: logger, meter provider and tracer provider are required",
 		)
 	}
-	meter := meterProvider.Meter("insurance-hub/service")
+	meter := meterProvider.Meter(kittelemetry.ServiceScope)
 	active, err := meter.Int64ObservableGauge(
 		"insurance_hub.chat.connections.active",
 		metric.WithUnit("{connection}"),
@@ -92,7 +93,7 @@ func NewObserver(
 
 	observer := &Observer{
 		logger:              logger,
-		tracer:              tracerProvider.Tracer("insurance-hub/service"),
+		tracer:              tracerProvider.Tracer(kittelemetry.ServiceScope),
 		handshakes:          handshakes,
 		handshakeDuration:   handshakeDuration,
 		broadcastDeliveries: broadcastDeliveries,
