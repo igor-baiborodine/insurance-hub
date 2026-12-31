@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "decision": "issue-390-chat-observability",
+  "decision": "chat-observability",
   "status": "specified",
   "evidence": {
     "basis": "Issue 390 bounded Chat transport and deployment contracts",
