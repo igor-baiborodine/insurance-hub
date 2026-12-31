@@ -139,8 +139,7 @@ type ListAccounts func(context.Context) ([]domain.Account, error)
 - The composition root injects the use case's `Execute` method value, such as
   `listAccounts.Execute`.
 - A wrapper in the composition root may add telemetry around `Execute` and nothing else, as
-  Product's application spans and Policy Search's `productionQuery` do. A business decision there
-  is a defect.
+  Policy Search's `productionQuery` does. A business decision there is a defect.
 
 ## Ports and adapters
 
