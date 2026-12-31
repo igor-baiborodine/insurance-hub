@@ -153,7 +153,6 @@ check-gateway-contract: python-runtime-check ## Check the generated Swagger agai
 		--contract testdata/http-contract.json \
 		--swagger gen/openapiv2/payment/v1/payment_service.swagger.json
 
-# check-go-pr keeps the module-root profiles that CI reads; check writes them to a disposable directory.
 check: check-go-pr ## Run the module validation without source mutation
 
 # Include the PostgreSQL, versioned MinIO, Kafka and statement-worker smokes in the module gate.
