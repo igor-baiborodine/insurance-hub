@@ -15,10 +15,10 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	kitlogger "github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
 	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
+	servicelogger "github.com/igor-baiborodine/insurance-hub/services/product-service/internal/logger"
 )
 
 const (
@@ -140,7 +140,6 @@ func (state *Request) Finish(ctx context.Context, statusKey, statusValue string)
 	spanAttrs := append([]attribute.KeyValue(nil), metricAttrs...)
 	if errorType := ErrorType(outcome); errorType != "" {
 		spanAttrs = append(spanAttrs, attribute.String("error.type", errorType))
-		logAttrs = append(logAttrs, slog.String("error_type", errorType))
 		state.span.SetStatus(codes.Error, "")
 	}
 	state.span.SetAttributes(spanAttrs...)
@@ -154,9 +153,7 @@ func (state *Request) Finish(ctx context.Context, statusKey, statusValue string)
 	case kittelemetry.OutcomeCancelled, kittelemetry.OutcomeDeadlineExceeded:
 		level = slog.LevelWarn
 	}
-	kitlogger.LogRequired(
-		ctx, state.observer.logger, level, "Product request completed", logAttrs...,
-	)
+	servicelogger.LogCompletion(ctx, state.observer.logger, level, logAttrs...)
 }
 
 func logStatusKey(key string) string {

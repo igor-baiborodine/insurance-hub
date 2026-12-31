@@ -347,7 +347,7 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatal(err)
 		}
-		if record["msg"] != "Product request completed" ||
+		if record["msg"] != "request completed" ||
 			record["duration_ms"].(float64) < 0 {
 			t.Fatalf("invalid completion record: %v", record)
 		}
@@ -510,10 +510,10 @@ func TestRequestObserver_GRPCSendLimitUsesFinalStatus(t *testing.T) {
 	if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
 		t.Fatal(err)
 	}
-	if record["msg"] != "Product request completed" ||
+	if record["msg"] != "request completed" ||
 		record["outcome"] != "invalid_request" ||
 		record["rpc_status_code"] != "RESOURCE_EXHAUSTED" ||
-		record["error_type"] != "invalid_request" {
+		record["error_type"] != nil {
 		t.Fatalf("completion record: %v", record)
 	}
 	var metrics metricdata.ResourceMetrics
@@ -652,9 +652,9 @@ func TestRequestObserver_HTTPWriteFailureIsNotSuccess(t *testing.T) {
 			if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
 				t.Fatalf("one completion record: %v; logs=%s", err, logs.String())
 			}
-			if record["msg"] != "Product request completed" ||
+			if record["msg"] != "request completed" ||
 				record["outcome"] != test.wantOutcome ||
-				record["error_type"] != test.wantOutcome ||
+				record["error_type"] != nil ||
 				record["level"] != test.wantLevel ||
 				record["http_status_code"] != float64(http.StatusOK) {
 				t.Fatalf("completion record: %v", record)

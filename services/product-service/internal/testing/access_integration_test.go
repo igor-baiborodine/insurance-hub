@@ -925,7 +925,7 @@ func assertStructuredSafeLogs(t *testing.T, content, serviceName string) {
 		switch entry["msg"] {
 		case "service started":
 			started = true
-		case "Product request completed":
+		case "request completed":
 			failedRequest = entry["outcome"] == "internal_error" || failedRequest
 		}
 	}

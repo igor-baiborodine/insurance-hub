@@ -881,7 +881,7 @@ def query_loki_trace_counts(
         trace_pattern = "^(?:" + "|".join(re.escape(trace_id) for trace_id in batch) + ")$"
         query = (
             '{service_name="product-service"} '
-            '|= "Product request completed" | json | service_instance_id='
+            '|= "request completed" | json | service_instance_id='
             + json.dumps(instance)
             + " | trace_id=~"
             + json.dumps(trace_pattern)

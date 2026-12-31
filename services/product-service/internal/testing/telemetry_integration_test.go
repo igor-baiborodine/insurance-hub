@@ -221,7 +221,7 @@ func TestProductTelemetry(t *testing.T) {
 				}
 			}
 		}
-		if strings.Count(process.logs.String(), "Product request completed") != 6 {
+		if strings.Count(process.logs.String(), "request completed") != 6 {
 			t.Fatalf("completion log count != six: %s", process.logs.String())
 		}
 		assertDatabaseAndRuntimeExports(t, metricExports)
@@ -310,7 +310,7 @@ func TestProductTelemetry(t *testing.T) {
 					); err != nil {
 						t.Fatalf("decode Product log: %v", err)
 					}
-					if record["msg"] != "Product request completed" {
+					if record["msg"] != "request completed" {
 						continue
 					}
 					completionCount++
