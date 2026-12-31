@@ -11,6 +11,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 )
 
 const registrationEventType = "registered"
@@ -30,7 +32,6 @@ type EventObserver struct {
 type eventWorkerState struct {
 	enabled bool
 	started atomic.Int64
-	failed  atomic.Bool
 }
 
 // NewEventObserver constructs the Document registration signal owner.
@@ -55,7 +56,7 @@ func newEventObserver(
 			"create event observer: logger, providers and clock are required",
 		)
 	}
-	meter := meterProvider.Meter("insurance-hub/service")
+	meter := meterProvider.Meter(kittelemetry.ServiceScope)
 	events, err := meter.Int64Counter(
 		"insurance_hub.document.events",
 		metric.WithUnit("{event}"),
@@ -98,15 +99,8 @@ func newEventObserver(
 	if err != nil {
 		return nil, errors.New("create event worker in-flight age gauge")
 	}
-	failed, err := meter.Int64ObservableGauge(
-		"insurance_hub.document.event.worker.failed",
-		metric.WithUnit("{worker}"),
-	)
-	if err != nil {
-		return nil, errors.New("create event worker failed gauge")
-	}
 	observer := &EventObserver{
-		logger: logger, tracer: tracerProvider.Tracer("insurance-hub/service"),
+		logger: logger, tracer: tracerProvider.Tracer(kittelemetry.ServiceScope),
 		events: events, duration: duration, commitErrors: commitErrors, now: now,
 		worker: eventWorkerState{enabled: workerEnabled},
 	}
@@ -126,16 +120,10 @@ func newEventObserver(
 				}
 			}
 			measurements.ObserveFloat64(inFlightAge, age, attrs)
-			failedValue := int64(0)
-			if observer.worker.failed.Load() {
-				failedValue = 1
-			}
-			measurements.ObserveInt64(failed, failedValue, attrs)
 			return nil
 		},
 		enabled,
 		inFlightAge,
-		failed,
 	)
 	if err != nil {
 		return nil, errors.New("register event worker gauges")
@@ -171,18 +159,12 @@ func (observer *EventObserver) Start(
 	}
 }
 
-// Finish records one safe terminal outcome and updates the failed/idle worker state.
+// Finish records one safe terminal outcome and marks the worker idle.
 func (observation *EventObservation) Finish(ctx context.Context, outcome string, err error) {
 	if observation.eventType == registrationEventType {
 		defer observation.observer.worker.started.Store(0)
 	}
 	outcome = boundedEventOutcome(outcome)
-	switch outcome {
-	case "success":
-		observation.observer.worker.failed.Store(false)
-	case "error":
-		observation.observer.worker.failed.Store(true)
-	}
 	attrs := []attribute.KeyValue{
 		eventTypeAttribute(observation.eventType),
 		attribute.String("insurance_hub.document.outcome", outcome),

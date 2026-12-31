@@ -236,9 +236,9 @@ service (`insurance_hub.<service>.…`):
 
 - A call opens a client span, increments `dependencies`, records `dependency.duration` and logs
   `dependency completed`. Its attributes are the bounded
-  `dependency`, `operation` and `outcome` (`success`, `cancelled`, `deadline_exceeded` or `error`).
-  Document also records the generation `stage`. The span is named `<dependency> <operation>`, such
-  as `postgresql get_tariff` or `elasticsearch search`.
+  `dependency`, `operation` and `outcome` (`success`, `invalid_request`, `cancelled`,
+  `deadline_exceeded` or `error`). The span is named `<dependency> <operation>`, such as
+  `postgresql get_tariff` or `elasticsearch search`.
 - Dependency names are `postgresql`, `elasticsearch`, `object_store`, `jsreport`, and `product` and
   `pricing` for Policy's upstream calls. Operation names are per service, such as Pricing's
   `get_tariff` or Policy Search's `search` and `replace`.

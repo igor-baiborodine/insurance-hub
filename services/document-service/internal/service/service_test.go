@@ -17,6 +17,7 @@ import (
 	"time"
 
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
@@ -49,7 +50,7 @@ func TestRun_ComposesHTTPToActualRPCAndTracksDependencyReadiness(t *testing.T) {
 		context.Context,
 		config.Events,
 		int,
-		*telemetry.DependencyObserver,
+		*kittelemetry.DependencyObserver,
 		application.DocumentMetadataLookup,
 		metric.MeterProvider,
 	) (generationRuntime, error) {
@@ -452,7 +453,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 		context.Context,
 		config.Events,
 		int,
-		*telemetry.DependencyObserver,
+		*kittelemetry.DependencyObserver,
 		application.DocumentMetadataLookup,
 		metric.MeterProvider,
 	) (generationRuntime, error) {
@@ -519,7 +520,7 @@ func TestRunningService_ConfiguresExactWorkerCoordinatesAndClosesLifecycle(t *te
 		_ context.Context,
 		got config.Events,
 		maximumBytes int,
-		gotObserver *telemetry.DependencyObserver,
+		gotObserver *kittelemetry.DependencyObserver,
 		gotLookup application.DocumentMetadataLookup,
 		gotMeterProvider metric.MeterProvider,
 	) (generationRuntime, error) {
@@ -600,7 +601,7 @@ func TestRunningService_WorkerConstructionFailureReleasesGeneration(t *testing.T
 		context.Context,
 		config.Events,
 		int,
-		*telemetry.DependencyObserver,
+		*kittelemetry.DependencyObserver,
 		application.DocumentMetadataLookup,
 		metric.MeterProvider,
 	) (generationRuntime, error) {
@@ -710,13 +711,16 @@ func TestObservedContentReader_RecordsOnlyObjectFetches(t *testing.T) {
 
 	// then
 	if !bytes.Contains(output.Bytes(), []byte(`"dependency":"object_store"`)) ||
-		!bytes.Contains(output.Bytes(), []byte(`"outcome":"fetch_failed"`)) ||
+		!bytes.Contains(
+			output.Bytes(),
+			[]byte(`"operation":"read_document","outcome":"error"`),
+		) ||
 		bytes.Contains(output.Bytes(), []byte("missing.pdf")) {
 		t.Fatalf("object dependency signal = %s", output.Bytes())
 	}
 }
 
-func newTestDependencyObserver(t *testing.T) *telemetry.DependencyObserver {
+func newTestDependencyObserver(t *testing.T) *kittelemetry.DependencyObserver {
 	t.Helper()
 	observer, err := telemetry.NewDependencyObserver(
 		discardLogger(),

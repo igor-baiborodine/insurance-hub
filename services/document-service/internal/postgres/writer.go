@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
 )
 
@@ -41,7 +43,7 @@ func (pool pgxWriterPool) Begin(ctx context.Context) (writerTransaction, error) 
 // Writer inserts object-backed Document metadata through the accepted sequence.
 type Writer struct {
 	pool           writerPool
-	poolObserver   *PoolObserver
+	poolObserver   *kittelemetry.PoolObserver
 	acquireTimeout time.Duration
 	queryTimeout   time.Duration
 }
@@ -52,7 +54,7 @@ var _ application.DocumentMetadataWriter = (*Writer)(nil)
 // observer is optional; without it the writer records no pool telemetry.
 func NewWriter(
 	pool *pgxpool.Pool,
-	poolObserver *PoolObserver,
+	poolObserver *kittelemetry.PoolObserver,
 	acquireTimeout time.Duration,
 	queryTimeout time.Duration,
 ) (*Writer, error) {
@@ -90,7 +92,7 @@ func (writer *Writer) InsertObjectKey(
 	acquireCtx, cancelAcquire := context.WithTimeout(ctx, writer.acquireTimeout)
 	started := time.Now()
 	transaction, err := writer.pool.Begin(acquireCtx)
-	writer.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	writer.poolObserver.RecordAcquire(ctx, acquireCtx, time.Since(started), err)
 	if err != nil {
 		classified := classifyWriteFailure("begin transaction", acquireCtx, err)
 		cancelAcquire()

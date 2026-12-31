@@ -16,7 +16,7 @@
       "labels": {
         "insurance_hub_document_operation": "find_documents",
         "insurance_hub_document_outcome": "success",
-        "insurance_hub_document_transport": "http"
+        "insurance_hub_document_transport": "grpc"
       },
       "name": "insurance_hub_document_requests_total",
       "use_common_labels": true,
@@ -30,7 +30,7 @@
       "labels": {
         "insurance_hub_document_operation": "find_documents",
         "insurance_hub_document_outcome": "internal_error",
-        "insurance_hub_document_transport": "http"
+        "insurance_hub_document_transport": "grpc"
       },
       "name": "insurance_hub_document_requests_total",
       "use_common_labels": true,
@@ -39,7 +39,7 @@
     {
       "labels": {
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_transport": "http",
+        "insurance_hub_document_transport": "grpc",
         "le": "0.1"
       },
       "name": "insurance_hub_document_request_duration_seconds_bucket",
@@ -53,7 +53,7 @@
     {
       "labels": {
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_transport": "http",
+        "insurance_hub_document_transport": "grpc",
         "le": "0.25"
       },
       "name": "insurance_hub_document_request_duration_seconds_bucket",
@@ -67,7 +67,7 @@
     {
       "labels": {
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_transport": "http",
+        "insurance_hub_document_transport": "grpc",
         "le": "+Inf"
       },
       "name": "insurance_hub_document_request_duration_seconds_bucket",
@@ -81,9 +81,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "jsreport",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_outcome": "success",
-        "insurance_hub_document_stage": "render"
+        "insurance_hub_document_operation": "render_policy",
+        "insurance_hub_document_outcome": "success"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -96,9 +95,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "jsreport",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_outcome": "error",
-        "insurance_hub_document_stage": "render"
+        "insurance_hub_document_operation": "render_policy",
+        "insurance_hub_document_outcome": "error"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -107,8 +105,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "jsreport",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "render",
+        "insurance_hub_document_operation": "render_policy",
         "le": "0.1"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -122,8 +119,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "jsreport",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "render",
+        "insurance_hub_document_operation": "render_policy",
         "le": "0.25"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -137,8 +133,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "jsreport",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "render",
+        "insurance_hub_document_operation": "render_policy",
         "le": "+Inf"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -152,9 +147,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_outcome": "success",
-        "insurance_hub_document_stage": "upload"
+        "insurance_hub_document_operation": "upload_document",
+        "insurance_hub_document_outcome": "success"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -167,9 +161,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_outcome": "error",
-        "insurance_hub_document_stage": "upload"
+        "insurance_hub_document_operation": "upload_document",
+        "insurance_hub_document_outcome": "error"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -178,8 +171,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "upload",
+        "insurance_hub_document_operation": "upload_document",
         "le": "0.1"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -193,8 +185,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "upload",
+        "insurance_hub_document_operation": "upload_document",
         "le": "0.25"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -208,8 +199,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "upload",
+        "insurance_hub_document_operation": "upload_document",
         "le": "+Inf"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -223,9 +213,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_outcome": "success",
-        "insurance_hub_document_stage": "metadata"
+        "insurance_hub_document_operation": "insert_document",
+        "insurance_hub_document_outcome": "success"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -238,9 +227,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_outcome": "error",
-        "insurance_hub_document_stage": "metadata"
+        "insurance_hub_document_operation": "insert_document",
+        "insurance_hub_document_outcome": "error"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -249,8 +237,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "metadata",
+        "insurance_hub_document_operation": "insert_document",
         "le": "0.1"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -264,8 +251,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "metadata",
+        "insurance_hub_document_operation": "insert_document",
         "le": "0.25"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -279,8 +265,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
-        "insurance_hub_document_operation": "generate_document",
-        "insurance_hub_document_stage": "metadata",
+        "insurance_hub_document_operation": "insert_document",
         "le": "+Inf"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -294,9 +279,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_outcome": "success",
-        "insurance_hub_document_stage": "lookup"
+        "insurance_hub_document_operation": "read_document",
+        "insurance_hub_document_outcome": "success"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -309,9 +293,8 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_outcome": "error",
-        "insurance_hub_document_stage": "lookup"
+        "insurance_hub_document_operation": "read_document",
+        "insurance_hub_document_outcome": "error"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -320,8 +303,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_stage": "lookup",
+        "insurance_hub_document_operation": "read_document",
         "le": "0.1"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -335,8 +317,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_stage": "lookup",
+        "insurance_hub_document_operation": "read_document",
         "le": "0.25"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -350,8 +331,7 @@
     {
       "labels": {
         "insurance_hub_document_dependency": "object_store",
-        "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_stage": "lookup",
+        "insurance_hub_document_operation": "read_document",
         "le": "+Inf"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -366,8 +346,7 @@
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_outcome": "success",
-        "insurance_hub_document_stage": "lookup"
+        "insurance_hub_document_outcome": "success"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -381,8 +360,7 @@
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_outcome": "error",
-        "insurance_hub_document_stage": "lookup"
+        "insurance_hub_document_outcome": "error"
       },
       "name": "insurance_hub_document_dependencies_total",
       "use_common_labels": true,
@@ -392,7 +370,6 @@
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_stage": "lookup",
         "le": "0.1"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -407,7 +384,6 @@
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_stage": "lookup",
         "le": "0.25"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -422,7 +398,6 @@
       "labels": {
         "insurance_hub_document_dependency": "postgresql",
         "insurance_hub_document_operation": "find_documents",
-        "insurance_hub_document_stage": "lookup",
         "le": "+Inf"
       },
       "name": "insurance_hub_document_dependency_duration_seconds_bucket",
@@ -555,14 +530,6 @@
         "insurance_hub_document_event_type": "registered"
       },
       "name": "insurance_hub_document_event_worker_in_flight_age_seconds",
-      "use_common_labels": true,
-      "value": 0
-    },
-    {
-      "labels": {
-        "insurance_hub_document_event_type": "registered"
-      },
-      "name": "insurance_hub_document_event_worker_failed",
       "use_common_labels": true,
       "value": 0
     },

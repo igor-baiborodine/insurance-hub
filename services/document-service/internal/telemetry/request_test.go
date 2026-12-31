@@ -5,10 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sort"
 	"testing"
 
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestNewRequestObserver_RequiresLoggerAndProvider(t *testing.T) {
@@ -112,6 +117,9 @@ func TestRequestObserver_RecordsBoundedTransportOutcomes(t *testing.T) {
 			record["level"] != want.level {
 			t.Errorf("record %d = %v", index, record)
 		}
+		if _, found := record["route"]; found {
+			t.Errorf("record %d carries the route: %v", index, record)
+		}
 		status := record["rpc_status_code"]
 		if want.transport == "http" {
 			status = record["http_status_code"]
@@ -123,5 +131,67 @@ func TestRequestObserver_RecordsBoundedTransportOutcomes(t *testing.T) {
 	var extra map[string]any
 	if err := decoder.Decode(&extra); err == nil {
 		t.Fatalf("unexpected extra record: %v", extra)
+	}
+}
+
+func TestRequestObserver_NamesHTTPRouteOnlyOnTheServerSpan(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	spans := tracetest.NewSpanRecorder()
+	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	observer, err := NewRequestObserver(
+		slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, span := tracerProvider.Tracer("test").
+		Start(t.Context(), "GET /documents/{policyNumber}")
+
+	// when
+	observer.StartHTTP(ctx, "GET /documents/{policyNumber}").FinishHTTP(ctx, 200)
+	span.End()
+
+	// then the span carries the path template as http.route, and no service route attribute
+	attributes := map[string]string{}
+	for _, attr := range spans.Ended()[0].Attributes() {
+		attributes[string(attr.Key)] = attr.Value.String()
+	}
+	if attributes["http.route"] != "/documents/{policyNumber}" {
+		t.Errorf("http.route = %q", attributes["http.route"])
+	}
+	if _, found := attributes["insurance_hub.document.route"]; found {
+		t.Errorf("span carries the service route attribute: %v", attributes)
+	}
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != "insurance_hub.document.requests" {
+				continue
+			}
+			for _, attr := range recorded.Data.(metricdata.Sum[int64]).DataPoints[0].Attributes.ToSlice() {
+				keys = append(keys, string(attr.Key))
+			}
+		}
+	}
+	sort.Strings(keys)
+	want := []string{
+		"http.response.status_code",
+		"insurance_hub.document.operation",
+		"insurance_hub.document.outcome",
+		"insurance_hub.document.transport",
+	}
+	if len(keys) != len(want) {
+		t.Fatalf("request metric keys = %v, want %v", keys, want)
+	}
+	for index := range want {
+		if keys[index] != want[index] {
+			t.Errorf("request metric keys = %v, want %v", keys, want)
+		}
 	}
 }

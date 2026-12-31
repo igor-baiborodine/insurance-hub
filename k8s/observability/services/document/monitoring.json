@@ -2,18 +2,31 @@
   "alerts": {
     "expression_markers": {
       "DocumentServiceErrorRate": [
-        "> 0.1",
+        "insurance_hub_document_transport=\"grpc\"",
+        "clamp_min",
+        "> 0.05",
         ">= 20",
         "[5m]"
       ],
       "DocumentHighLatency": [
         "histogram_quantile(0.95",
-        "> 0.25",
+        "insurance_hub_document_transport=\"grpc\"",
+        "> 0.5",
         ">= 20"
       ],
+      "DocumentDatabasePoolPressure": [
+        "sum by (db_client_connection_pool_name)",
+        "db_client_connection_state=\"used\"",
+        "> 0.8"
+      ],
+      "DocumentDatabasePoolTimeouts": [
+        "sum by (db_client_connection_pool_name)",
+        "db_client_connection_timeouts_total",
+        "> 0"
+      ],
       "DocumentGenerationStageFailure": [
-        "insurance_hub_document_stage=~\"render|upload|metadata\"",
-        "insurance_hub_document_outcome!=\"success\"",
+        "insurance_hub_document_operation=~\"render_policy|upload_document|find_object_key|insert_document\"",
+        "insurance_hub_document_outcome=~\"error|deadline_exceeded\"",
         "> 0"
       ],
       "DocumentLookupFailure": [
@@ -31,17 +44,12 @@
       ],
       "DocumentEventFailure": [
         "insurance_hub_document_event_worker_enabled",
-        "insurance_hub_document_outcome=~\"malformed|exhausted|error|cancelled\"",
+        "insurance_hub_document_outcome=~\"malformed|exhausted|error\"",
         "> 0"
       ],
       "DocumentEventStalled": [
         "insurance_hub_document_event_worker_in_flight_age_seconds",
         "> 30",
-        "insurance_hub_document_event_worker_enabled"
-      ],
-      "DocumentEventWorkerFailed": [
-        "insurance_hub_document_event_worker_failed",
-        "== 1",
         "insurance_hub_document_event_worker_enabled"
       ],
       "DocumentEventCommitFailure": [
@@ -82,13 +90,14 @@
     "for": {
       "DocumentServiceErrorRate": "2m",
       "DocumentHighLatency": "5m",
+      "DocumentDatabasePoolPressure": "5m",
+      "DocumentDatabasePoolTimeouts": null,
       "DocumentGenerationStageFailure": null,
       "DocumentLookupFailure": null,
       "DocumentDatabaseNotReady": "2m",
       "DocumentObjectStoreNotReady": "2m",
       "DocumentEventFailure": null,
       "DocumentEventStalled": "2m",
-      "DocumentEventWorkerFailed": "1m",
       "DocumentEventCommitFailure": null,
       "DocumentResourcePressure": "5m",
       "DocumentUnavailable": "2m",
@@ -107,7 +116,6 @@
       "common": [
         "DocumentServiceErrorRate",
         "DocumentHighLatency",
-        "DocumentGenerationStageFailure",
         "DocumentLookupFailure",
         "DocumentResourcePressure",
         "DocumentUnavailable",
@@ -121,14 +129,16 @@
           "DocumentObjectStoreNotReady"
         ],
         "postgresql": [
-          "DocumentDatabaseNotReady"
+          "DocumentDatabaseNotReady",
+          "DocumentDatabasePoolPressure",
+          "DocumentDatabasePoolTimeouts"
         ]
       },
       "workers": {
         "events": [
+          "DocumentGenerationStageFailure",
           "DocumentEventFailure",
           "DocumentEventStalled",
-          "DocumentEventWorkerFailed",
           "DocumentEventCommitFailure"
         ]
       }
@@ -158,21 +168,20 @@
   "dashboard": {
     "application_selector": "service_name=\"document-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 57,
+    "minimum_prometheus_targets": 59,
     "path": "dashboard.json",
     "refresh": "30s",
     "required_markers": [
       "\"type\": \"loki\"",
       "\"type\": \"tempo\"",
       "trace_id",
-      "generate_document",
+      "render_policy",
       "find_documents",
       "partial",
       "Event worker state",
       "Legitimate idle time",
       "missing telemetry",
-      "collection failure",
-      "pod!~\\\"qa-document-api-legacy-.*\\\""
+      "collection failure"
     ],
     "outcomes": {
       "common": {
@@ -219,13 +228,13 @@
           "PostgreSQL lookup duration percentiles",
           "Database readiness",
           "Database pool pressure",
-          "Database pool wait percentiles"
+          "PostgreSQL and pool latency"
         ]
       },
       "workers": {
         "events": [
-          "Registration outcomes and commit failures",
-          "Registration duration percentiles",
+          "Event rate and outcomes",
+          "Event duration percentiles",
           "Event worker state"
         ]
       }

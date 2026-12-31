@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
@@ -19,7 +20,7 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/telemetry"
 )
 
-var errControlledStage = errors.New("controlled document stage failure")
+var errControlledCall = errors.New("controlled document dependency failure")
 
 type memoryStore struct {
 	objects  map[string][]byte
@@ -34,21 +35,21 @@ func newMemoryStore() *memoryStore {
 }
 
 type observedRenderer struct {
-	observer *telemetry.DependencyObserver
+	observer *kittelemetry.DependencyObserver
 }
 
 func (renderer observedRenderer) Render(
 	ctx context.Context,
 	registration domain.PolicyRegistration,
 ) ([]byte, error) {
-	ctx, observation := renderer.observer.Start(
-		ctx, telemetry.OperationGenerateDocument, telemetry.DependencyJSReport,
+	ctx, finish := renderer.observer.Start(
+		ctx, telemetry.DependencyJSReport, telemetry.OperationRenderPolicy,
 	)
 	var err error
 	if strings.Contains(registration.Number(), "RENDER-FAIL") {
-		err = errControlledStage
+		err = errControlledCall
 	}
-	observation.Finish(ctx, telemetry.DependencyResultSuccess, err)
+	finish(ctx, kittelemetry.ErrorOutcome(err))
 	if err != nil {
 		return nil, err
 	}
@@ -56,27 +57,27 @@ func (renderer observedRenderer) Render(
 }
 
 type observedUploader struct {
-	observer *telemetry.DependencyObserver
+	observer *kittelemetry.DependencyObserver
 	store    *memoryStore
 	policy   string
 }
 
 func (uploader observedUploader) UploadPDF(ctx context.Context, key string, pdf []byte) error {
-	ctx, observation := uploader.observer.Start(
-		ctx, telemetry.OperationGenerateDocument, telemetry.DependencyObjectStore,
+	ctx, finish := uploader.observer.Start(
+		ctx, telemetry.DependencyObjectStore, telemetry.OperationUploadDocument,
 	)
 	var err error
 	if strings.Contains(uploader.policy, "UPLOAD-FAIL") {
-		err = errControlledStage
+		err = errControlledCall
 	} else {
 		uploader.store.objects[key] = append([]byte(nil), pdf...)
 	}
-	observation.Finish(ctx, telemetry.DependencyResultSuccess, err)
+	finish(ctx, kittelemetry.ErrorOutcome(err))
 	return err
 }
 
 type observedMetadata struct {
-	observer *telemetry.DependencyObserver
+	observer *kittelemetry.DependencyObserver
 	store    *memoryStore
 }
 
@@ -85,14 +86,14 @@ func (metadata observedMetadata) HasObjectKey(
 	policyNumber string,
 	key string,
 ) (bool, error) {
-	ctx, observation := metadata.observer.Start(
-		ctx, telemetry.OperationGenerateDocument, telemetry.DependencyPostgreSQL,
+	ctx, finish := metadata.observer.Start(
+		ctx, telemetry.DependencyPostgreSQL, telemetry.OperationFindObjectKey,
 	)
 	recorded := false
 	for _, document := range metadata.store.metadata[policyNumber] {
 		recorded = recorded || string(document.Bytes) == key
 	}
-	observation.Finish(ctx, telemetry.DependencyResultSuccess, nil)
+	finish(ctx, kittelemetry.OutcomeSuccess)
 	return recorded, nil
 }
 
@@ -101,19 +102,19 @@ func (metadata observedMetadata) InsertObjectKey(
 	policyNumber string,
 	key string,
 ) error {
-	ctx, observation := metadata.observer.Start(
-		ctx, telemetry.OperationGenerateDocument, telemetry.DependencyPostgreSQL,
+	ctx, finish := metadata.observer.Start(
+		ctx, telemetry.DependencyPostgreSQL, telemetry.OperationInsertDocument,
 	)
 	var err error
 	if strings.Contains(policyNumber, "METADATA-FAIL") {
-		err = errControlledStage
+		err = errControlledCall
 	} else {
 		metadata.store.metadata[policyNumber] = append(
 			metadata.store.metadata[policyNumber],
 			domain.StoredDocument{PolicyNumber: policyNumber, Bytes: []byte(key)},
 		)
 	}
-	observation.Finish(ctx, telemetry.DependencyResultSuccess, err)
+	finish(ctx, kittelemetry.ErrorOutcome(err))
 	return err
 }
 
@@ -121,16 +122,16 @@ func (metadata observedMetadata) FindByPolicyNumber(
 	ctx context.Context,
 	policyNumber string,
 ) ([]domain.StoredDocument, error) {
-	ctx, observation := metadata.observer.Start(
-		ctx, telemetry.OperationFindDocuments, telemetry.DependencyPostgreSQL,
+	ctx, finish := metadata.observer.Start(
+		ctx, telemetry.DependencyPostgreSQL, telemetry.OperationFindDocuments,
 	)
 	rows := append([]domain.StoredDocument(nil), metadata.store.metadata[policyNumber]...)
-	observation.Finish(ctx, telemetry.DependencyResultSuccess, nil)
+	finish(ctx, kittelemetry.OutcomeSuccess)
 	return rows, nil
 }
 
 type observedContent struct {
-	observer *telemetry.DependencyObserver
+	observer *kittelemetry.DependencyObserver
 	store    *memoryStore
 }
 
@@ -138,11 +139,11 @@ func (content observedContent) Read(
 	ctx context.Context,
 	key []byte,
 ) ([]byte, bool, error) {
-	ctx, observation := content.observer.Start(
-		ctx, telemetry.OperationFindDocuments, telemetry.DependencyObjectStore,
+	ctx, finish := content.observer.Start(
+		ctx, telemetry.DependencyObjectStore, telemetry.OperationReadDocument,
 	)
 	value, present := content.store.objects[string(key)]
-	observation.Finish(ctx, telemetry.DependencyResultSuccess, nil)
+	finish(ctx, kittelemetry.OutcomeSuccess)
 	return append([]byte(nil), value...), present, nil
 }
 
@@ -261,9 +262,9 @@ func run(traceIDValue string) error {
 			store,
 			failedRegistration,
 		)
-		if !errors.Is(generationErr, errControlledStage) {
+		if !errors.Is(generationErr, errControlledCall) {
 			return errors.Join(
-				errors.New("controlled stage failure was not preserved"),
+				errors.New("controlled dependency failure was not preserved"),
 				shutdown(),
 			)
 		}
@@ -295,7 +296,7 @@ func run(traceIDValue string) error {
 func generate(
 	ctx context.Context,
 	events *telemetry.EventObserver,
-	dependencies *telemetry.DependencyObserver,
+	dependencies *kittelemetry.DependencyObserver,
 	metadata observedMetadata,
 	store *memoryStore,
 	registration domain.PolicyRegistration,

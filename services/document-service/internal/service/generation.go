@@ -7,13 +7,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/config"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/jsreport"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/objectstore"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/postgres"
-	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/telemetry"
 )
 
 type generationRuntime interface {
@@ -27,14 +28,14 @@ type productionGeneration struct {
 	renderer     *jsreport.Client
 	uploader     *objectstore.Writer
 	pool         *pgxpool.Pool
-	poolObserver *postgres.PoolObserver
+	poolObserver *kittelemetry.PoolObserver
 }
 
 func newProductionGeneration(
 	ctx context.Context,
 	settings config.Events,
 	maximumDocumentBytes int,
-	observer *telemetry.DependencyObserver,
+	observer *kittelemetry.DependencyObserver,
 	lookup application.DocumentMetadataLookup,
 	meterProvider metric.MeterProvider,
 ) (generationRuntime, error) {

@@ -6,310 +6,193 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"testing"
-	"testing/quick"
-	"time"
 
-	"go.opentelemetry.io/otel/attribute"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
 )
 
-func TestDependencyObserver_RecordsOnlyBoundedOutcomes(t *testing.T) {
+func TestDependencyObserver_Start_RecordsBoundedCallSignals(t *testing.T) {
 	// given
-	tests := []struct {
-		name       string
-		operation  string
-		dependency string
-		result     string
-		err        error
-		want       string
-	}{
-		{
-			"postgres success",
-			OperationFindDocuments,
-			DependencyPostgreSQL,
-			DependencyResultSuccess,
-			nil,
-			"success",
-		},
-		{
-			"object fetch failed",
-			OperationFindDocuments,
-			DependencyObjectStore,
-			DependencyResultFetchFailed,
-			nil,
-			"fetch_failed",
-		},
-		{
-			"cancelled",
-			OperationGenerateDocument,
-			DependencyPostgreSQL,
-			DependencyResultSuccess,
-			context.Canceled,
-			"cancelled",
-		},
-		{
-			"deadline",
-			OperationGenerateDocument,
-			DependencyObjectStore,
-			DependencyResultSuccess,
-			context.DeadlineExceeded,
-			"deadline_exceeded",
-		},
-		{
-			"safe error",
-			"private-operation",
-			"private-dependency",
-			DependencyResultSuccess,
-			errors.New("private-error"),
-			"error",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			// given
-			var output bytes.Buffer
-			recorder := tracetest.NewSpanRecorder()
-			tracerProvider := sdktrace.NewTracerProvider(
-				sdktrace.WithSpanProcessor(recorder),
-			)
-			t.Cleanup(func() { _ = tracerProvider.Shutdown(context.Background()) })
-			observer, err := NewDependencyObserver(
-				slog.New(slog.NewJSONHandler(&output, nil)),
-				metricnoop.NewMeterProvider(),
-				tracerProvider,
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx, request := observer.Start(
-				context.Background(),
-				test.operation,
-				test.dependency,
-			)
-
-			// when
-			request.Finish(ctx, test.result, test.err)
-
-			// then
-			if !bytes.Contains(output.Bytes(), []byte(`"outcome":"`+test.want+`"`)) {
-				t.Fatalf("log = %s", output.Bytes())
-			}
-			combined := output.String()
-			for _, span := range recorder.Ended() {
-				combined += span.Name()
-				for _, item := range span.Attributes() {
-					combined += string(item.Key) + item.Value.AsString()
-				}
-			}
-			if strings.Contains(combined, "private-dependency") ||
-				strings.Contains(combined, "private-operation") ||
-				strings.Contains(combined, "private-error") {
-				t.Fatalf("unbounded value emitted: %s", combined)
-			}
-		})
-	}
-}
-
-func TestDependencyObserver_RecordsGenerationStageOnMetricsAndClientSpan(t *testing.T) {
-	// given
+	const marker = "private-call-marker"
 	reader := sdkmetric.NewManualReader()
-	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	recorder := tracetest.NewSpanRecorder()
-	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	t.Cleanup(func() {
-		_ = tracerProvider.Shutdown(context.Background())
-		_ = meterProvider.Shutdown(context.Background())
-	})
+	spans := tracetest.NewSpanRecorder()
+	var logs bytes.Buffer
 	observer, err := NewDependencyObserver(
-		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
-		meterProvider,
-		tracerProvider,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// when
-	ctx, request := observer.Start(
-		context.Background(),
-		OperationGenerateDocument,
-		DependencyJSReport,
-	)
-	request.Finish(ctx, DependencyResultSuccess, nil)
-
-	// then
-	wantAttributes := attribute.NewSet(
-		attribute.String("insurance_hub.document.dependency", DependencyJSReport),
-		attribute.String("insurance_hub.document.operation", OperationGenerateDocument),
-		attribute.String("insurance_hub.document.stage", "render"),
-		attribute.String("insurance_hub.document.outcome", DependencyResultSuccess),
-	)
-	var metrics metricdata.ResourceMetrics
-	if err := reader.Collect(context.Background(), &metrics); err != nil {
-		t.Fatal(err)
-	}
-	measurementCount := 0
-	for _, scope := range metrics.ScopeMetrics {
-		for _, measurement := range scope.Metrics {
-			switch data := measurement.Data.(type) {
-			case metricdata.Sum[int64]:
-				if measurement.Name == "insurance_hub.document.dependencies" {
-					measurementCount++
-					assertDependencyAttributes(
-						t,
-						data.DataPoints[0].Attributes,
-						wantAttributes,
-					)
-				}
-			case metricdata.Histogram[float64]:
-				if measurement.Name == "insurance_hub.document.dependency.duration" {
-					measurementCount++
-					assertDependencyAttributes(
-						t,
-						data.DataPoints[0].Attributes,
-						wantAttributes,
-					)
-				}
-			}
-		}
-	}
-	spans := recorder.Ended()
-	if measurementCount != 2 || len(spans) != 1 ||
-		spans[0].Name() != "jsreport generate_document" ||
-		spans[0].SpanKind().String() != "client" {
-		t.Fatalf("measurements = %d, spans = %+v", measurementCount, spans)
-	}
-	gotSpanAttributes := attribute.NewSet(spans[0].Attributes()...)
-	assertDependencyAttributes(t, gotSpanAttributes, wantAttributes)
-}
-
-func TestDependencyObserver_RecordsDurationInSubsecondBucket(t *testing.T) {
-	// given
-	reader := sdkmetric.NewManualReader()
-	observer, err := NewDependencyObserver(
-		slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
+		slog.New(slog.NewTextHandler(&logs, nil)),
 		sdkmetric.NewMeterProvider(
 			sdkmetric.WithReader(reader),
 			sdkmetric.WithView(metricViews()...),
 		),
-		sdktrace.NewTracerProvider(),
+		sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, request := observer.Start(
-		context.Background(),
-		OperationGenerateDocument,
-		DependencyJSReport,
-	)
-	request.started = time.Now().Add(-30 * time.Millisecond)
+	ctx := context.Background()
 
 	// when
-	request.Finish(ctx, DependencyResultSuccess, nil)
+	for _, call := range []struct{ dependency, operation, outcome string }{
+		{DependencyPostgreSQL, OperationFindDocuments, "success"},
+		{DependencyPostgreSQL, OperationFindObjectKey, "success"},
+		{DependencyPostgreSQL, OperationInsertDocument, "error"},
+		{DependencyObjectStore, OperationReadDocument, "deadline_exceeded"},
+		{DependencyObjectStore, OperationUploadDocument, "cancelled"},
+		{DependencyJSReport, OperationRenderPolicy, "success"},
+		{DependencyJSReport, OperationUploadDocument, "success"},
+		{marker, marker, marker},
+	} {
+		callCtx, finish := observer.Start(ctx, call.dependency, call.operation)
+		if !trace.SpanContextFromContext(callCtx).IsValid() {
+			t.Fatalf(
+				"%s %s: call context carries no span",
+				call.dependency,
+				call.operation,
+			)
+		}
+		finish(callCtx, call.outcome)
+	}
 
 	// then
 	var metrics metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &metrics); err != nil {
 		t.Fatal(err)
 	}
-	bound := -1.0
+	var calls []string
+	var bounds []float64
 	for _, scope := range metrics.ScopeMetrics {
 		for _, recorded := range scope.Metrics {
-			if recorded.Name != "insurance_hub.document.dependency.duration" {
+			switch recorded.Name {
+			case "insurance_hub.document.dependencies":
+				if recorded.Unit != "{request}" {
+					t.Errorf("dependency counter unit = %q", recorded.Unit)
+				}
+				for _, point := range recorded.Data.(metricdata.Sum[int64]).DataPoints {
+					var labels []string
+					for _, attr := range point.Attributes.ToSlice() {
+						labels = append(labels, attr.Value.AsString())
+					}
+					calls = append(calls, strings.Join(labels, " "))
+				}
+			case "insurance_hub.document.dependency.duration":
+				if recorded.Unit != "s" {
+					t.Errorf("dependency duration unit = %q", recorded.Unit)
+				}
+				bounds = recorded.Data.(metricdata.Histogram[float64]).DataPoints[0].Bounds
+			}
+		}
+	}
+	sort.Strings(calls)
+	want := []string{
+		"jsreport render_policy success",
+		"jsreport unknown success",
+		"object_store read_document deadline_exceeded",
+		"object_store upload_document cancelled",
+		"postgresql find_documents success",
+		"postgresql find_object_key success",
+		"postgresql insert_document error",
+		"unknown unknown unknown",
+	}
+	if fmt.Sprint(calls) != fmt.Sprint(want) {
+		t.Errorf("dependency calls =\n%v\nwant\n%v", calls, want)
+	}
+	if len(bounds) != 14 || bounds[0] != 0.005 || bounds[13] != 10 {
+		t.Errorf("dependency duration bounds = %v, want 5 ms to 10 s", bounds)
+	}
+	if got := len(spans.Ended()); got != 8 {
+		t.Fatalf("spans = %d, want 8", got)
+	}
+	if got := strings.Count(logs.String(), `msg="dependency completed"`); got != 8 {
+		t.Errorf("completion logs = %d, want 8:\n%s", got, logs.String())
+	}
+	if strings.Contains(fmt.Sprint(metrics), marker) ||
+		strings.Contains(logs.String(), marker) {
+		t.Errorf("private marker escaped into signals")
+	}
+}
+
+// E03: a JSReport render during generation is the client span "jsreport render_policy"; its
+// metrics and span name the call by dependency and operation and carry no generation stage.
+func TestDependencyObserver_RecordsRenderAsJSReportCallWithoutStage(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	spans := tracetest.NewSpanRecorder()
+	observer, err := NewDependencyObserver(
+		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+		sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	ctx, finish := observer.Start(t.Context(), DependencyJSReport, OperationRenderPolicy)
+	finish(ctx, "error")
+
+	// then
+	ended := spans.Ended()
+	if len(ended) != 1 || ended[0].Name() != "jsreport render_policy" ||
+		ended[0].SpanKind() != trace.SpanKindClient {
+		t.Fatalf("spans = %v, want one client span jsreport render_policy", ended)
+	}
+	spanAttributes := map[string]string{}
+	for _, attr := range ended[0].Attributes() {
+		spanAttributes[string(attr.Key)] = attr.Value.String()
+	}
+	if spanAttributes["insurance_hub.document.operation"] != OperationRenderPolicy ||
+		spanAttributes["error.type"] != "error" {
+		t.Errorf("span attributes = %v", spanAttributes)
+	}
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != "insurance_hub.document.dependencies" {
 				continue
 			}
-			point := recorded.Data.(metricdata.Histogram[float64]).DataPoints[0]
-			for i, count := range point.BucketCounts {
-				if count > 0 && i < len(point.Bounds) {
-					bound = point.Bounds[i]
+			for _, point := range recorded.Data.(metricdata.Sum[int64]).DataPoints {
+				operation, _ := point.Attributes.Value(
+					"insurance_hub.document.operation",
+				)
+				if operation.AsString() != OperationRenderPolicy {
+					t.Errorf(
+						"operation = %q, want %q",
+						operation.AsString(),
+						OperationRenderPolicy,
+					)
+				}
+				for _, attr := range point.Attributes.ToSlice() {
+					keys = append(keys, string(attr.Key))
 				}
 			}
 		}
 	}
-	if bound <= 0 || bound >= 1 {
-		t.Errorf(
-			"30ms dependency call bucket bound = %v, want explicit subsecond bound",
-			bound,
-		)
+	sort.Strings(keys)
+	want := []string{
+		"insurance_hub.document.dependency",
+		"insurance_hub.document.operation",
+		"insurance_hub.document.outcome",
 	}
-}
-
-func TestBoundedDependencyStage_RejectsUnexpectedCombinations(t *testing.T) {
-	// given
-	tests := []struct {
-		operation  string
-		dependency string
-		want       string
-	}{
-		{OperationFindDocuments, DependencyPostgreSQL, "lookup"},
-		{OperationFindDocuments, DependencyObjectStore, "lookup"},
-		{OperationGenerateDocument, DependencyJSReport, "render"},
-		{OperationGenerateDocument, DependencyObjectStore, "upload"},
-		{OperationGenerateDocument, DependencyPostgreSQL, "metadata"},
-		{OperationFindDocuments, DependencyJSReport, "unknown"},
-		{"private-operation", DependencyPostgreSQL, "unknown"},
-		{OperationGenerateDocument, "private-dependency", "unknown"},
+	if fmt.Sprint(keys) != fmt.Sprint(want) {
+		t.Errorf("dependency metric keys = %v, want %v", keys, want)
 	}
-
-	for _, test := range tests {
-		// when
-		got := boundedDependencyStage(
-			boundedDependencyOperation(test.operation),
-			boundedDependency(test.dependency),
-		)
-
-		// then
-		if got != test.want || strings.Contains(got, "private") {
-			t.Errorf(
-				"stage(%q, %q) = %q, want %q",
-				test.operation,
-				test.dependency,
-				got,
-				test.want,
-			)
+	for key := range spanAttributes {
+		if strings.HasSuffix(key, ".stage") {
+			t.Errorf("span carries a generation stage: %s", key)
 		}
-	}
-}
-
-func TestDependencyBounds_KeepArbitraryInputsKnownOrUnknown(t *testing.T) {
-	// given
-	knownOperation := map[string]bool{
-		OperationFindDocuments: true, OperationGenerateDocument: true, "unknown": true,
-	}
-	knownDependency := map[string]bool{
-		DependencyPostgreSQL: true, DependencyObjectStore: true, DependencyJSReport: true,
-		"unknown": true,
-	}
-	knownStage := map[string]bool{
-		"lookup": true, "render": true, "upload": true, "metadata": true, "unknown": true,
-	}
-
-	// when / then
-	err := quick.Check(func(operation, dependency string) bool {
-		gotOperation := boundedDependencyOperation(operation)
-		gotDependency := boundedDependency(dependency)
-		stage := boundedDependencyStage(gotOperation, gotDependency)
-		return knownOperation[gotOperation] && knownDependency[gotDependency] &&
-			knownStage[stage]
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func assertDependencyAttributes(t *testing.T, got, want attribute.Set) {
-	t.Helper()
-	if !got.Equals(&want) {
-		t.Fatalf("attributes = %v, want %v", got.ToSlice(), want.ToSlice())
 	}
 }
 

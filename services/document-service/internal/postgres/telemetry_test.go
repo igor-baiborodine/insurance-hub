@@ -11,6 +11,8 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 )
 
 // saturatedReaderPool never hands out a connection: every caller waits until its context ends,
@@ -87,50 +89,17 @@ func TestPoolObserver_SaturatedPoolsReportWaitsAndTimeoutsPerPool(t *testing.T) 
 	}
 }
 
-func TestPoolObserver_CallerCancellationIsNotAnAcquisitionTimeout(t *testing.T) {
-	// given
-	metrics := sdkmetric.NewManualReader()
-	observer, err := NewPoolObserver(
-		unreachablePool(t),
-		sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics)),
-		ReaderPoolName,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = observer.Close() })
-	reader, err := newReader(saturatedReaderPool{}, time.Second, time.Second, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader.poolObserver = observer
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-
-	// when the caller's own deadline ends the wait
-	_, err = reader.FindByPolicyNumber(ctx, "SYN-POLICY")
-
-	// then
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want the caller's deadline", err)
-	}
-	got := collectPoolMetrics(t, metrics)
-	if got["timeouts document-reader"] != 0 || got["waits document-reader"] != 1 {
-		t.Errorf("pool signals = %v, want one wait and no timeout", got)
-	}
-}
-
 func TestNewPoolObserver_RejectsMissingDependenciesAndUnknownPools(t *testing.T) {
 	// given
 	stat := unreachablePool(t)
 	provider := metricnoop.NewMeterProvider()
 
 	// when / then
-	for name, build := range map[string]func() (*PoolObserver, error){
-		"pool":     func() (*PoolObserver, error) { return NewPoolObserver(nil, provider, ReaderPoolName) },
-		"meter":    func() (*PoolObserver, error) { return NewPoolObserver(stat, nil, ReaderPoolName) },
-		"unknown":  func() (*PoolObserver, error) { return NewPoolObserver(stat, provider, "other") },
-		"no label": func() (*PoolObserver, error) { return NewPoolObserver(stat, provider, "") },
+	for name, build := range map[string]func() (*kittelemetry.PoolObserver, error){
+		"pool":     func() (*kittelemetry.PoolObserver, error) { return NewPoolObserver(nil, provider, ReaderPoolName) },
+		"meter":    func() (*kittelemetry.PoolObserver, error) { return NewPoolObserver(stat, nil, ReaderPoolName) },
+		"unknown":  func() (*kittelemetry.PoolObserver, error) { return NewPoolObserver(stat, provider, "other") },
+		"no label": func() (*kittelemetry.PoolObserver, error) { return NewPoolObserver(stat, provider, "") },
 	} {
 		if observer, err := build(); err == nil || observer != nil {
 			t.Errorf("%s: observer = %v, err = %v", name, observer, err)

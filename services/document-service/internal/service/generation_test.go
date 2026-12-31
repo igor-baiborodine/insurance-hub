@@ -6,8 +6,9 @@ import (
 
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/config"
-	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/telemetry"
 )
 
 func TestNewProductionGeneration_RequiresDependencyObserverAndLookup(t *testing.T) {
@@ -17,7 +18,7 @@ func TestNewProductionGeneration_RequiresDependencyObserverAndLookup(t *testing.
 		metricnoop.NewMeterProvider(),
 	)
 	missingLookup, lookupErr := newProductionGeneration(
-		context.Background(), config.Events{}, 1, &telemetry.DependencyObserver{}, nil,
+		context.Background(), config.Events{}, 1, &kittelemetry.DependencyObserver{}, nil,
 		metricnoop.NewMeterProvider(),
 	)
 

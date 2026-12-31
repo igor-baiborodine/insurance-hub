@@ -38,7 +38,7 @@ func TestNewServer_UsesGeneratedValidationAndInstrumentedRPC(t *testing.T) {
 		propagation.TraceContext{},
 		Settings{
 			RequestTimeout: time.Second, MaxReceiveBytes: 1024, MaxSendBytes: 1024,
-			MaximumResponseBytes: 1024, Observer: observer, MeterProvider: meter,
+			MaximumResponseBytes: 1024, Observer: observer,
 		},
 		FindDocuments(func(
 			_ context.Context,

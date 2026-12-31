@@ -4,33 +4,54 @@ groups:
   rules:
   - alert: DocumentServiceErrorRate
     annotations:
-      description: "More than 10% of at least 20 Document requests failed unexpectedly in five minutes."
+      description: "More than 5% of at least 20 Document requests failed unexpectedly in five minutes."
       runbook_action: "Split failures by transport and status, inspect safe logs and traces, then inspect PostgreSQL and object-store lookup dependencies."
       summary: "Document error rate exceeds the accepted warning threshold"
     expr: >-
-      sum(rate(insurance_hub_document_requests_total{service_name="document-service",insurance_hub_document_outcome=~"internal_error|deadline_exceeded"}[5m])) / clamp_min(sum(rate(insurance_hub_document_requests_total{service_name="document-service"}[5m])), 0.000001) > 0.1 and sum(increase(insurance_hub_document_requests_total{service_name="document-service"}[5m])) >= 20
+      sum(rate(insurance_hub_document_requests_total{service_name="document-service",insurance_hub_document_transport="grpc",insurance_hub_document_outcome=~"internal_error|deadline_exceeded"}[5m])) / clamp_min(sum(rate(insurance_hub_document_requests_total{service_name="document-service",insurance_hub_document_transport="grpc"}[5m])), 0.000001) > 0.05 and sum(increase(insurance_hub_document_requests_total{service_name="document-service",insurance_hub_document_transport="grpc"}[5m])) >= 20
     for: 2m
     labels:
       service: document-service
       severity: warning
   - alert: DocumentHighLatency
     annotations:
-      description: "Aggregate Document request p95 exceeded 250ms with at least 20 requests in five minutes."
+      description: "Document request p95 exceeded 500ms with at least 20 requests in five minutes."
       runbook_action: "Split latency by transport, correlate PostgreSQL and object-store duration, and inspect a representative trace."
       summary: "Document request latency exceeds the accepted warning threshold"
     expr: >-
-      histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name="document-service"}[5m]))) > 0.25 and sum(increase(insurance_hub_document_requests_total{service_name="document-service"}[5m])) >= 20
+      histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name="document-service",insurance_hub_document_transport="grpc"}[5m]))) > 0.5 and sum(increase(insurance_hub_document_requests_total{service_name="document-service",insurance_hub_document_transport="grpc"}[5m])) >= 20
     for: 5m
+    labels:
+      service: document-service
+      severity: warning
+  - alert: DocumentDatabasePoolPressure
+    annotations:
+      description: "Used connections of a Document database pool exceeded 80% of its configured maximum."
+      runbook_action: "Identify the pool, check its wait time, timeouts, slow database operations, and PostgreSQL capacity; do not raise the pool limit without review."
+      summary: "A Document database pool usage exceeds 80 percent"
+    expr: >-
+      sum by (db_client_connection_pool_name) (db_client_connection_count{service_name="document-service",db_client_connection_state="used"}) / clamp_min(sum by (db_client_connection_pool_name) (db_client_connection_max{service_name="document-service"}), 1) > 0.8
+    for: 5m
+    labels:
+      service: document-service
+      severity: warning
+  - alert: DocumentDatabasePoolTimeouts
+    annotations:
+      description: "At least one Document database connection acquisition timed out in five minutes."
+      runbook_action: "Identify the pool, correlate the timeout with pool pressure and database latency, then verify lookups, generation, and PostgreSQL availability."
+      summary: "A Document database pool acquisition timed out"
+    expr: >-
+      sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name="document-service"}[5m])) > 0
     labels:
       service: document-service
       severity: warning
   - alert: DocumentGenerationStageFailure
     annotations:
-      description: "At least one render, upload, or metadata stage ended in a bounded non-success outcome during the last five minutes."
-      runbook_action: "Identify the fixed stage and dependency, inspect its correlated trace, and preserve orphan-risk evidence before retry."
-      summary: "A Document generation stage failed"
+      description: "At least one render, upload, or metadata call of document generation failed or timed out during the last five minutes."
+      runbook_action: "Identify the failed dependency and operation, inspect its correlated trace, and preserve orphan-risk evidence before retry."
+      summary: "A Document generation call failed"
     expr: >-
-      sum by (insurance_hub_document_stage, insurance_hub_document_dependency, insurance_hub_document_outcome) (increase(insurance_hub_document_dependencies_total{service_name="document-service",insurance_hub_document_operation="generate_document",insurance_hub_document_stage=~"render|upload|metadata",insurance_hub_document_outcome!="success"}[5m])) > 0
+      sum by (insurance_hub_document_dependency, insurance_hub_document_operation) (increase(insurance_hub_document_dependencies_total{service_name="document-service",insurance_hub_document_operation=~"render_policy|upload_document|find_object_key|insert_document",insurance_hub_document_outcome=~"error|deadline_exceeded"}[5m])) > 0
     labels:
       service: document-service
       severity: warning
@@ -68,33 +89,22 @@ groups:
       severity: warning
   - alert: DocumentEventFailure
     annotations:
-      description: "The enabled registration worker completed at least one malformed, error, or cancelled event during the last five minutes."
-      runbook_action: "Inspect the bounded registration outcome, failing stage, and Kafka readiness without exposing event values."
+      description: "The enabled registration worker completed at least one malformed, exhausted, or error event during the last five minutes."
+      runbook_action: "Inspect the bounded registration outcome, the failed generation call, and Kafka readiness without exposing event values."
       summary: "A Document registration event failed"
     expr: >-
-      sum by (insurance_hub_document_event_type) (increase(insurance_hub_document_events_total{service_name="document-service",insurance_hub_document_outcome=~"malformed|exhausted|error|cancelled"}[5m])) > 0 and on (insurance_hub_document_event_type) max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_enabled{service_name="document-service"}) == 1
+      sum by (insurance_hub_document_event_type) (increase(insurance_hub_document_events_total{service_name="document-service",insurance_hub_document_outcome=~"malformed|exhausted|error"}[5m])) > 0 and on (insurance_hub_document_event_type) max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_enabled{service_name="document-service"}) == 1
     labels:
       service: document-service
       severity: warning
   - alert: DocumentEventStalled
     annotations:
       description: "The enabled registration worker has held one synchronous record for more than 30 seconds."
-      runbook_action: "Inspect render, upload, metadata, and Kafka readiness with a correlated trace; preserve offset and orphan-risk evidence before restart."
+      runbook_action: "Inspect the render, upload, and metadata calls and Kafka readiness with a correlated trace; preserve offset and orphan-risk evidence before restart."
       summary: "The Document registration worker appears stalled"
     expr: >-
       max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_in_flight_age_seconds{service_name="document-service"}) > 30 and on (insurance_hub_document_event_type) max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_enabled{service_name="document-service"}) == 1
     for: 2m
-    labels:
-      service: document-service
-      severity: warning
-  - alert: DocumentEventWorkerFailed
-    annotations:
-      description: "The enabled registration worker failed gauge has remained set for one minute."
-      runbook_action: "Inspect the last bounded worker outcome and stage diagnostics; distinguish failed from disabled and healthy idle."
-      summary: "The Document registration worker reports a failed state"
-    expr: >-
-      max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_failed{service_name="document-service"}) == 1 and on (insurance_hub_document_event_type) max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_enabled{service_name="document-service"}) == 1
-    for: 1m
     labels:
       service: document-service
       severity: warning
@@ -114,7 +124,7 @@ groups:
       runbook_action: "Inspect lookup and generation load, runtime memory, throttling, Pod events, and rollout identity."
       summary: "Document resource use exceeds the accepted warning budget"
     expr: >-
-      sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-document-api-.*",pod!~"qa-document-api-legacy-.*",container="document-api"}) > 214748364.8 or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-document-api-.*",pod!~"qa-document-api-legacy-.*",container="document-api"}[5m])) > 0.24
+      sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-document-api-.*",container="document-api"}) > 214748364.8 or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-document-api-.*",container="document-api"}[5m])) > 0.24
     for: 5m
     labels:
       service: document-service
@@ -168,7 +178,7 @@ groups:
       runbook_action: "Inspect prior state, safe logs, Pod events, resource pressure, and rollout identity before rollback."
       summary: "Document restarted unexpectedly"
     expr: >-
-      sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-document-api-.*",pod!~"qa-document-api-legacy-.*",container="document-api"}[15m])) > 0
+      sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-document-api-.*",container="document-api"}[15m])) > 0
     labels:
       service: document-service
       severity: warning

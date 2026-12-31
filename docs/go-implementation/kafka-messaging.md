@@ -350,7 +350,7 @@ Each consumer emits the same bounded event signals, named after its service
 - `events` and `event.duration`, by event type and outcome;
 - `event.commit.failures`, by event type;
 - `event.worker.enabled` and `event.worker.in_flight_age`, which show an idle, disabled or stalled
-  worker. Document also reports `event.worker.failed`.
+  worker.
 
 The commit-failure counter records a zero for each event type when the service starts, so the
 commit-failure alert, which fires on any increase within five minutes, detects the first failed

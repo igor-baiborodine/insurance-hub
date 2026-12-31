@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/domain"
 )
@@ -23,7 +25,7 @@ var hasObjectKeySQL string
 // Reader implements the application metadata port over the process-owned pool.
 type Reader struct {
 	pool                 readerPool
-	poolObserver         *PoolObserver
+	poolObserver         *kittelemetry.PoolObserver
 	acquireTimeout       time.Duration
 	queryTimeout         time.Duration
 	maximumDocumentBytes int
@@ -55,7 +57,7 @@ var (
 // optional; without it the reader records no pool telemetry.
 func NewReader(
 	pool *pgxpool.Pool,
-	poolObserver *PoolObserver,
+	poolObserver *kittelemetry.PoolObserver,
 	acquireTimeout time.Duration,
 	queryTimeout time.Duration,
 	maximumDocumentBytes int,
@@ -199,7 +201,7 @@ func (reader *Reader) acquire(ctx context.Context) (readerConnection, error) {
 	defer cancel()
 	started := time.Now()
 	connection, err := reader.pool.Acquire(acquireCtx)
-	reader.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	reader.poolObserver.RecordAcquire(ctx, acquireCtx, time.Since(started), err)
 	if err != nil {
 		return nil, classifyContext("acquire connection", acquireCtx, err)
 	}
