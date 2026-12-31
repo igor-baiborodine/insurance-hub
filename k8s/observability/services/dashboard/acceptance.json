@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "evidence": {
-    "source": "issue-291 controlled local qualification and accepted Policy Search pilot operating limits",
+    "source": "controlled local qualification and accepted Policy Search pilot operating limits",
     "source_revision": "a1a80a26b27ae9649c7fba5b15790e91cf7301b1",
     "decision_sha256": "c268c84fdd01d02fa57e443cc984dcc7e899e0c369a21b605f8f833948da927e",
     "query_report_sha256": "96737b8e774792d4ae2544d4805eaa8db8526318536d8c7117d34a836eab39d3",
