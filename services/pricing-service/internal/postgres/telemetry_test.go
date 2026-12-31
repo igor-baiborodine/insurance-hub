@@ -17,8 +17,6 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/application"
 )
 
-const privateMarker = "PRIVATE-MARKER-415"
-
 // recordingCalls keeps each finished call as dependency/operation/outcome.
 type recordingCalls struct{ finished []string }
 
@@ -161,43 +159,6 @@ func TestPoolObserver_ReportsPoolStateUntilClosed(t *testing.T) {
 	}
 }
 
-func TestPoolObserver_CountsOnlyAcquisitionBoundTimeouts(t *testing.T) {
-	// given
-	signals := newObservedSignals(t)
-	observer, err := NewPoolObserver(lazyPool(t, silentListener(t)), signals.meterProvider)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = observer.Close() })
-	expired, cancelExpired := context.WithTimeout(context.Background(), 0)
-	defer cancelExpired()
-	cancelled, cancelParent := context.WithCancel(context.Background())
-	cancelParent()
-	callerBound, cancelCallerBound := context.WithTimeout(cancelled, time.Second)
-	defer cancelCallerBound()
-
-	// when the bound expires, the caller cancels, and an acquisition succeeds
-	observer.recordAcquire(
-		context.Background(),
-		expired,
-		time.Millisecond,
-		context.DeadlineExceeded,
-	)
-	observer.recordAcquire(cancelled, callerBound, time.Millisecond, context.Canceled)
-	observer.recordAcquire(context.Background(), context.Background(), time.Millisecond, nil)
-
-	// then only the expired bound is an acquisition timeout, and every wait is recorded
-	measurements := signals.collect(t)
-	timeouts := measurements["db.client.connection.timeouts"].Data.(metricdata.Sum[int64]).DataPoints
-	if len(timeouts) != 1 || timeouts[0].Value != 1 {
-		t.Errorf("acquisition timeouts = %v, want 1", timeouts)
-	}
-	waits := measurements["db.client.connection.wait_time"].Data.(metricdata.Histogram[float64]).DataPoints
-	if len(waits) != 1 || waits[0].Count != 3 {
-		t.Errorf("acquisition waits = %v, want 3", waits)
-	}
-}
-
 func TestReader_GetTariff_RecordsAcquireTimeoutAsDeadlineExceededCall(t *testing.T) {
 	// given
 	signals := newObservedSignals(t)
@@ -256,41 +217,6 @@ func TestReader_GetTariff_RecordsFailedReadsAsPostgreSQLCalls(t *testing.T) {
 	}
 }
 
-func TestCallOutcome_ClassifiesContextAndErrors(t *testing.T) {
-	// given
-	acquireDeadline := readerFailure{
-		operation: "acquire connection",
-		cause:     context.DeadlineExceeded,
-	}
-	refusedConnection := readerFailure{
-		operation: "acquire connection",
-		cause:     errors.New(privateMarker),
-	}
-	for _, test := range []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"success", nil, "success"},
-		{"invalid tariff", application.ErrTariffInvalid, "error"},
-		{"ambiguous tariff", application.ErrTariffAmbiguous, "error"},
-		{"refused connection", refusedConnection, "error"},
-		{"acquire timeout", acquireDeadline, "deadline_exceeded"},
-		{"cancelled request", context.Canceled, "cancelled"},
-		{"expired request", context.DeadlineExceeded, "deadline_exceeded"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			// when
-			got := callOutcome(test.err)
-
-			// then
-			if got != test.want {
-				t.Errorf("callOutcome(%v) = %s, want %s", test.err, got, test.want)
-			}
-		})
-	}
-}
-
 func TestSelectTariff_PreservesInvalidBeforeAmbiguousPrecedence(t *testing.T) {
 	// given
 	base := []byte(`[{"position":1,"coverCode":"C1","condition":null,"formula":"10"}]`)
@@ -335,9 +261,5 @@ func TestNewPoolObserver_RejectsMissingDependencies(t *testing.T) {
 	}
 	if _, err := NewPoolObserver(lazyPool(t, "127.0.0.1:1"), nil); err == nil {
 		t.Error("missing meter provider was accepted")
-	}
-	var observer *PoolObserver
-	if err := observer.Close(); err != nil {
-		t.Errorf("nil observer close = %v", err)
 	}
 }

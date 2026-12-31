@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/domain"
 )
@@ -18,7 +20,7 @@ type Reader struct {
 	acquireTimeout time.Duration
 	queryTimeout   time.Duration
 	calls          CallObserver
-	poolObserver   *PoolObserver
+	poolObserver   *kittelemetry.PoolObserver
 }
 
 var _ application.TariffReader = (*Reader)(nil)
@@ -34,7 +36,7 @@ func (reader *Reader) GetTariff(
 	code string,
 ) (tariff domain.Tariff, found bool, resultErr error) {
 	ctx, finish := reader.observe(ctx, "get_tariff")
-	defer func() { finish(ctx, callOutcome(resultErr)) }()
+	defer func() { finish(ctx, kittelemetry.ErrorOutcome(resultErr)) }()
 	connection, err := reader.acquire(ctx)
 	if err != nil {
 		return domain.Tariff{}, false, err
@@ -107,7 +109,7 @@ func (reader *Reader) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	defer cancel()
 	started := time.Now()
 	connection, err := reader.pool.Acquire(acquireCtx)
-	reader.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	reader.poolObserver.RecordAcquire(ctx, acquireCtx, time.Since(started), err)
 	if err != nil {
 		return nil, classifyReaderFailure(ctx, "acquire connection", err)
 	}

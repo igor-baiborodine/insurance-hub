@@ -35,14 +35,9 @@
       },
       "targets": [
         {
-          "expr": "sum by (service_implementation) (rate(insurance_hub_pricing_requests_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_transport=\"grpc\"}[$__rate_interval]))",
-          "legendFormat": "quotes {{service_implementation}}",
-          "refId": "A"
-        },
-        {
           "expr": "sum by (insurance_hub_pricing_operation, insurance_hub_pricing_transport, service_implementation) (rate(insurance_hub_pricing_requests_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
           "legendFormat": "{{insurance_hub_pricing_operation}} {{insurance_hub_pricing_transport}} {{service_implementation}}",
-          "refId": "B"
+          "refId": "A"
         }
       ],
       "title": "Request rate",
@@ -187,8 +182,8 @@
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=\"pricing-reader\"}[$__rate_interval])))",
-          "legendFormat": "pool wait p95",
+          "expr": "histogram_quantile(0.95, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "legendFormat": "{{db_client_connection_pool_name}} pool wait p95",
           "refId": "C"
         }
       ],
@@ -216,23 +211,23 @@
       "id": 6,
       "targets": [
         {
-          "expr": "sum(db_client_connection_count{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"used\"})",
-          "legendFormat": "used",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"used\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} used",
           "refId": "A"
         },
         {
-          "expr": "sum(db_client_connection_count{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"idle\"})",
-          "legendFormat": "idle",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"idle\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} idle",
           "refId": "B"
         },
         {
-          "expr": "sum(db_client_connection_max{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})",
-          "legendFormat": "maximum",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_max{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})",
+          "legendFormat": "{{db_client_connection_pool_name}} maximum",
           "refId": "C"
         },
         {
-          "expr": "sum(increase(db_client_connection_timeouts_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
-          "legendFormat": "timeouts",
+          "expr": "sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
+          "legendFormat": "{{db_client_connection_pool_name}} timeouts",
           "refId": "D"
         }
       ],
@@ -341,7 +336,7 @@
           "refId": "B"
         },
         {
-          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-pricing-api-.*\",pod!~\"qa-pricing-api-legacy-.*\",condition=\"true\"})",
+          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-pricing-api-.*\",condition=\"true\"})",
           "legendFormat": "ready",
           "refId": "C"
         },
@@ -349,6 +344,11 @@
           "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-pricing-api-.*\",container=\"pricing-api\"}[$__rate_interval]))",
           "legendFormat": "restarts",
           "refId": "D"
+        },
+        {
+          "expr": "min(insurance_hub_pricing_dependency_ready{service_name=\"pricing-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_pricing_dependency=\"gateway\"})",
+          "legendFormat": "gateway ready",
+          "refId": "E"
         }
       ],
       "title": "Readiness and restarts",
@@ -505,7 +505,7 @@
       },
       "id": 13,
       "options": {
-        "content": "Use `trace_id` from a Pricing completion log to open the matching Tempo trace through the `postgresql get_tariff` client span. A gateway quote is one HTTP and one gRPC observation; the quotes series counts each quote once. HTTP 503 with an `error` PostgreSQL call outcome means PostgreSQL refused or failed the connection or read; HTTP 504 with `deadline_exceeded` and pool timeouts means a hung database or pool exhaustion. Legitimate idle time has zero request rate with a present Go runtime sample; an available deployment without that sample is missing telemetry.",
+        "content": "Use `trace_id` from a Pricing completion log to open the matching Tempo trace through the `postgresql get_tariff` client span. A gateway quote is one HTTP and one gRPC observation; the error-rate and latency panels count the gRPC observation, so each quote counts once. HTTP 503 with an `error` PostgreSQL call outcome means PostgreSQL refused or failed the connection or read; HTTP 504 with `deadline_exceeded` and pool timeouts means a hung database or pool exhaustion. Legitimate idle time has zero request rate with a present Go runtime sample; an available deployment without that sample is missing telemetry.",
         "mode": "markdown"
       },
       "title": "Investigation workflow",

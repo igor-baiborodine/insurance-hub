@@ -529,8 +529,8 @@ func testSettings(t *testing.T, timeout time.Duration, maxBody int) Settings {
 	}
 	return Settings{
 		RequestTimeout: timeout, MaxBodyBytes: maxBody,
-		TracerProvider: noop.NewTracerProvider(), MeterProvider: meter,
-		Propagator: propagation.TraceContext{}, Observer: observer,
+		TracerProvider: noop.NewTracerProvider(),
+		Propagator:     propagation.TraceContext{}, Observer: observer,
 	}
 }
 
