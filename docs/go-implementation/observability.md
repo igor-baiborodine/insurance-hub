@@ -436,8 +436,9 @@ These differences remain and are explained:
   tooling is consolidated separately from the signals; until then, the Policy and Payment runbooks
   verify QA with bounded queries.
 - **Policy declares only `postgresql` as a dependency capability.** The monitoring-record check
-  accepts only `elasticsearch`, `jsreport`, `object_store` and `postgresql`, so `PolicyKafkaNotReady`
-  is filed under the events worker and `PolicyUpstreamRPCFailure` under `common`.
+  accepts only `elasticsearch`, `jsreport`, `object_store` and `postgresql`, so
+  `PolicyKafkaNotReady` is filed under the events worker and `PolicyUpstreamRPCFailure` under
+  `common`.
 - **Payment's statement worker gauges carry no label**, because there is one statement worker and
   no event type.
 
