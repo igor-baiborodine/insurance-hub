@@ -123,18 +123,30 @@ func TestRequestObserver_RecordsBoundedHTTPSignals(t *testing.T) {
 	for index, test := range testCases {
 		entry := entries[index]
 		assertCompletionFields(t, entry, "http", test.operation, test.outcome, test.level)
-		if entry["route"] != test.route ||
-			entry["http_status_code"] != float64(test.status) {
-			t.Errorf(
-				"log %d route/status = (%v, %v)",
-				index,
-				entry["route"],
-				entry["http_status_code"],
-			)
+		if _, found := entry["route"]; found {
+			t.Errorf("log %d carries the route: %v", index, entry)
+		}
+		if entry["http_status_code"] != float64(test.status) {
+			t.Errorf("log %d status = %v", index, entry["http_status_code"])
 		}
 	}
 	assertRequestMetrics(t, reader, len(testCases), "http.response.status_code")
-	assertRequestSpans(t, spans.recorder.Ended(), len(testCases))
+	ended := spans.recorder.Ended()
+	assertRequestSpans(t, ended, len(testCases))
+	// The selected route names its path template as http.route on the server span only.
+	for index, test := range testCases {
+		attrs := attribute.NewSet(ended[index].Attributes()...)
+		route, found := attrs.Value("http.route")
+		if test.route == "GET /policies" && route.AsString() != "/policies" {
+			t.Errorf("span %d http.route = %q, want /policies", index, route.AsString())
+		}
+		if test.route != "GET /policies" && found {
+			t.Errorf("span %d carries http.route %q", index, route.AsString())
+		}
+		if _, found := attrs.Value("insurance_hub.policy_search.route"); found {
+			t.Errorf("span %d carries the service route attribute: %v", index, attrs)
+		}
+	}
 }
 
 type requestObserverSpans struct {
@@ -249,6 +261,12 @@ func assertRequestMetrics(
 
 func assertMetricDimensions(t *testing.T, attributes attribute.Set, statusKey attribute.Key) {
 	t.Helper()
+	if attributes.Len() != 4 {
+		t.Errorf(
+			"metric dimensions = %v, want operation, transport, outcome and status",
+			attributes,
+		)
+	}
 	for _, key := range []attribute.Key{
 		"insurance_hub.policy_search.operation",
 		"insurance_hub.policy_search.transport",

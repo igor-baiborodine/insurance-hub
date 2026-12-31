@@ -12,12 +12,14 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/config"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/telemetry"
 )
 
-func projectionObserver(t *testing.T) *telemetry.DependencyObserver {
+func projectionObserver(t *testing.T) *kittelemetry.DependencyObserver {
 	t.Helper()
 	observer, err := telemetry.NewDependencyObserver(
 		slog.Default(), metricnoop.NewMeterProvider(), tracenoop.NewTracerProvider(),

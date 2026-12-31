@@ -11,6 +11,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 )
 
 // EventObserver records bounded event outcomes without event bodies or policy identities.
@@ -31,6 +33,12 @@ type eventWorkerState struct {
 }
 
 var eventTypes = [...]string{"registered", "terminated"}
+
+// eventSpanNames names each consumer span after the event it handles.
+var eventSpanNames = map[string]string{
+	"registered": "Kafka policy registration",
+	"terminated": "Kafka policy termination",
+}
 
 func NewEventObserver(
 	logger *slog.Logger,
@@ -55,7 +63,7 @@ func newEventObserver(
 			"create event observer: logger, providers and clock are required",
 		)
 	}
-	meter := meterProvider.Meter("insurance-hub/service")
+	meter := meterProvider.Meter(kittelemetry.ServiceScope)
 	events, err := meter.Int64Counter(
 		"insurance_hub.policy_search.events",
 		metric.WithUnit("{event}"),
@@ -101,7 +109,7 @@ func newEventObserver(
 	}
 	observer := &EventObserver{
 		logger:       logger,
-		tracer:       tracerProvider.Tracer("insurance-hub/service"),
+		tracer:       tracerProvider.Tracer(kittelemetry.ServiceScope),
 		events:       events,
 		duration:     duration,
 		commitErrors: commitErrors,
@@ -157,13 +165,18 @@ func (observer *EventObserver) Start(
 	ctx context.Context,
 	eventType string,
 ) (context.Context, *EventObservation) {
+	eventType = boundedEventType(eventType)
 	worker := observer.workers[eventType]
 	if worker != nil && worker.enabled {
 		worker.started.Store(observer.now().UnixNano())
 	}
+	spanName, known := eventSpanNames[eventType]
+	if !known {
+		spanName = "Kafka policy event"
+	}
 	ctx, span := observer.tracer.Start(
 		ctx,
-		"Kafka policy event",
+		spanName,
 		trace.WithSpanKind(trace.SpanKindConsumer),
 	)
 	return ctx, &EventObservation{
@@ -176,6 +189,7 @@ func (observation *EventObservation) Finish(ctx context.Context, outcome string,
 	if observation.worker != nil {
 		defer observation.worker.started.Store(0)
 	}
+	outcome = boundedEventOutcome(outcome)
 	attrs := []attribute.KeyValue{
 		attribute.String("insurance_hub.policy_search.event.type", observation.eventType),
 		attribute.String("insurance_hub.policy_search.outcome", outcome),
@@ -186,7 +200,7 @@ func (observation *EventObservation) Finish(ctx context.Context, outcome string,
 	}
 	observation.span.SetAttributes(attrs...)
 	observation.span.End()
-	elapsed := time.Since(observation.started)
+	elapsed := observation.observer.now().Sub(observation.started)
 	observation.observer.events.Add(ctx, 1, metric.WithAttributes(attrs...))
 	observation.observer.duration.Record(
 		ctx,
@@ -209,9 +223,7 @@ func (observation *EventObservation) Finish(ctx context.Context, outcome string,
 
 // RecordCommitFailure records one fixed offset commit failure without broker details.
 func (observer *EventObserver) RecordCommitFailure(ctx context.Context, eventType string) {
-	if _, known := observer.workers[eventType]; !known {
-		eventType = "unknown"
-	}
+	eventType = boundedEventType(eventType)
 	observer.commitErrors.Add(ctx, 1, metric.WithAttributes(attribute.String(
 		"insurance_hub.policy_search.event.type",
 		eventType,
@@ -221,4 +233,20 @@ func (observer *EventObserver) RecordCommitFailure(ctx context.Context, eventTyp
 		"policy event offset commit failed",
 		slog.String("event_type", eventType),
 	)
+}
+
+func boundedEventType(eventType string) string {
+	if _, known := eventSpanNames[eventType]; known {
+		return eventType
+	}
+	return "unknown"
+}
+
+func boundedEventOutcome(outcome string) string {
+	switch outcome {
+	case "success", "malformed", "exhausted", "error", "cancelled":
+		return outcome
+	default:
+		return "error"
+	}
 }

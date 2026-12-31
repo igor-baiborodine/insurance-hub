@@ -46,30 +46,30 @@
   },
   "rules": {
     "PolicySearchServiceErrorRate": {
-      "threshold": 0.1,
+      "threshold": 0.05,
       "comparison": ">",
       "window": "5m",
       "for": "2m",
       "minimum_requests": 20,
       "severity": "warning",
-      "just_below": 0.1,
-      "just_above": 0.11,
+      "just_below": 0.05,
+      "just_above": 0.06,
       "suppression": "Fewer than 20 requests or only success/invalid_request outcomes.",
-      "recovery": "The five-minute unexpected-error ratio returns to 10% or lower.",
+      "recovery": "The five-minute unexpected-error ratio returns to 5% or lower.",
       "response": "Split failures by transport and status, inspect safe logs/traces, and verify Elasticsearch before rollback."
     },
     "PolicySearchHighLatency": {
-      "threshold_seconds": 0.25,
+      "threshold_seconds": 0.5,
       "quantile": 0.95,
       "comparison": ">",
       "window": "5m",
       "for": "5m",
       "minimum_requests": 20,
       "severity": "warning",
-      "just_below_seconds": 0.25,
-      "just_above_seconds": 0.3,
+      "just_below_seconds": 0.5,
+      "just_above_seconds": 0.6,
       "suppression": "Fewer than 20 requests.",
-      "recovery": "The five-minute request p95 returns to 250ms or lower.",
+      "recovery": "The five-minute request p95 returns to 500ms or lower.",
       "response": "Split latency by transport and inspect Elasticsearch duration and a representative trace."
     },
     "PolicySearchElasticsearchFailure": {
@@ -109,17 +109,17 @@
       "response": "Check the Elasticsearch cluster, the reader and writer credentials and TLS; worker readiness is stale until recovery."
     },
     "PolicySearchEventFailure": {
-      "threshold": 0.1,
+      "threshold": 0,
       "comparison": ">",
       "window": "5m",
-      "for": "2m",
-      "minimum_events": 10,
+      "for": null,
+      "minimum_events": 1,
       "severity": "warning",
-      "just_below": 0.1,
-      "just_above": 0.11,
-      "suppression": "Fewer than 10 completed events, healthy idle or disabled workers.",
-      "recovery": "The five-minute error/malformed/cancelled ratio returns to 10% or lower.",
-      "response": "Split registered and terminated outcomes, inspect safe worker logs and verify writer readiness."
+      "just_below": 0,
+      "just_above": 1,
+      "suppression": "The worker of that event type is disabled or no malformed/exhausted/error event completed in five minutes; cancelled events are redelivered and are not failures.",
+      "recovery": "The last failed event of that type ages out of the five-minute window.",
+      "response": "Inspect the bounded outcome of that event type, the failed Elasticsearch replace call, and writer and Kafka readiness without exposing event values."
     },
     "PolicySearchEventStalled": {
       "threshold_seconds": 30,

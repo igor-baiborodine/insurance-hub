@@ -4,26 +4,26 @@ groups:
     rules:
       - alert: PolicySearchServiceErrorRate
         annotations:
-          description: More than 10% of at least 20 Policy Search requests failed unexpectedly in five minutes.
+          description: More than 5% of at least 20 Policy Search requests failed unexpectedly in five minutes.
           runbook_action: Split failures by transport and status, inspect safe logs and traces, and verify Elasticsearch before rollback.
-          summary: Policy Search error rate exceeds the pilot threshold
+          summary: Policy Search error rate exceeds the accepted warning threshold
         expr: >-
-          sum(rate(insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_outcome=~"internal_error|deadline_exceeded"}[5m]))
-          / clamp_min(sum(rate(insurance_hub_policy_search_requests_total{service_name="policy-search-service"}[5m])), 0.000001) > 0.1
-          and sum(increase(insurance_hub_policy_search_requests_total{service_name="policy-search-service"}[5m])) >= 20
+          sum(rate(insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",insurance_hub_policy_search_outcome=~"internal_error|deadline_exceeded"}[5m]))
+          / clamp_min(sum(rate(insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc"}[5m])), 0.000001) > 0.05
+          and sum(increase(insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc"}[5m])) >= 20
         for: 2m
         labels:
           service: policy-search-service
           severity: warning
       - alert: PolicySearchHighLatency
         annotations:
-          description: Aggregate Policy Search request p95 exceeded 250ms with at least 20 requests in five minutes.
+          description: Policy Search request p95 exceeded 500ms with at least 20 requests in five minutes.
           runbook_action: Split latency by transport, then inspect Elasticsearch duration and a representative slow trace.
-          summary: Policy Search request latency exceeds the pilot threshold
+          summary: Policy Search request latency exceeds the accepted warning threshold
         expr: |-
           histogram_quantile(0.95,
-            sum by (le) (rate(insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service"}[5m]))) > 0.25
-          and sum(increase(insurance_hub_policy_search_requests_total{service_name="policy-search-service"}[5m])) >= 20
+            sum by (le) (rate(insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc"}[5m]))) > 0.5
+          and sum(increase(insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc"}[5m])) >= 20
         for: 5m
         labels:
           service: policy-search-service
@@ -67,15 +67,13 @@ groups:
           severity: warning
       - alert: PolicySearchEventFailure
         annotations:
-          description: More than 10% of at least 10 completed events failed while event workers were enabled.
-          runbook_action: Split registered and terminated outcomes, inspect safe worker logs, and verify writer readiness.
-          summary: Policy Search event failure rate exceeds the pilot threshold
+          description: An enabled registered or terminated worker completed at least one malformed, exhausted, or error event during the last five minutes.
+          runbook_action: Inspect the bounded outcome of that event type, the failed Elasticsearch replace call, and writer and Kafka readiness without exposing event values.
+          summary: A Policy Search event failed
         expr: >-
-          sum(rate(insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_outcome=~"malformed|exhausted|error|cancelled"}[5m]))
-          / clamp_min(sum(rate(insurance_hub_policy_search_events_total{service_name="policy-search-service"}[5m])), 0.000001) > 0.1
-          and sum(increase(insurance_hub_policy_search_events_total{service_name="policy-search-service"}[5m])) >= 10
-          and max(insurance_hub_policy_search_event_worker_enabled{service_name="policy-search-service"}) > 0
-        for: 2m
+          sum by (insurance_hub_policy_search_event_type) (increase(insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_outcome=~"malformed|exhausted|error"}[5m])) > 0
+          and on (insurance_hub_policy_search_event_type)
+          max by (insurance_hub_policy_search_event_type) (insurance_hub_policy_search_event_worker_enabled{service_name="policy-search-service"}) == 1
         labels:
           service: policy-search-service
           severity: warning
@@ -108,8 +106,8 @@ groups:
           runbook_action: Inspect query and event load, runtime memory, throttling, pod events, and rollout identity.
           summary: Policy Search resource use exceeds the pilot budget
         expr: >-
-          sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-policy-search-api-.*",pod!~"qa-policy-search-api-legacy-.*",container="policy-search-api"}) > 214748364.8
-          or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-policy-search-api-.*",pod!~"qa-policy-search-api-legacy-.*",container="policy-search-api"}[5m])) > 0.24
+          sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-policy-search-api-.*",container="policy-search-api"}) > 214748364.8
+          or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-policy-search-api-.*",container="policy-search-api"}[5m])) > 0.24
         for: 5m
         labels:
           service: policy-search-service
@@ -173,7 +171,7 @@ groups:
           runbook_action: Inspect prior state, safe logs, pod events, resource pressure, and rollout identity before rollback.
           summary: Policy Search restarted unexpectedly
         expr: >-
-          sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-policy-search-api-.*",pod!~"qa-policy-search-api-legacy-.*",container="policy-search-api"}[15m])) > 0
+          sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-policy-search-api-.*",container="policy-search-api"}[15m])) > 0
         labels:
           service: policy-search-service
           severity: warning

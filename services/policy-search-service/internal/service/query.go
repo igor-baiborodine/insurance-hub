@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/config"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/domain"
@@ -22,12 +24,12 @@ type queryRuntime interface {
 type productionQuery struct {
 	client   *policyelasticsearch.Client
 	useCase  application.SearchPolicies
-	observer *telemetry.DependencyObserver
+	observer CallObserver
 }
 
 func newProductionQuery(
 	settings config.Elasticsearch,
-	observer *telemetry.DependencyObserver,
+	observer *kittelemetry.DependencyObserver,
 ) (queryRuntime, error) {
 	if observer == nil {
 		return nil, errors.New("initialize policy search: dependency observer is required")
@@ -53,12 +55,13 @@ func (query *productionQuery) SearchPolicies(
 	ctx context.Context,
 	value string,
 ) ([]domain.Policy, error) {
-	dependencyCtx, observation := query.observer.StartElasticsearch(
+	dependencyCtx, finish := query.observer.Start(
 		ctx,
-		telemetry.ElasticsearchSearch,
+		telemetry.DependencyElasticsearch,
+		telemetry.OperationSearch,
 	)
 	policies, err := query.useCase.Execute(dependencyCtx, value)
-	observation.Finish(dependencyCtx, err)
+	finish(dependencyCtx, kittelemetry.ErrorOutcome(err))
 	return policies, err
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpcgo "google.golang.org/grpc"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/lifecycle"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	policysearchv1 "github.com/igor-baiborodine/insurance-hub/services/policy-search-service/gen/policysearch/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/config"
@@ -83,8 +85,8 @@ type readinessWorker struct {
 type dependencies struct {
 	listen         func(string, string) (net.Listener, error)
 	newTelemetry   func(context.Context, string, config.Telemetry) (telemetryProvider, error)
-	newQuery       func(config.Elasticsearch, *telemetry.DependencyObserver) (queryRuntime, error)
-	newProjection  func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error)
+	newQuery       func(config.Elasticsearch, *kittelemetry.DependencyObserver) (queryRuntime, error)
+	newProjection  func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error)
 	newWorker      func(policykafka.Settings, policykafka.ProjectPolicy, *slog.Logger) (eventWorker, error)
 	preflight      func(context.Context, policykafka.Settings, []string) error
 	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.SearchPolicies) (grpcServer, error)
@@ -137,7 +139,8 @@ func newGatewayConnection(
 		grpcgo.WithTransportCredentials(insecure.NewCredentials()),
 		grpcgo.WithStatsHandler(otelgrpc.NewClientHandler(
 			otelgrpc.WithTracerProvider(provider.TracerProvider()),
-			otelgrpc.WithMeterProvider(provider.MeterProvider()),
+			// The service's own request metrics are the serving contract.
+			otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()),
 			otelgrpc.WithPropagators(provider.GRPCPropagator()),
 		)),
 		grpcgo.WithUnaryInterceptor(gateway.ClearApplicationMetadata),
@@ -249,7 +252,6 @@ func run(
 			MaxReceiveBytes: settings.MaxReceiveBytes,
 			MaxSendBytes:    settings.MaxSendBytes,
 			Observer:        observer,
-			MeterProvider:   provider.MeterProvider(),
 		}, runtime.query.SearchPolicies,
 	)
 	if err != nil {
@@ -376,7 +378,6 @@ func run(
 		RequestTimeout: settings.RequestTimeout,
 		MaxBodyBytes:   settings.HTTPMaxBodyBytes,
 		TracerProvider: provider.TracerProvider(),
-		MeterProvider:  provider.MeterProvider(),
 		Propagator:     provider.HTTPPropagator(),
 		Observer:       observer,
 	}
@@ -441,7 +442,7 @@ func (runtime *runningService) configureWorkers(
 	settings config.Events,
 	logger *slog.Logger,
 	deps dependencies,
-	dependencyObserver *telemetry.DependencyObserver,
+	dependencyObserver *kittelemetry.DependencyObserver,
 	eventObserver *telemetry.EventObserver,
 	propagator propagation.TextMapPropagator,
 ) error {

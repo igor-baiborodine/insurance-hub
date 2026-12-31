@@ -44,7 +44,7 @@
       "labels": {
         "insurance_hub_policy_search_operation": "search",
         "insurance_hub_policy_search_outcome": "internal_error",
-        "insurance_hub_policy_search_transport": "http"
+        "insurance_hub_policy_search_transport": "grpc"
       },
       "name": "insurance_hub_policy_search_requests_total",
       "use_common_labels": true,
@@ -53,7 +53,7 @@
     {
       "labels": {
         "insurance_hub_policy_search_operation": "search",
-        "insurance_hub_policy_search_transport": "http",
+        "insurance_hub_policy_search_transport": "grpc",
         "le": "0.1"
       },
       "name": "insurance_hub_policy_search_request_duration_seconds_bucket",
@@ -67,7 +67,7 @@
     {
       "labels": {
         "insurance_hub_policy_search_operation": "search",
-        "insurance_hub_policy_search_transport": "http",
+        "insurance_hub_policy_search_transport": "grpc",
         "le": "0.25"
       },
       "name": "insurance_hub_policy_search_request_duration_seconds_bucket",
@@ -81,7 +81,7 @@
     {
       "labels": {
         "insurance_hub_policy_search_operation": "search",
-        "insurance_hub_policy_search_transport": "http",
+        "insurance_hub_policy_search_transport": "grpc",
         "le": "+Inf"
       },
       "name": "insurance_hub_policy_search_request_duration_seconds_bucket",
@@ -95,7 +95,7 @@
     {
       "labels": {
         "insurance_hub_policy_search_operation": "search",
-        "insurance_hub_policy_search_transport": "http"
+        "insurance_hub_policy_search_transport": "grpc"
       },
       "name": "insurance_hub_policy_search_request_duration_seconds_sum",
       "use_common_labels": true,
@@ -108,7 +108,7 @@
     {
       "labels": {
         "insurance_hub_policy_search_operation": "search",
-        "insurance_hub_policy_search_transport": "http"
+        "insurance_hub_policy_search_transport": "grpc"
       },
       "name": "insurance_hub_policy_search_request_duration_seconds_count",
       "use_common_labels": true,

@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/application"
@@ -95,11 +96,11 @@ func run(traceIDValue string) error {
 	})
 	queryContext := trace.ContextWithRemoteSpanContext(context.Background(), spanContext)
 	request := requestObserver.StartHTTP(queryContext, "GET /policies")
-	dependencyContext, dependency := dependencyObserver.StartElasticsearch(
-		queryContext, telemetry.ElasticsearchSearch,
+	dependencyContext, finishQuery := dependencyObserver.Start(
+		queryContext, telemetry.DependencyElasticsearch, telemetry.OperationSearch,
 	)
 	policies, queryErr := query.Execute(dependencyContext, "SYN-267")
-	dependency.Finish(dependencyContext, queryErr)
+	finishQuery(dependencyContext, kittelemetry.ErrorOutcome(queryErr))
 	if queryErr != nil || len(policies) != 1 {
 		return errors.Join(errors.New("controlled query path failed"), queryErr, shutdown())
 	}
@@ -107,13 +108,13 @@ func run(traceIDValue string) error {
 
 	for _, eventType := range []string{"registered", "terminated"} {
 		eventContext, event := eventObserver.Start(context.Background(), eventType)
-		projectionContext, replace := dependencyObserver.StartElasticsearch(
-			eventContext, telemetry.ElasticsearchReplace,
+		projectionContext, finishReplace := dependencyObserver.Start(
+			eventContext, telemetry.DependencyElasticsearch, telemetry.OperationReplace,
 		)
 		projectionErr := projection.Execute(projectionContext, application.PolicyEvent{
 			Number: "SYN-267", PolicyHolder: "Observability Probe",
 		})
-		replace.Finish(projectionContext, projectionErr)
+		finishReplace(projectionContext, kittelemetry.ErrorOutcome(projectionErr))
 		outcome := "success"
 		if projectionErr != nil {
 			outcome = "error"

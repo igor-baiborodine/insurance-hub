@@ -103,11 +103,12 @@ func TestProvider_ExportsIdentifiedTracesAndCumulativeRuntimeMetrics(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	dependencyCtx, dependency := dependencyObserver.StartElasticsearch(
+	dependencyCtx, finish := dependencyObserver.Start(
 		ctx,
-		ElasticsearchReplace,
+		DependencyElasticsearch,
+		OperationReplace,
 	)
-	dependency.Finish(dependencyCtx, nil)
+	finish(dependencyCtx, "success")
 	err = provider.ForceFlush(ctx)
 	// then
 	if err != nil {
@@ -125,7 +126,7 @@ func TestProvider_ExportsIdentifiedTracesAndCumulativeRuntimeMetrics(t *testing.
 				names[item.Name] = true
 			}
 		}
-		for _, name := range []string{"example", "Kafka policy event", "elasticsearch replace"} {
+		for _, name := range []string{"example", "Kafka policy registration", "elasticsearch replace"} {
 			if !names[name] {
 				t.Errorf("missing %s span", name)
 			}
