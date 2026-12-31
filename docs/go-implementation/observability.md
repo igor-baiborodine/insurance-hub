@@ -350,9 +350,13 @@ There is no paging route or severity tier. The shared parts use these patterns:
   - Chat: `ChatBroadcastDeliveryFailure`, `ChatSlowPeerCloses` and `ChatShutdownFailure`.
 
 Each `monitoring.json` files every alert under the part it watches: `common`, a dependency
-capability, or a worker. Its `expression_markers` and `for` entries record each alert's expected
-expression fragments and duration, and the asset check compares them with `alerts.yaml`, so a
-change to an alert changes the record too.
+capability, or a worker. A dependency capability names a kind of dependency the service calls
+through the dependency observer: `postgresql`, `elasticsearch`, `object_store`, `jsreport` or
+`upstream_grpc`. Kafka is reached only through a service's events worker, so every Kafka service
+files its Kafka alerts and panels under `events`, such as `PolicyKafkaNotReady`. The record's
+`expression_markers` and `for` entries record each alert's expected expression fragments and
+duration, and the asset check compares them with `alerts.yaml`, so a change to an alert changes the
+record too.
 
 ## Dashboards
 
@@ -435,10 +439,6 @@ These differences remain and are explained:
   the expected metrics in each record differ in how many signals they name. The verification
   tooling is consolidated separately from the signals; until then, the Policy and Payment runbooks
   verify QA with bounded queries.
-- **Policy declares only `postgresql` as a dependency capability.** The monitoring-record check
-  accepts only `elasticsearch`, `jsreport`, `object_store` and `postgresql`, so
-  `PolicyKafkaNotReady` is filed under the events worker and `PolicyUpstreamRPCFailure` under
-  `common`.
 - **Payment's statement worker gauges carry no label**, because there is one statement worker and
   no event type.
 

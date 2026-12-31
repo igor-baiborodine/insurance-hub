@@ -106,14 +106,16 @@
         "PolicyTelemetryMissing",
         "PolicyTelemetryDeliveryFailure",
         "PolicyTelemetryBacklog",
-        "PolicyUnexpectedRestart",
-        "PolicyUpstreamRPCFailure"
+        "PolicyUnexpectedRestart"
       ],
       "dependencies": {
         "postgresql": [
           "PolicyDatabaseNotReady",
           "PolicyDatabasePoolPressure",
           "PolicyDatabasePoolTimeouts"
+        ],
+        "upstream_grpc": [
+          "PolicyUpstreamRPCFailure"
         ]
       },
       "workers": {
@@ -134,7 +136,8 @@
   },
   "capabilities": {
     "dependencies": [
-      "postgresql"
+      "postgresql",
+      "upstream_grpc"
     ],
     "workers": [
       "events"
@@ -160,9 +163,7 @@
         "requests": [
           "Request rate",
           "Service error rate",
-          "Request latency percentiles",
-          "Upstream RPC outcomes",
-          "Upstream RPC latency percentiles"
+          "Request latency percentiles"
         ],
         "runtime": [
           "Go runtime"
@@ -177,6 +178,10 @@
           "PostgreSQL call outcomes",
           "PostgreSQL and pool latency",
           "Database pool pressure"
+        ],
+        "upstream_grpc": [
+          "Upstream RPC outcomes",
+          "Upstream RPC latency percentiles"
         ]
       },
       "workers": {
