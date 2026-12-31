@@ -115,6 +115,9 @@ func TestRequestObserver_UsesPricingSignalsAndBoundedAttributes(t *testing.T) {
 		first["outcome"] != "internal_error" || first["http_status_code"] != float64(503) {
 		t.Errorf("HTTP completion = %v", first)
 	}
+	if _, ok := first["route"]; ok {
+		t.Errorf("HTTP completion carries the route: %v", first)
+	}
 }
 
 func attributeKeys(set attribute.Set) string {

@@ -11,26 +11,6 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/config"
 )
 
-var (
-	requestBuckets = []float64{
-		0.005,
-		0.01,
-		0.025,
-		0.05,
-		0.075,
-		0.1,
-		0.25,
-		0.5,
-		0.75,
-		1,
-		2.5,
-		5,
-		7.5,
-		10,
-	}
-	databaseBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10}
-)
-
 // Provider retains Pricing's gRPC-facing interface while the library owns SDK resources.
 type Provider struct{ *kittelemetry.Provider }
 
@@ -50,7 +30,7 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		}
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
-		RuntimeScope: "insurance-hub/service/runtime",
+		RuntimeScope: kittelemetry.RuntimeScope,
 		MetricViews:  metricViews(),
 	})
 	if err != nil {
@@ -63,14 +43,8 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 // boundaries start at 5 and cannot resolve subsecond requests, dependency calls or pool waits.
 func metricViews() []sdkmetric.View {
 	return []sdkmetric.View{
-		kittelemetry.HistogramView(
-			"insurance_hub.pricing.request.duration",
-			requestBuckets,
-		),
-		kittelemetry.HistogramView(
-			"insurance_hub.pricing.dependency.duration",
-			requestBuckets,
-		),
-		kittelemetry.HistogramView("db.client.connection.wait_time", databaseBuckets),
+		kittelemetry.LatencyView("insurance_hub.pricing.request.duration"),
+		kittelemetry.LatencyView("insurance_hub.pricing.dependency.duration"),
+		kittelemetry.PoolWaitTimeView(),
 	}
 }

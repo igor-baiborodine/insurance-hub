@@ -248,6 +248,13 @@ func TestRun_UnavailableTariffReadKeepsCallerTraceAndBoundedSignals(t *testing.T
 	if _, ok := points["db.client.connection.count"]; ok {
 		t.Error("pool metrics continued after shutdown")
 	}
+	// The service's own request metrics are the serving contract; the HTTP and gRPC
+	// instrumentation libraries record none.
+	for name := range points {
+		if strings.HasPrefix(name, "http.") || strings.HasPrefix(name, "rpc.") {
+			t.Errorf("library metric %q is recorded", name)
+		}
+	}
 	for name, sets := range points {
 		for _, set := range sets {
 			for _, attr := range set.ToSlice() {

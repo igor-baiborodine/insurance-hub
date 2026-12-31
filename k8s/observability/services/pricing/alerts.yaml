@@ -11,8 +11,8 @@ groups:
           rollback.
         summary: Pricing service error rate exceeds the pilot threshold
       expr: sum(rate(insurance_hub_pricing_requests_total{service_name="pricing-service",insurance_hub_pricing_transport="grpc",insurance_hub_pricing_outcome=~"internal_error|deadline_exceeded"}[5m]))
-        / sum(rate(insurance_hub_pricing_requests_total{service_name="pricing-service",insurance_hub_pricing_transport="grpc"}[5m]))
-        > 0.05 and sum(increase(insurance_hub_pricing_requests_total{service_name="pricing-service",insurance_hub_pricing_transport="grpc"}[5m]))
+        / clamp_min(sum(rate(insurance_hub_pricing_requests_total{service_name="pricing-service",insurance_hub_pricing_transport="grpc"}[5m])),
+        0.000001) > 0.05 and sum(increase(insurance_hub_pricing_requests_total{service_name="pricing-service",insurance_hub_pricing_transport="grpc"}[5m]))
         >= 20
       for: 2m
       labels:
@@ -20,7 +20,7 @@ groups:
         severity: warning
     - alert: PricingHighLatency
       annotations:
-        description: Aggregate Pricing request p95 exceeded 500ms with at least 20 requests
+        description: Pricing request p95 exceeded 500ms with at least 20 requests
           in five minutes.
         runbook_action: Split latency by operation and transport, then inspect database
           wait/query time and a representative slow trace.
@@ -40,8 +40,8 @@ groups:
         runbook_action: Check pool wait time, timeouts, slow database operations, and
           PostgreSQL capacity; do not raise the pool limit without review.
         summary: Pricing database pool usage exceeds 80 percent
-      expr: sum(db_client_connection_count{service_name="pricing-service",db_client_connection_state="used"})
-        / clamp_min(sum(db_client_connection_max{service_name="pricing-service"}), 1)
+      expr: sum by (db_client_connection_pool_name) (db_client_connection_count{service_name="pricing-service",db_client_connection_state="used"})
+        / clamp_min(sum by (db_client_connection_pool_name) (db_client_connection_max{service_name="pricing-service"}), 1)
         > 0.8
       for: 5m
       labels:
@@ -54,7 +54,7 @@ groups:
         runbook_action: Correlate the timeout with pool pressure and database latency,
           then verify reads and PostgreSQL availability.
         summary: Pricing database pool acquisition timed out
-      expr: sum(increase(db_client_connection_timeouts_total{service_name="pricing-service"}[5m]))
+      expr: sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name="pricing-service"}[5m]))
         > 0
       labels:
         service: pricing-service

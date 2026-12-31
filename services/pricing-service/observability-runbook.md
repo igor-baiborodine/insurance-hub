@@ -58,15 +58,15 @@ Pricing exports the following signals:
   `postgresql`, from each evaluated readiness check.
 - **Reader pool.** `db_client_connection_wait_time_seconds`, `db_client_connection_timeouts_total`,
   `db_client_connection_count` (`used`/`idle`) and `db_client_connection_max` for pool
-  `pricing-reader`.
+  `pricing-reader`. The pool panels and alerts are grouped by `db_client_connection_pool_name`.
 - **Go runtime.** Memory, GC, goroutine and processor series.
 - **Logs.** One structured JSON completion log per transport request.
 - **Traces.** W3C traces through HTTP server → gRPC client → gRPC server → the
   `postgresql get_tariff` client span, which covers pool acquisition and the query.
 
 Each gateway quote is observed once on HTTP and once on the internal RPC, and direct gRPC callers
-reach the RPC as well. So the dashboard's `quotes` series counts the gRPC observations, which is
-each quote exactly once.
+reach the RPC as well. So the error-rate and latency panels and alerts count `transport="grpc"`,
+which observes each quote exactly once. The **Request rate** panel shows both transports.
 
 Labels, log fields and span attributes are fixed, bounded values: operation, transport,
 dependency, outcome, status and route template. They must never contain:
@@ -395,7 +395,8 @@ alert or unusual metric
   -> Request rate, Service error rate and Request latency percentiles
   -> PostgreSQL call outcomes, PostgreSQL and pool latency, Database pool pressure,
      Database readiness
-  -> Go runtime, Pod CPU and memory, Readiness and restarts, Telemetry delivery health
+  -> Go runtime, Pod CPU and memory, Readiness and restarts (with the gateway readiness
+     series), Telemetry delivery health
   -> matching completion logs -> copy trace_id -> Tempo trace
 ```
 
@@ -429,14 +430,18 @@ sum by (insurance_hub_pricing_outcome) (
 ```
 
 ```promql
-sum(db_client_connection_count{service_name="pricing-service",db_client_connection_state="used"})
-  / clamp_min(sum(db_client_connection_max{service_name="pricing-service"}), 1)
+sum by (db_client_connection_pool_name) (
+  db_client_connection_count{service_name="pricing-service",db_client_connection_state="used"}
+)
+  / clamp_min(sum by (db_client_connection_pool_name) (
+    db_client_connection_max{service_name="pricing-service"}
+  ), 1)
 ```
 
 ```logql
 {service_name="pricing-service",deployment_environment_name="qa",
  service_implementation="go"} | json |
- outcome=~"internal_error|deadline_exceeded|cancelled"
+ outcome=~"internal_error|deadline_exceeded"
 ```
 
 ```traceql

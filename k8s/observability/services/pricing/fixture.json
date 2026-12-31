@@ -520,6 +520,14 @@
     },
     {
       "labels": {
+        "insurance_hub_pricing_dependency": "gateway"
+      },
+      "name": "insurance_hub_pricing_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
         "insurance_hub_pricing_dependency": "postgresql"
       },
       "name": "insurance_hub_pricing_dependency_ready",

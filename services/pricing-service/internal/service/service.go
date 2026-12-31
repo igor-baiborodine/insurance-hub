@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpcgo "google.golang.org/grpc"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/lifecycle"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	pricingv1 "github.com/igor-baiborodine/insurance-hub/services/pricing-service/gen/pricing/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/pricing-service/internal/application"
@@ -69,8 +71,8 @@ type gatewayConnection interface {
 type dependencies struct {
 	openPool        func(context.Context, config.Database) (*pgxpool.Pool, error)
 	checkDatabase   func(context.Context, *pgxpool.Pool, time.Duration, time.Duration) error
-	newPoolObserver func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error)
-	newReader       func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.TariffReader, error)
+	newPoolObserver func(*pgxpool.Pool, metric.MeterProvider) (*kittelemetry.PoolObserver, error)
+	newReader       func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *kittelemetry.PoolObserver) (application.TariffReader, error)
 	listen          func(string, string) (net.Listener, error)
 	newTelemetry    func(context.Context, string, config.Telemetry) (telemetryProvider, error)
 	newGRPCServer   func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.CalculatePrice) (grpcServer, error)
@@ -85,10 +87,10 @@ func productionDependencies() dependencies {
 	return dependencies{
 		openPool:      postgres.OpenPool,
 		checkDatabase: postgres.CheckReadAccess,
-		newPoolObserver: func(pool *pgxpool.Pool, meterProvider metric.MeterProvider) (*postgres.PoolObserver, error) {
+		newPoolObserver: func(pool *pgxpool.Pool, meterProvider metric.MeterProvider) (*kittelemetry.PoolObserver, error) {
 			return postgres.NewPoolObserver(pool, meterProvider)
 		},
-		newReader: func(pool *pgxpool.Pool, acquireTimeout, queryTimeout time.Duration, calls postgres.CallObserver, poolObserver *postgres.PoolObserver) (application.TariffReader, error) {
+		newReader: func(pool *pgxpool.Pool, acquireTimeout, queryTimeout time.Duration, calls postgres.CallObserver, poolObserver *kittelemetry.PoolObserver) (application.TariffReader, error) {
 			return postgres.NewReader(
 				pool,
 				acquireTimeout,
@@ -137,7 +139,8 @@ func newGatewayConnection(
 		grpcgo.WithTransportCredentials(insecure.NewCredentials()),
 		grpcgo.WithStatsHandler(otelgrpc.NewClientHandler(
 			otelgrpc.WithTracerProvider(provider.TracerProvider()),
-			otelgrpc.WithMeterProvider(provider.MeterProvider()),
+			// The service's own request metrics are the serving contract.
+			otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()),
 			otelgrpc.WithPropagators(provider.GRPCPropagator()),
 		)),
 		grpcgo.WithUnaryInterceptor(gateway.ClearApplicationMetadata),
@@ -155,7 +158,7 @@ func newGatewayConnection(
 
 type runningService struct {
 	pool               *pgxpool.Pool
-	poolObserver       *postgres.PoolObserver
+	poolObserver       *kittelemetry.PoolObserver
 	state              *health.State
 	provider           telemetryProvider
 	grpcServer         grpcServer
@@ -266,7 +269,6 @@ func run(
 			MaxReceiveBytes: settings.MaxReceiveBytes,
 			MaxSendBytes:    settings.MaxSendBytes,
 			Observer:        observer,
-			MeterProvider:   provider.MeterProvider(),
 		}, calculatePrice.Execute,
 	)
 	if err != nil {
@@ -336,7 +338,6 @@ func run(
 		RequestTimeout: settings.RequestTimeout,
 		MaxBodyBytes:   settings.HTTPMaxBodyBytes,
 		TracerProvider: provider.TracerProvider(),
-		MeterProvider:  provider.MeterProvider(),
 		Propagator:     provider.HTTPPropagator(),
 		Observer:       observer,
 	}

@@ -45,6 +45,20 @@ tests:
           - labels: '{}'
             value: 0
 
+  - name: gateway-side failures alone do not fire the gRPC-counted error rate
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_pricing_requests_total{service_name="pricing-service",insurance_hub_pricing_transport="grpc",insurance_hub_pricing_outcome="success"}'
+        values: '0+9x30'
+      - series: 'insurance_hub_pricing_requests_total{service_name="pricing-service",insurance_hub_pricing_transport="http",insurance_hub_pricing_outcome="internal_error"}'
+        values: '0+9x30'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PricingServiceErrorRate",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
   - name: error and latency alerts stay inactive below twenty requests
     interval: 30s
     input_series:
@@ -130,9 +144,9 @@ tests:
   - name: database pool pressure fires and recovers
     interval: 30s
     input_series:
-      - series: 'db_client_connection_count{service_name="pricing-service",db_client_connection_state="used"}'
+      - series: 'db_client_connection_count{service_name="pricing-service",db_client_connection_pool_name="pricing-reader",db_client_connection_state="used"}'
         values: '7x14 2x10'
-      - series: 'db_client_connection_max{service_name="pricing-service"}'
+      - series: 'db_client_connection_max{service_name="pricing-service",db_client_connection_pool_name="pricing-reader"}'
         values: '8x24'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PricingDatabasePoolPressure",alertstate="firing"}) or vector(0)'
@@ -149,7 +163,7 @@ tests:
   - name: database pool timeout increase fires and ages out
     interval: 30s
     input_series:
-      - series: 'db_client_connection_timeouts_total{service_name="pricing-service"}'
+      - series: 'db_client_connection_timeouts_total{service_name="pricing-service",db_client_connection_pool_name="pricing-reader"}'
         values: '0+1x12 12+0x26'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PricingDatabasePoolTimeouts",alertstate="firing"}) or vector(0)'

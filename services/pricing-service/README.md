@@ -214,7 +214,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.3.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit under the shared
 `insurance-hub/service/runtime` scope. Exporter initialization, retries,
@@ -229,7 +229,9 @@ bounded HTTP and gRPC transport outcomes. Their labels are `insurance_hub.pricin
 `rpc.response.status_code`. The `/pricing/calculate` route template is a span attribute only.
 Request paths, queries, payloads, raw errors, headers and instance IDs are not metric labels. The
 same provider connects the HTTP server, gRPC client and gRPC server trace. Service identity stays on
-the resource.
+the resource. Pricing's own instruments use the shared `insurance-hub/service` scope and the shared
+5 ms to 10 s latency buckets; the `otelhttp` and `otelgrpc` handlers record no library metrics, so
+the request metrics above are the serving contract.
 
 Each tariff read is one PostgreSQL call: a `postgresql get_tariff` client span, and
 `insurance_hub.pricing.dependencies` and `insurance_hub.pricing.dependency.duration` with a
@@ -237,7 +239,8 @@ bounded `success`, `error`, `cancelled` or `deadline_exceeded` outcome. A missin
 successful call. The reader pool reports `db.client.connection.count`, `.max`, `.wait_time` and
 `.timeouts` under `pricing-reader`. Each evaluated readiness check records
 `insurance_hub.pricing.dependency.ready` for `gateway` and `postgresql`, so a withdrawal names the
-failing boundary. The `go_pricing_reader` role also carries a server-side `statement_timeout` of
+failing boundary. ServiceKit's pool and dependency observers record these signals from Pricing's
+declared pool name, dependency, operation and readiness values; any other value records `unknown`. The `go_pricing_reader` role also carries a server-side `statement_timeout` of
 `6s`, above `DB_QUERY_TIMEOUT` and below `REQUEST_TIMEOUT`, so it only catches a statement the
 service did not bound.
 
@@ -377,7 +380,7 @@ scaffold. A copy must define its own business contract and operational boundarie
 | `internal/postgres` | Read-only pool, readiness and the tariff reader that satisfies `TariffReader`, plus the administrative database connections. |
 | `cmd/migrate`, `cmd/seed`, `internal/administration` | Initialization-Job schema migration and status, and the embedded tariff catalog seed, against one protected target. |
 | `internal/config` | Compose shared setting groups, load the environment and apply Pricing identity and cross-setting policy. |
-| `internal/logger`, `internal/telemetry` | Completion-log and quote signal contracts; shared provider construction with local policy and metric views. |
+| `internal/logger`, `internal/telemetry` | Completion-log and quote signal contracts; shared provider construction with local policy and metric views; Pricing's declared values for the ServiceKit dependency observer. |
 | `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
 | `api/pricing/v1`, `gen/pricing/v1`, `gen/openapiv2/pricing/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
