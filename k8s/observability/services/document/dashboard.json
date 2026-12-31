@@ -1090,7 +1090,7 @@
       },
       "targets": [
         {
-          "expr": "{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|dependency_unavailable|partial|malformed|error\"",
+          "expr": "{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|dependency_unavailable|limit_exceeded|partial|malformed|exhausted|error\"",
           "queryType": "range",
           "refId": "A"
         }
