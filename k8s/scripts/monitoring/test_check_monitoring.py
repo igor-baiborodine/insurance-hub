@@ -290,6 +290,28 @@ class TestMonitoringTooling:
         )
         assert assets.contract.alerts.inventory.dependencies == {}
 
+    def test_policy_files_upstream_rpc_signals_under_their_dependency_capability(self) -> None:
+        # given
+        root = ASSETS_ROOT
+
+        # when
+        assets = monitoring_assets.load_assets(root, "qa", "policy")
+
+        # then
+        assert assets.contract.capabilities.dependencies == ("postgresql", "upstream_grpc")
+        assert assets.contract.alerts.inventory.dependencies["upstream_grpc"] == (
+            "PolicyUpstreamRPCFailure",
+        )
+        assert "PolicyUpstreamRPCFailure" not in assets.contract.alerts.inventory.common
+        assert assets.contract.dashboard.outcomes.dependencies["upstream_grpc"] == (
+            "Upstream RPC outcomes",
+            "Upstream RPC latency percentiles",
+        )
+        assert assets.contract.alerts.inventory.workers["events"] == (
+            "PolicyEventPublicationFailure",
+            "PolicyKafkaNotReady",
+        )
+
     def test_source_assets_load_before_live_verification_coordinates_are_registered(
         self, tmp_path: Path
     ) -> None:

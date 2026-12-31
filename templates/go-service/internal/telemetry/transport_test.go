@@ -110,6 +110,12 @@ func TestProvider_ExportsIdentifiedTracesAndCumulativeRuntimeMetrics(t *testing.
 			for _, measurement := range scope.Metrics {
 				if measurement.Name == "go.memory.allocations" {
 					found = true
+					if scope.Scope.GetName() != "insurance-hub/service/runtime" {
+						t.Errorf(
+							"runtime metric scope = %q, want insurance-hub/service/runtime",
+							scope.Scope.GetName(),
+						)
+					}
 					if measurement.GetSum().
 						GetAggregationTemporality() !=
 						metricpb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE {

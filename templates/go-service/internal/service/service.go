@@ -12,6 +12,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpcgo "google.golang.org/grpc"
@@ -112,7 +113,8 @@ func newGatewayConnection(
 		grpcgo.WithTransportCredentials(insecure.NewCredentials()),
 		grpcgo.WithStatsHandler(otelgrpc.NewClientHandler(
 			otelgrpc.WithTracerProvider(provider.TracerProvider()),
-			otelgrpc.WithMeterProvider(provider.MeterProvider()),
+			// The service's own request metrics are the serving contract.
+			otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()),
 			otelgrpc.WithPropagators(provider.GRPCPropagator()),
 		)),
 		grpcgo.WithUnaryInterceptor(gateway.ClearApplicationMetadata),
@@ -178,7 +180,6 @@ func run(
 			MaxReceiveBytes: settings.MaxReceiveBytes,
 			MaxSendBytes:    settings.MaxSendBytes,
 			Observer:        observer,
-			MeterProvider:   provider.MeterProvider(),
 		}, deps.echo,
 	)
 	if err != nil {
@@ -233,7 +234,6 @@ func run(
 		RequestTimeout: settings.RequestTimeout,
 		MaxBodyBytes:   settings.HTTPMaxBodyBytes,
 		TracerProvider: provider.TracerProvider(),
-		MeterProvider:  provider.MeterProvider(),
 		Propagator:     provider.HTTPPropagator(),
 		Observer:       observer,
 	}

@@ -11,7 +11,9 @@ from typing import Any
 
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9-]*$")
 SIGNAL_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]*$")
-DEPENDENCY_CAPABILITIES = frozenset({"elasticsearch", "jsreport", "object_store", "postgresql"})
+DEPENDENCY_CAPABILITIES = frozenset(
+    {"elasticsearch", "jsreport", "object_store", "postgresql", "upstream_grpc"}
+)
 WORKER_CAPABILITIES = frozenset({"events", "statements"})
 COMMON_OUTCOMES = frozenset(
     {

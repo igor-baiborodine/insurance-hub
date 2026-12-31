@@ -783,6 +783,16 @@ func TestRun_HTTPToRPCFailureTelemetryExcludesPrivateMarker(t *testing.T) {
 		!strings.Contains(combined, "insurance_hub.scaffold.requests") {
 		t.Errorf("missing HTTP-to-RPC completion signals: %s", combined)
 	}
+	// The service's own request metrics are the serving contract; the HTTP and gRPC
+	// instrumentation libraries record none.
+	for _, scope := range metrics.ScopeMetrics {
+		for _, measurement := range scope.Metrics {
+			if strings.HasPrefix(measurement.Name, "http.") ||
+				strings.HasPrefix(measurement.Name, "rpc.") {
+				t.Errorf("library metric %q is recorded", measurement.Name)
+			}
+		}
+	}
 }
 
 func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
