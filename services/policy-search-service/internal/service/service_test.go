@@ -19,6 +19,7 @@ import (
 	"time"
 
 	kitconfig "github.com/igor-baiborodine/insurance-hub/libs/servicekit/config"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -38,7 +39,6 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/config"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/domain"
 	policykafka "github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/kafka"
-	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/telemetry"
 )
 
 func TestRun_ProductionCompositionUsesActualRPCListenerAndGeneratedGateway(t *testing.T) {
@@ -246,7 +246,7 @@ func TestRun_DisabledWorkersAcquireNoEventResources(t *testing.T) {
 	// given
 	settings := testConfig(t)
 	deps, _ := testDependencies(&fakeQuery{checkErr: errors.New("stop after composition")})
-	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+	deps.newProjection = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error) {
 		t.Fatal("disabled mode constructed the writer client")
 		return nil, nil
 	}
@@ -289,7 +289,7 @@ func TestRun_EventWorkerGaugeUsesConfiguredMode(t *testing.T) {
 			}
 			deps.newQuery = func(
 				config.Elasticsearch,
-				*telemetry.DependencyObserver,
+				*kittelemetry.DependencyObserver,
 			) (queryRuntime, error) {
 				return nil, errors.New("stop after event observer")
 			}
@@ -324,7 +324,7 @@ func TestRun_EnabledWorkersStartReadinessAndBoundedShutdown(t *testing.T) {
 	}
 	deps, addresses := testDependencies(&fakeQuery{})
 	projection := &fakeProjectionRuntime{}
-	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+	deps.newProjection = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error) {
 		return projection, nil
 	}
 	var workerSettings []policykafka.Settings
@@ -428,7 +428,7 @@ func TestRun_RecordsDependencyReadiness(t *testing.T) {
 		}, nil
 	}
 	projection := &fakeProjectionRuntime{}
-	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+	deps.newProjection = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error) {
 		return projection, nil
 	}
 	workers := []*fakeEventWorker{{}, {}}
@@ -494,7 +494,7 @@ func TestRun_FailedGroupPreflightRefusesStartupBeforeAnyWorkerConnects(t *testin
 	}
 	deps, _ := testDependencies(&fakeQuery{})
 	projection := &fakeProjectionRuntime{}
-	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+	deps.newProjection = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error) {
 		return projection, nil
 	}
 	workers := []*fakeEventWorker{{}, {}}
@@ -546,7 +546,7 @@ func TestRun_UsesStartupBudgetForInitialWorkerAssignment(t *testing.T) {
 	settings.ProbeTimeout = 25 * time.Millisecond
 	settings.StartupTimeout = time.Second
 	deps, addresses := testDependencies(&fakeQuery{})
-	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+	deps.newProjection = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error) {
 		return &fakeProjectionRuntime{}, nil
 	}
 	worker := &delayedAssignmentWorker{delay: 100 * time.Millisecond}
@@ -596,7 +596,7 @@ func TestRun_EnabledWorkersRejectEmptyKafkaCAFile(t *testing.T) {
 		Writer:          settings.Elasticsearch,
 	}
 	deps, _ := testDependencies(&fakeQuery{})
-	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+	deps.newProjection = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error) {
 		t.Fatal("empty Kafka CA constructed the writer client")
 		return nil, nil
 	}
@@ -624,7 +624,7 @@ func TestRun_PartialWorkerStartupPreservesFailureAndCleansResources(t *testing.T
 	}
 	deps, _ := testDependencies(&fakeQuery{})
 	projection := &fakeProjectionRuntime{}
-	deps.newProjection = func(config.Elasticsearch, *telemetry.DependencyObserver) (projectionRuntime, error) {
+	deps.newProjection = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (projectionRuntime, error) {
 		return projection, nil
 	}
 	first := &fakeEventWorker{}
@@ -921,7 +921,7 @@ func testDependencies(query queryRuntime) (dependencies, <-chan string) {
 		}
 		return listener, err
 	}
-	deps.newQuery = func(config.Elasticsearch, *telemetry.DependencyObserver) (queryRuntime, error) {
+	deps.newQuery = func(config.Elasticsearch, *kittelemetry.DependencyObserver) (queryRuntime, error) {
 		return query, nil
 	}
 	deps.preflight = func(context.Context, policykafka.Settings, []string) error { return nil }

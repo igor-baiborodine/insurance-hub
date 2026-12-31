@@ -289,7 +289,6 @@ func newTestHandler(
 		RequestTimeout: timeout,
 		MaxBodyBytes:   4096,
 		TracerProvider: tracer,
-		MeterProvider:  meter,
 		Propagator:     propagation.TraceContext{},
 		Observer:       observer,
 	})

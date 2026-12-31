@@ -36,8 +36,8 @@ mapping,
 `go_policy_search_reader`,
 `go_policy_search_writer` and their workload trust Secrets. Ordinary setup reuses the stored
 credentials and never rotates active credentials implicitly. The
-owner never copies test documents, resets offsets, changes topics/group, deletes service
-state or retires Java. It accepts compatible populated state and stops on incompatible mapping,
+owner never copies test documents, resets offsets, changes topics/group or deletes service
+state. It accepts compatible populated state and stops on incompatible mapping,
 aliases or access before mutation.
 
 QA is owned by Policy Search's release bundle, `k8s/flux/qa/releases/policy-search/release.yaml`,
@@ -54,7 +54,7 @@ only a new bundle does. Every bundle document records two revisions:
   `insurance-hub.io/source-revision`). It identifies the manifests Flux applies. Flux reports it
   as `qa-policy-search-api`'s `lastAppliedRevision`.
 
-Business ports are reachable only from the exact legacy agent-portal gateway identity in the
+Business ports are reachable only from the exact agent-portal gateway identity in the
 selected service namespace. No Pod identity is admitted to management port 8081; kubelet probe
 traffic follows Kubernetes node-origin semantics, and deployment verification uses a bounded local
 port-forward. Egress permits cluster DNS and the selected environment's ECK Elasticsearch service.
@@ -62,16 +62,14 @@ When event workers are enabled, it also permits the selected Kafka bootstrap ser
 OTLP/gRPC egress to the selected Alloy Pods in `qa-monitoring`; local-dev telemetry is disabled and
 has no collector dependency.
 
-The legacy agent-portal gateway Pod carries the business-client label. The active QA configuration
-routes Policy Search queries to the Go business Service while preserving the existing Java HTTP
-edge and HTTP-to-RPC translation. Its full name, instance, component, environment and capability
-labels grant the required NetworkPolicy admission; local-dev continues inheriting its Java Policy
-Search route.
+The agent-portal gateway Pod carries the business-client label. In QA and local-dev, its
+configuration routes Policy Search queries to the business Service, and the gateway keeps the HTTP
+edge and the HTTP-to-RPC translation. Its full name, instance, component, environment and
+capability labels grant the required NetworkPolicy admission.
 
 The active QA and local-dev renders select the canonical `policy-views` index, canonical topics
 `policy-registered` and `policy-terminated`, group `policy-search-service`, reader/writer
 identities and trust mounts. Event workers and Kafka egress are part of this ordinary steady state.
-The retained Java Deployment remains at zero replicas and does not own the canonical consumer.
 
 ## Repository validation
 

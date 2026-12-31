@@ -6,95 +6,118 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
-func TestDependencyObserver_RecordsBoundedSignalsWithoutQueryOrError(t *testing.T) {
-	const privateMarker = "private-query-credential"
+func TestDependencyObserver_Start_RecordsBoundedCallSignals(t *testing.T) {
+	// given
+	const marker = "private-query-credential"
+	reader := sdkmetric.NewManualReader()
+	spans := tracetest.NewSpanRecorder()
 	var logs bytes.Buffer
-	recorder := tracetest.NewSpanRecorder()
-	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	t.Cleanup(func() { _ = tracerProvider.Shutdown(context.Background()) })
 	observer, err := NewDependencyObserver(
 		slog.New(slog.NewJSONHandler(&logs, nil)),
-		metricnoop.NewMeterProvider(),
-		tracerProvider,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, request := observer.StartElasticsearch(context.Background(), ElasticsearchSearch)
-	request.Finish(ctx, errors.New(privateMarker))
-	combined := logs.String()
-	for _, span := range recorder.Ended() {
-		combined += span.Name()
-		for _, attribute := range span.Attributes() {
-			combined += string(attribute.Key) + attribute.Value.AsString()
-		}
-	}
-	if strings.Contains(combined, privateMarker) {
-		t.Fatalf("private marker escaped: %s", combined)
-	}
-	for _, expected := range []string{"elasticsearch", "search", "error"} {
-		if !strings.Contains(combined, expected) {
-			t.Errorf("missing bounded signal %q: %s", expected, combined)
-		}
-	}
-}
-
-func TestDependencyObserver_RecordsDurationInSubsecondBucket(t *testing.T) {
-	// given
-	reader := sdkmetric.NewManualReader()
-	observer, err := NewDependencyObserver(
-		slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
 		sdkmetric.NewMeterProvider(
 			sdkmetric.WithReader(reader),
 			sdkmetric.WithView(metricViews()...),
 		),
-		sdktrace.NewTracerProvider(),
+		sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, request := observer.StartElasticsearch(context.Background(), ElasticsearchSearch)
-	request.started = time.Now().Add(-30 * time.Millisecond)
+	ctx := context.Background()
 
 	// when
-	request.Finish(ctx, nil)
+	for _, call := range []struct{ dependency, operation, outcome string }{
+		{DependencyElasticsearch, OperationSearch, "success"},
+		{DependencyElasticsearch, OperationSearch, "deadline_exceeded"},
+		{DependencyElasticsearch, OperationReplace, "error"},
+		{DependencyElasticsearch, OperationReplace, "cancelled"},
+		{marker, marker, marker},
+	} {
+		callCtx, finish := observer.Start(ctx, call.dependency, call.operation)
+		if !trace.SpanContextFromContext(callCtx).IsValid() {
+			t.Fatalf(
+				"%s %s: call context carries no span",
+				call.dependency,
+				call.operation,
+			)
+		}
+		finish(callCtx, call.outcome)
+	}
 
 	// then
 	var metrics metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &metrics); err != nil {
 		t.Fatal(err)
 	}
-	bound := -1.0
+	var calls []string
+	var bounds []float64
 	for _, scope := range metrics.ScopeMetrics {
 		for _, recorded := range scope.Metrics {
-			if recorded.Name != "insurance_hub.policy_search.dependency.duration" {
-				continue
-			}
-			point := recorded.Data.(metricdata.Histogram[float64]).DataPoints[0]
-			for i, count := range point.BucketCounts {
-				if count > 0 && i < len(point.Bounds) {
-					bound = point.Bounds[i]
+			switch recorded.Name {
+			case "insurance_hub.policy_search.dependencies":
+				if recorded.Unit != "{request}" {
+					t.Errorf("dependency counter unit = %q", recorded.Unit)
 				}
+				for _, point := range recorded.Data.(metricdata.Sum[int64]).DataPoints {
+					var labels []string
+					for _, attr := range point.Attributes.ToSlice() {
+						labels = append(labels, attr.Value.AsString())
+					}
+					calls = append(calls, strings.Join(labels, " "))
+				}
+			case "insurance_hub.policy_search.dependency.duration":
+				if recorded.Unit != "s" {
+					t.Errorf("dependency duration unit = %q", recorded.Unit)
+				}
+				bounds = recorded.Data.(metricdata.Histogram[float64]).DataPoints[0].Bounds
 			}
 		}
 	}
-	if bound <= 0 || bound >= 1 {
-		t.Errorf(
-			"30ms dependency call bucket bound = %v, want explicit subsecond bound",
-			bound,
-		)
+	sort.Strings(calls)
+	want := []string{
+		"elasticsearch replace cancelled",
+		"elasticsearch replace error",
+		"elasticsearch search deadline_exceeded",
+		"elasticsearch search success",
+		"unknown unknown unknown",
+	}
+	if fmt.Sprint(calls) != fmt.Sprint(want) {
+		t.Errorf("dependency calls =\n%v\nwant\n%v", calls, want)
+	}
+	if len(bounds) != 14 || bounds[0] != 0.005 || bounds[13] != 10 {
+		t.Errorf("dependency duration bounds = %v, want 5 ms to 10 s", bounds)
+	}
+	var names []string
+	for _, span := range spans.Ended() {
+		if span.SpanKind() != trace.SpanKindClient {
+			t.Errorf("span %q kind = %v, want client", span.Name(), span.SpanKind())
+		}
+		names = append(names, span.Name())
+	}
+	sort.Strings(names)
+	wantNames := []string{
+		"elasticsearch replace", "elasticsearch replace", "elasticsearch search",
+		"elasticsearch search", "unknown unknown",
+	}
+	if fmt.Sprint(names) != fmt.Sprint(wantNames) {
+		t.Errorf("span names = %v, want %v", names, wantNames)
+	}
+	if strings.Contains(fmt.Sprint(metrics), marker) ||
+		strings.Contains(logs.String(), marker) {
+		t.Errorf("private marker escaped into signals")
 	}
 }
 

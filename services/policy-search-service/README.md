@@ -22,8 +22,7 @@
 
 # Policy Search service
 
-This standalone module delivers the first private Go Policy Search capability alongside the legacy
-Java service. Its module identity is
+This standalone module delivers the private Policy Search capability. Its module identity is
 `github.com/igor-baiborodine/insurance-hub/services/policy-search-service`. Run every command in this
 document from `services/policy-search-service/` with workspace mode disabled. The module has no root
 workspace, filesystem replacements, database, or mandatory collector dependency. Kafka and the
@@ -192,8 +191,8 @@ the shared service catalog.
 [Go PR Module Validation](../../.github/workflows/go-pr-mod.yml) runs only on pull requests to
 `main` when qualifying Go source, generated Go or Swagger output, module metadata, Protobuf
 contracts, contract baselines, or lint/generator configuration changes. Its explicit
-`**/*-service` suffix matrix covers immediate Go services while excluding legacy
-and nested service-shaped directories. Makefile, Python-tooling and README-only changes remain in
+`**/*-service` suffix matrix covers immediate Go services while excluding
+nested service-shaped directories. Makefile, Python-tooling and README-only changes remain in
 the local development workflow and do not select a Go module validation job.
 
 After workflow filtering, the job maps the complete pull-request diff to conventionally named
@@ -291,7 +290,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.3.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -299,16 +298,24 @@ seconds; queue saturation has a separate safe warning. The executable installs t
 diagnostic handler before enabled providers and restores the previous handler after service exit.
 
 `insurance_hub.policy_search.requests` and `insurance_hub.policy_search.request.duration` separately record
-bounded HTTP and gRPC transport outcomes. HTTP labels use only `GET /policies` or `unmatched`;
-gRPC records the fixed search operation and final status. Request paths, queries,
-payloads, raw errors, headers and instance IDs are not metric labels. The same provider connects
-the HTTP server, gRPC client and gRPC server trace. Service identity stays on the resource.
-`insurance_hub.policy_search.dependencies` and
-`insurance_hub.policy_search.dependency.duration` record only the fixed Elasticsearch dependency,
-the bounded `search` or `replace` operation, and bounded outcomes. The request, dependency and
-event duration histograms use explicit seconds-scale buckets from 5 ms through 10 s. The event counter and duration
-histogram record only `registered` or `terminated` plus `success`, `malformed`, `error` or
-`cancelled`. `insurance_hub.policy_search.event.commit.failures` counts offset commit failures by
+bounded HTTP and gRPC transport outcomes under the shared `insurance-hub/service` scope, with the
+fixed `search` operation (or `unknown`), the transport, the outcome and the final status. The HTTP
+server span comes from `otelhttp` and is named `GET /policies` or `unmatched`; only the selected
+route carries its path template, as `http.route`. The `otelhttp` and `otelgrpc` handlers record no
+library metrics. Request paths, queries, payloads, raw errors, headers and instance IDs are not
+metric labels. The same provider connects the HTTP server, gRPC client and gRPC server trace.
+Service identity stays on the resource.
+
+ServiceKit's dependency observer records each Elasticsearch call as the client span
+`elasticsearch <operation>`, `insurance_hub.policy_search.dependencies`,
+`insurance_hub.policy_search.dependency.duration` and a completion log. The declared operations are
+`search` and `replace`; any other value records `unknown`. Outcomes are `success`, `cancelled`,
+`deadline_exceeded` and `error`. The request, dependency and event duration histograms use
+ServiceKit's shared buckets from 5 ms through 10 s. Each worker records its events in the consumer
+span `Kafka policy registration` or `Kafka policy termination`, timed with the observer's clock.
+The event counter and duration histogram record only `registered` or `terminated` (or `unknown`)
+plus `success`, `malformed`, `exhausted`, `error` or `cancelled`; any other outcome records
+`error`. `insurance_hub.policy_search.event.commit.failures` counts offset commit failures by
 the same fixed event type, starting from zero for each type. Workers extract W3C trace context from Kafka headers before projection. Query text,
 event bodies, policy/customer identities, topics, groups and raw dependency errors are omitted.
 
@@ -376,7 +383,7 @@ distinguishes an absent `q`, which returns `InvalidArgument`, from an explicitly
 is passed to Elasticsearch. Cancellation and deadlines keep their gRPC status; unexpected search
 failures return `Internal` with the stable message `internal error`. The generated gateway exposes
 the operation at the exact canonical route `GET /policies` and requires `q` at the HTTP boundary.
-The legacy Java client also binds this exact downstream route; `/policies/` is not canonical and
+The agent-portal gateway binds this exact downstream route; `/policies/` is not canonical and
 returns `404`:
 
 ```sh
@@ -413,7 +420,8 @@ owns this contract, lifecycle, exposure and deployment configuration.
 | Go and shared libraries/tools | `go.mod`, `Makefile` | Exact matching shared pins; independent manifests and tool caches. |
 | Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions and the shared ServiceKit identity policy with the fixed service name. Existing loopback ports preserved. |
 | Safe structured logs | `servicekit/logger`, `internal/logger/logger.go` | Shared UTC, recursive redaction, redacted error objects and trace correlation; local completion message. |
-| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy and local metric views. |
+| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy, runtime scope and latency views. |
+| Dependency telemetry | `servicekit/telemetry`, `internal/telemetry/dependency.go` | ServiceKit's observer owns the names, units, buckets, span shape, `unknown` mapping and error status; Policy Search declares its `insurance_hub.policy_search` prefix, Elasticsearch operations and readiness values. |
 | Gateway, request observation and limits | `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC search gateway, accepted HTTP response and error mapping, bounded transport signals and configurable HTTP/gRPC limits. |
 | Health and lifecycle | `servicekit/health`, `servicekit/lifecycle`, `internal/service/service.go` | RPC, Elasticsearch and enabled-worker Kafka readiness, three listener ownership, HTTP drain and bounded ordered worker/client cleanup. |
 | Business architecture | Product application-owned catalog ports and injected adapters | `internal/application` owns the policy-search and policy-view writer ports, stable selected-window ordering and the event-to-read-model mapping; `internal/elasticsearch` implements query and whole-document replacement adapters. Runtime composition owns separate query and projection clients. |
@@ -519,7 +527,7 @@ partition, offset or error detail. Replayed events replace the same policy-numbe
 bootstrap, a cert-only Kafka CA mount, separate writer credentials, a bounded 30-second initial
 assignment budget and broker-only TCP 9093 egress. QA changes remain Git/Flux owned.
 
-When enabled, each worker extracts incoming W3C trace headers, records a fixed event-type span,
+When enabled, each worker extracts incoming W3C trace headers, records a per-event consumer span,
 decodes the existing envelope and synchronously replaces the number-keyed Elasticsearch document.
 Each record is committed only after it is projected. Input that cannot be decoded, including an
 envelope without a policy or policy number, is skipped and committed with the `malformed`

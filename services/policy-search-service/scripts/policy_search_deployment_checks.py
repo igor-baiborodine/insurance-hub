@@ -245,7 +245,6 @@ def validate_render(
     names = [item.get("metadata", {}).get("name", "") for item in items]
     prefix = environment + "-"
     require(all(name.startswith(prefix) for name in names), "resource prefix differs")
-    require(not any(name.endswith("-legacy") for name in names), "Go overlay owns a Java resource")
     deployments = [item for item in items if item.get("kind") == "Deployment"]
     require(len(deployments) == 1, "overlay must own exactly one Deployment")
     deployment = deployments[0]
@@ -1172,10 +1171,6 @@ def qa_release_ownership() -> None:
     require(
         isinstance(resources, list) and all(isinstance(item, str) for item in resources),
         "QA service aggregate resources are invalid",
-    )
-    require(
-        "./policy-search/legacy" not in resources,
-        "retired QA Policy Search legacy overlay remains active",
     )
     require(
         "./policy-search" not in resources

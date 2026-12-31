@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +51,79 @@ func TestEventObserver_RecordsOnlyBoundedEventSignals(t *testing.T) {
 		if !strings.Contains(combined, expected) {
 			t.Errorf("missing bounded signal %q: %s", expected, combined)
 		}
+	}
+}
+
+// Each consumer span is named after its event, outcomes and event types stay in their bounded
+// sets, and the duration comes from the injected clock.
+func TestEventObserver_NamesSpansPerEventAndBoundsOutcomes(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	recorder := tracetest.NewSpanRecorder()
+	now := time.Unix(1_800_000_000, 0)
+	observer, err := newEventObserver(
+		slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+		sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)),
+		true,
+		func() time.Time { return now },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// when
+	for _, event := range []struct{ eventType, outcome string }{
+		{"registered", "success"},
+		{"terminated", "private-outcome"},
+		{"private-type", "exhausted"},
+	} {
+		ctx, observation := observer.Start(t.Context(), event.eventType)
+		now = now.Add(20 * time.Millisecond)
+		observation.Finish(ctx, event.outcome, nil)
+	}
+
+	// then
+	var names []string
+	for _, span := range recorder.Ended() {
+		names = append(names, span.Name())
+	}
+	wantNames := "[Kafka policy registration Kafka policy termination Kafka policy event]"
+	if fmt.Sprint(names) != wantNames {
+		t.Errorf("span names = %v, want %s", names, wantNames)
+	}
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != "insurance_hub.policy_search.event.duration" {
+				continue
+			}
+			for _, point := range recorded.Data.(metricdata.Histogram[float64]).DataPoints {
+				eventType, _ := point.Attributes.Value(
+					"insurance_hub.policy_search.event.type",
+				)
+				outcome, _ := point.Attributes.Value(
+					"insurance_hub.policy_search.outcome",
+				)
+				events = append(events, eventType.AsString()+" "+outcome.AsString())
+				if point.Sum < 0.0199 || point.Sum > 0.0201 {
+					t.Errorf(
+						"%s duration = %v, want the injected 20 ms",
+						eventType.AsString(),
+						point.Sum,
+					)
+				}
+			}
+		}
+	}
+	sort.Strings(events)
+	wantEvents := "[registered success terminated error unknown exhausted]"
+	if fmt.Sprint(events) != wantEvents {
+		t.Errorf("events = %v, want %s", events, wantEvents)
 	}
 }
 

@@ -11,23 +11,6 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/policy-search-service/internal/config"
 )
 
-var requestBuckets = []float64{
-	0.005,
-	0.01,
-	0.025,
-	0.05,
-	0.075,
-	0.1,
-	0.25,
-	0.5,
-	0.75,
-	1,
-	2.5,
-	5,
-	7.5,
-	10,
-}
-
 // Provider retains Policy Search's gRPC-facing interface while the library owns SDK resources.
 type Provider struct{ *kittelemetry.Provider }
 
@@ -47,7 +30,7 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		}
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
-		RuntimeScope: "insurance-hub/service/runtime",
+		RuntimeScope: kittelemetry.RuntimeScope,
 		MetricViews:  metricViews(),
 	})
 	if err != nil {
@@ -61,17 +44,8 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 // handling.
 func metricViews() []sdkmetric.View {
 	return []sdkmetric.View{
-		kittelemetry.HistogramView(
-			"insurance_hub.policy_search.request.duration",
-			requestBuckets,
-		),
-		kittelemetry.HistogramView(
-			"insurance_hub.policy_search.dependency.duration",
-			requestBuckets,
-		),
-		kittelemetry.HistogramView(
-			"insurance_hub.policy_search.event.duration",
-			requestBuckets,
-		),
+		kittelemetry.LatencyView("insurance_hub.policy_search.request.duration"),
+		kittelemetry.LatencyView("insurance_hub.policy_search.dependency.duration"),
+		kittelemetry.LatencyView("insurance_hub.policy_search.event.duration"),
 	}
 }

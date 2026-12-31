@@ -29,9 +29,9 @@ tests:
   - name: request errors respect the two minute window and recover
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_outcome="success"}'
+      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",insurance_hub_policy_search_outcome="success"}'
         values: '0+8x30'
-      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_outcome="internal_error"}'
+      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",insurance_hub_policy_search_outcome="internal_error"}'
         values: '0+2x16 32+0x14'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicySearchServiceErrorRate",alertstate="firing"}) or vector(0)'
@@ -50,18 +50,32 @@ tests:
           - labels: '{}'
             value: 0
 
+  - name: gateway-side failures alone do not fire the gRPC-counted error rate
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",insurance_hub_policy_search_outcome="success"}'
+        values: '0+8x30'
+      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="http",insurance_hub_policy_search_outcome="internal_error"}'
+        values: '0+8x30'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PolicySearchServiceErrorRate",alertstate="firing"}) or vector(0)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
   - name: request alerts stay inactive below twenty requests
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_outcome="success"}'
+      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",insurance_hub_policy_search_outcome="success"}'
         values: '0+0.4x20'
-      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_outcome="internal_error"}'
+      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",insurance_hub_policy_search_outcome="internal_error"}'
         values: '0+0.1x20'
-      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",le="0.25"}'
+      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",le="0.25"}'
         values: '0+0x20'
-      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",le="1"}'
+      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",le="1"}'
         values: '0+0.5x20'
-      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",le="+Inf"}'
+      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",le="+Inf"}'
         values: '0+0.5x20'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname=~"PolicySearchServiceErrorRate|PolicySearchHighLatency",alertstate="firing"}) or vector(0)'
@@ -73,13 +87,13 @@ tests:
   - name: request latency respects the five minute window and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_outcome="success"}'
+      - series: 'insurance_hub_policy_search_requests_total{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",insurance_hub_policy_search_outcome="success"}'
         values: '0+10x36'
-      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",le="0.25"}'
+      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",le="0.25"}'
         values: '0+1x18 18+10x18'
-      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",le="1"}'
+      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",le="1"}'
         values: '0+10x36'
-      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",le="+Inf"}'
+      - series: 'insurance_hub_policy_search_request_duration_seconds_bucket{service_name="policy-search-service",insurance_hub_policy_search_transport="grpc",le="+Inf"}'
         values: '0+10x36'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicySearchHighLatency",alertstate="firing"}) or vector(0)'
@@ -170,28 +184,50 @@ tests:
           - labels: '{}'
             value: 0
 
-  - name: enabled event failures fire with minimum traffic and recover
+  - name: enabled registration failure fires on the first event and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered",insurance_hub_policy_search_outcome="success"}'
-        values: '0+8x30'
       - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered",insurance_hub_policy_search_outcome="error"}'
-        values: '0+2x16 32+0x14'
+        values: '0+0x2 0+1x2 2+0x14'
       - series: 'insurance_hub_policy_search_event_worker_enabled{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered"}'
-        values: '1x30'
+        values: '1x18'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
-        eval_time: 2m
+        eval_time: 30s
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
-        eval_time: 4m
+      - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing",insurance_hub_policy_search_event_type="registered"}) or vector(0)'
+        eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
       - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
-        eval_time: 14m
+        eval_time: 9m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: enabled termination failure fires per event type and recovers
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="terminated",insurance_hub_policy_search_outcome="error"}'
+        values: '0+0x2 0+1x2 2+0x14'
+      - series: 'insurance_hub_policy_search_event_worker_enabled{service_name="policy-search-service",insurance_hub_policy_search_event_type="terminated"}'
+        values: '1x18'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing",insurance_hub_policy_search_event_type="terminated"}) or vector(0)'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
+        eval_time: 9m
         exp_samples:
           - labels: '{}'
             value: 0
@@ -199,36 +235,37 @@ tests:
   - name: exhausted events fire the failure alert and recover
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered",insurance_hub_policy_search_outcome="success"}'
-        values: '0+8x30'
       - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered",insurance_hub_policy_search_outcome="exhausted"}'
-        values: '0+2x16 32+0x14'
+        values: '0+0x2 0+1x2 2+0x14'
       - series: 'insurance_hub_policy_search_event_worker_enabled{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered"}'
-        values: '1x30'
+        values: '1x18'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
-        eval_time: 4m
+        eval_time: 30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing",insurance_hub_policy_search_event_type="registered"}) or vector(0)'
+        eval_time: 2m
         exp_samples:
           - labels: '{}'
             value: 1
       - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
-        eval_time: 14m
+        eval_time: 9m
         exp_samples:
           - labels: '{}'
             value: 0
 
-  - name: enabled event failure stays inactive below ten completed events
+  - name: cancelled events are not event failures
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered",insurance_hub_policy_search_outcome="success"}'
-        values: '0+0.15x20'
-      - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered",insurance_hub_policy_search_outcome="error"}'
-        values: '0+0.1x20'
+      - series: 'insurance_hub_policy_search_events_total{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered",insurance_hub_policy_search_outcome="cancelled"}'
+        values: '0+1x18'
       - series: 'insurance_hub_policy_search_event_worker_enabled{service_name="policy-search-service",insurance_hub_policy_search_event_type="registered"}'
-        values: '1x20'
+        values: '1x18'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicySearchEventFailure",alertstate="firing"}) or vector(0)'
-        eval_time: 9m
+        eval_time: 5m
         exp_samples:
           - labels: '{}'
             value: 0

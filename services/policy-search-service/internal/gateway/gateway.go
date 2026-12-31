@@ -14,7 +14,7 @@ import (
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
@@ -33,7 +33,6 @@ type Settings struct {
 	RequestTimeout time.Duration
 	MaxBodyBytes   int
 	TracerProvider trace.TracerProvider
-	MeterProvider  metric.MeterProvider
 	Propagator     propagation.TextMapPropagator
 	Observer       *telemetry.RequestObserver
 }
@@ -128,7 +127,7 @@ func NewUnavailableHandler(settings Settings) (http.Handler, error) {
 
 func validSettings(settings Settings) bool {
 	return settings.RequestTimeout > 0 && settings.MaxBodyBytes > 0 &&
-		settings.TracerProvider != nil && settings.MeterProvider != nil &&
+		settings.TracerProvider != nil &&
 		settings.Propagator != nil && settings.Observer != nil
 }
 
@@ -173,7 +172,8 @@ func (handler *Handler) instrument(route string, next http.Handler) http.Handler
 		observed,
 		route,
 		otelhttp.WithTracerProvider(handler.settings.TracerProvider),
-		otelhttp.WithMeterProvider(handler.settings.MeterProvider),
+		// The service's own request metrics are the serving contract, so otelhttp emits none.
+		otelhttp.WithMeterProvider(metricnoop.NewMeterProvider()),
 		otelhttp.WithPropagators(handler.settings.Propagator),
 		otelhttp.WithSpanNameFormatter(func(string, *http.Request) string { return route }),
 	)

@@ -31,9 +31,11 @@ Zipkin bridge. Policy Search owns the meaning and dimensions of its signals; All
 identity enforcement, filtering, queues and delivery. Prometheus owns recording and alert state,
 Grafana owns the provisioned read-only view, and Loki and Tempo own retained logs and traces.
 
-Policy Search emits request count and duration; Elasticsearch search/replace count, duration and
-client spans; per-check dependency readiness gauges; registered/terminated event count and
-duration; worker enabled and in-flight-age gauges; Go runtime metrics; safe completion logs; and transport/dependency/event traces. The
+Policy Search emits request count and duration; Elasticsearch `search`/`replace` count, duration
+and `elasticsearch <operation>` client spans; per-check dependency readiness gauges;
+registered/terminated event count and duration with the `Kafka policy registration` and
+`Kafka policy termination` consumer spans; worker enabled and in-flight-age gauges; Go runtime
+metrics; safe completion logs; and transport/dependency/event traces. The
 Elasticsearch service remains the query and projection dependency. Kafka remains the event source
 when workers are enabled, but this monitoring contract does not expose topic, group or record
 identity.
@@ -223,16 +225,19 @@ implementation to `go`, and begin with a 15-minute range. Expand to one hour onl
 rollout window requires it. Keep auto-refresh at 30 seconds; broad multi-day ranges can hide Pod
 identity changes and create expensive backend queries.
 
-Start with request rate/error/latency and readiness. Compare Elasticsearch outcome and duration
-with request latency. Readiness is recorded per evaluated check as
+Start with request rate/error/latency and readiness. Each HTTP request also crosses the local gRPC
+server once, so the error-rate and latency panels and alerts count `transport="grpc"`; *Request
+rate* shows both transports. Compare Elasticsearch outcome and duration with request latency. Readiness is recorded per evaluated check as
 `insurance_hub_policy_search_dependency_ready` (1 or 0) with
 `insurance_hub_policy_search_dependency` set to `gateway`, `elasticsearch`, `registration` or
-`termination`; the **Elasticsearch readiness** panel and the `registration ready` and
-`termination ready` lines of **Event worker state** chart them. A failed earlier check leaves the
+`termination`; the **Elasticsearch readiness** panel, the `gateway ready` line of **Readiness and
+restarts** and the `registration ready` and `termination ready` lines of **Event worker state**
+chart them. A failed earlier check leaves the
 later gauges at their last value, so read them in that order. Check event rate/duration plus both
 fixed worker-state series. Use the failed
-request/worker log panel to copy one safe `trace_id`, then open the matching Tempo trace and compare
-the gateway, RPC and Elasticsearch spans. Never paste query text, policy identifiers or raw event
+request/worker log panel, which shows only failure outcomes, to copy one safe `trace_id`, then open
+the matching Tempo trace and compare the gateway, RPC and Elasticsearch spans, or the consumer span
+and its `elasticsearch replace` call for an event. Never paste query text, policy identifiers or raw event
 bodies into dashboard variables or evidence.
 
 ## Investigation queries
@@ -252,7 +257,8 @@ sum by (insurance_hub_policy_search_outcome) (
 ```promql
 histogram_quantile(0.95,
   sum by (le) (rate(insurance_hub_policy_search_request_duration_seconds_bucket{
-    service_name="policy-search-service",deployment_environment_name="qa"
+    service_name="policy-search-service",deployment_environment_name="qa",
+    insurance_hub_policy_search_transport="grpc"
   }[5m])))
 ```
 
@@ -342,9 +348,11 @@ then follow a trace into Elasticsearch. For Elasticsearch failure or latency, ch
 readiness and the service deployment runbook before changing timeouts. For
 `PolicySearchElasticsearchNotReady`, confirm `/readyz` is 503 while `/livez` stays 200, then
 inspect the Elasticsearch cluster, the reader and writer Secrets, the CA and the NetworkPolicy;
-the worker readiness gauges are stale until Elasticsearch recovers. Event failure requires at
-least ten completions; inspect safe worker logs, readiness, assignment and Elasticsearch writer
-health. For resource pressure, unavailable or restart alerts, correlate Pod events, previous state,
+the worker readiness gauges are stale until Elasticsearch recovers. `PolicySearchEventFailure`
+fires per event type on the first `malformed`, `exhausted` or `error` event in five minutes while
+that worker is enabled; `cancelled` is not a failure, because shutdown or a lost assignment ends
+the retry and the next owner receives the record. Inspect safe worker logs, readiness, assignment
+and Elasticsearch writer health. For resource pressure, unavailable or restart alerts, correlate Pod events, previous state,
 limits and the exact rollout. For telemetry delivery failure/backlog, keep the service available
 while isolating Alloy, Prometheus, Loki or Tempo.
 
@@ -378,7 +386,7 @@ kubectl --context qa-insurance-hub -n qa-monitoring delete \
 Read back absence or restored hashes, verify Product resources remain unchanged and confirm
 Prometheus/Grafana are healthy. Follow a live rollback with the reviewed repository revert needed
 to preserve the durable state. Never delete or roll back shared monitoring releases, PVCs,
-Elasticsearch, Kafka, Java resources, Product assets or Policy Search deployment resources from
+Elasticsearch, Kafka, Product assets or Policy Search deployment resources from
 this runbook.
 
 Stop `make -C k8s grafana-ui` with Ctrl+C. The verifier and disposable harness own and verify
