@@ -646,11 +646,9 @@ def sanitize_go_span(service_domain: str, attributes: Mapping[str, object]) -> d
         f"insurance_hub.{service_domain}.operation",
         f"insurance_hub.{service_domain}.transport",
         f"insurance_hub.{service_domain}.outcome",
-        f"insurance_hub.{service_domain}.database.stage",
         f"insurance_hub.{service_domain}.event.type",
         f"insurance_hub.{service_domain}.statement.outcome",
         f"insurance_hub.{service_domain}.dependency",
-        f"insurance_hub.{service_domain}.stage",
         f"insurance_hub.{service_domain}.lookup.outcome",
         f"insurance_hub.{service_domain}.handshake.outcome",
     }
@@ -692,7 +690,6 @@ def sanitize_datapoint(
         f"{application_prefix}.event.commit.failures",
         f"{application_prefix}.event.worker.enabled",
         f"{application_prefix}.event.worker.in_flight_age",
-        f"{application_prefix}.event.worker.failed",
     }:
         dimensions = (
             f"{application_prefix}.event.type",
@@ -712,7 +709,6 @@ def sanitize_datapoint(
         dimensions = (
             f"{application_prefix}.dependency",
             f"{application_prefix}.operation",
-            f"{application_prefix}.stage",
             f"{application_prefix}.outcome",
         )
     elif metric_name == f"{application_prefix}.dependency.ready":
