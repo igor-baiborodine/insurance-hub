@@ -141,7 +141,7 @@ Stop before mutation when the context, namespace, source revision, service selec
 name/UID, Dashboard image identity or current asset source differs from the reviewed record. Also
 stop for missing Dashboard signals, unexplained firing alerts, a mutable Grafana provider, an
 unbounded/sensitive query or any operation that would alter shared monitoring releases, PVCs,
-Alloy, Prometheus, Loki, Tempo, Elasticsearch, Kafka, Java resources or another service's assets.
+Alloy, Prometheus, Loki, Tempo, Elasticsearch, Kafka or another service's assets.
 
 For a first installation, when both `.absent` markers exist, run the selected-service read-only
 pre-provision verifier before creating either object:
@@ -393,7 +393,7 @@ kubectl --context qa-insurance-hub -n qa-monitoring delete \
 ```
 
 Verify exact absence and the continued health of shared monitoring and other service assets. Do
-not delete the Grafana/Prometheus releases, PVCs, Dashboard workload, Java resources, data services
+not delete the Grafana/Prometheus releases, PVCs, Dashboard workload, data services
 or ordinary Dashboard index/topic/identity from this runbook. Stop a foreground UI or port-forward with
 Ctrl+C and verify the owning command removed its local process. Inspect an exact recorded name
 after interruption; do not use broad process or Kubernetes selectors for cleanup.

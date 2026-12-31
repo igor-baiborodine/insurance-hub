@@ -19,8 +19,7 @@
 
 This runbook owns qualification and guarded operation of the private Go Dashboard queries and its
 registration worker. Local-dev and QA use `policy_stats`, `policy-registered` and
-`dashboard-service` with ordinary Elasticsearch and Kafka trust Secrets. The retained Java source
-and manifests are separate legacy assets and are not deployment prerequisites.
+`dashboard-service` with ordinary Elasticsearch and Kafka trust Secrets.
 
 Use the companion [observability runbook](observability-runbook.md) for Dashboard monitoring
 source validation, QA provisioning/read-back, investigation and monitoring restoration. The two
@@ -429,7 +428,7 @@ that exact recorded name and preserve an unexpected resource for diagnosis.
 Do not use broad namespace, Pod, process or consumer-group cleanup.
 
 Reader rotation remains an explicit administrative action with its own confirmation. Removing group
-offsets, ordinary data, shared Kafka/Elasticsearch/Alloy resources, Java authority or persistent
+offsets, ordinary data, shared Kafka/Elasticsearch/Alloy resources or persistent
 QA Flux ownership is outside this runbook.
 
 ## Evidence checklist and later ownership
