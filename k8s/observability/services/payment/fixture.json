@@ -13,31 +13,31 @@
     {
       "name": "insurance_hub_payment_requests_total",
       "use_common_labels": true,
-      "labels": {"insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "success", "insurance_hub_payment_transport": "http"},
+      "labels": {"insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "success", "insurance_hub_payment_transport": "grpc"},
       "value": {"kind": "linear", "initial": 0, "step": 10}
     },
     {
       "name": "insurance_hub_payment_requests_total",
       "use_common_labels": true,
-      "labels": {"insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "internal_error", "insurance_hub_payment_transport": "http"},
+      "labels": {"insurance_hub_payment_operation": "list_accounts", "insurance_hub_payment_outcome": "internal_error", "insurance_hub_payment_transport": "grpc"},
       "value": 0
     },
     {
       "name": "insurance_hub_payment_request_duration_seconds_bucket",
       "use_common_labels": true,
-      "labels": {"insurance_hub_payment_transport": "http", "le": "0.5"},
+      "labels": {"insurance_hub_payment_transport": "grpc", "le": "0.5"},
       "value": {"kind": "linear", "initial": 0, "step": 8}
     },
     {
       "name": "insurance_hub_payment_request_duration_seconds_bucket",
       "use_common_labels": true,
-      "labels": {"insurance_hub_payment_transport": "http", "le": "1"},
+      "labels": {"insurance_hub_payment_transport": "grpc", "le": "1"},
       "value": {"kind": "linear", "initial": 0, "step": 10}
     },
     {
       "name": "insurance_hub_payment_request_duration_seconds_bucket",
       "use_common_labels": true,
-      "labels": {"insurance_hub_payment_transport": "http", "le": "+Inf"},
+      "labels": {"insurance_hub_payment_transport": "grpc", "le": "+Inf"},
       "value": {"kind": "linear", "initial": 0, "step": 10}
     },
     {

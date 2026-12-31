@@ -644,7 +644,7 @@ def qa_release_ownership() -> None:
     paths = [posixpath.normpath(resource) for resource in resources]
     require(
         not any(path.startswith("payment/") for path in paths),
-        "QA must not include nested Payment resources such as the legacy overlay",
+        "QA must not include nested Payment resources",
     )
     require("payment" not in paths, "shared QA ownership must not activate Payment")
     flux_resources = yaml.safe_load((ROOT / "k8s/flux/qa/kustomization.yaml").read_text())[

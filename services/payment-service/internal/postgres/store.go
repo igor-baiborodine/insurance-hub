@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/postgres/dbgen"
@@ -35,7 +37,7 @@ type StoreSettings struct {
 	QueryTimeout   time.Duration
 	// Calls and Pool are optional; without them the store records no telemetry.
 	Calls CallObserver
-	Pool  *PoolObserver
+	Pool  *kittelemetry.PoolObserver
 }
 
 // Store reads and writes Payment accounts through the runtime writer pool.
@@ -558,7 +560,7 @@ func (store *Store) begin(
 	defer cancel()
 	started := time.Now()
 	tx, err := store.pool.BeginTx(acquireCtx, options)
-	store.settings.Pool.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	store.settings.Pool.RecordAcquire(ctx, acquireCtx, time.Since(started), err)
 	if err != nil {
 		return nil, beginError(acquireCtx, operation, err)
 	}

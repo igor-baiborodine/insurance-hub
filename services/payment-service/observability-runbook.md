@@ -12,6 +12,8 @@
     - [Resource pressure and unavailability](#resource-pressure-and-unavailability)
     - [Missing or failing telemetry](#missing-or-failing-telemetry)
     - [Database readiness](#database-readiness)
+    - [Database pool pressure and timeouts](#database-pool-pressure-and-timeouts)
+    - [Registration event failures](#registration-event-failures)
     - [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit)
     - [Exhausted registration skip](#exhausted-registration-skip)
     - [Malformed registration skip](#malformed-registration-skip)
@@ -64,6 +66,18 @@ The dashboard charts the calls in **PostgreSQL call outcomes**, **PostgreSQL and
 **Object-store call outcomes** and **Object-store call latency percentiles**, and the writer pool
 in **Database pool pressure**. A rising pool wait with used connections at the maximum, or any
 acquisition timeout, means the pool is saturated rather than the database slow.
+`PaymentDatabasePoolPressure` and `PaymentDatabasePoolTimeouts` alert on it, grouped by
+`db_client_connection_pool_name`.
+
+Every request, through the HTTP gateway or direct, reaches the gRPC server exactly once, so the
+error-rate and latency alerts and panels count `insurance_hub_payment_transport="grpc"`; the
+request-rate panel shows both transports.
+
+The registration worker records one `insurance_hub_payment_events_total` outcome per record, by
+`insurance_hub_payment_event_type`: `success`, `malformed`, `exhausted`, `error` or `cancelled`.
+`PaymentEventFailure` fires on any `malformed`, `exhausted` or `error` outcome while the worker is
+enabled. `cancelled` is not a failure: shutdown or a lost assignment ends the retry, and the next
+owner receives the record.
 
 Both workers should report enabled for a serving workload.
 `enabled=0` means a worker is disabled, not that its telemetry is missing. A completed
@@ -219,9 +233,21 @@ cmp "$MONITORING_EVIDENCE_DIR/candidate-dashboard.yaml" \
 ```
 
 Read the active Prometheus group and Grafana dashboard UID through bounded loopback port-forwards.
-The Payment live verifier is completed in Step 6; until that owner supports `payment`, do not
-substitute another service's verifier or claim its result. Preserve live read-back as a Step 6
-gate.
+The shared `verify-service-observability` target has no Payment probe; do not substitute another
+service's verifier or claim its result. Verify live Payment signals over a bounded window with
+these queries, then follow one result's `trace_id` from a completion log to its trace:
+
+```promql
+sum by (insurance_hub_payment_transport, insurance_hub_payment_operation, insurance_hub_payment_outcome) (
+  increase(insurance_hub_payment_requests_total{service_name="payment-service"}[15m]))
+min by (insurance_hub_payment_dependency) (
+  insurance_hub_payment_dependency_ready{service_name="payment-service"})
+sum by (insurance_hub_payment_event_type, insurance_hub_payment_outcome) (
+  increase(insurance_hub_payment_events_total{service_name="payment-service"}[15m]))
+sum by (db_client_connection_pool_name, db_client_connection_state) (
+  db_client_connection_count{service_name="payment-service"})
+ALERTS{service="payment-service",alertstate="firing"}
+```
 
 ## Investigation workflow
 
@@ -243,10 +269,11 @@ classifying a Payment defect. Recover only through a reviewed release/revert; ne
 
 ### Service errors and latency
 
-`PaymentServiceErrorRate` requires at least 20 private HTTP requests and a five-minute unexpected
-error ratio above 5% for two minutes. `PaymentHighLatency` requires the same traffic gate and p95
-above 500ms for five minutes. Split by fixed operation and outcome, confirm the HTTP edge is not
-double-counted with the internal gRPC hop, and open a representative trace. Check dependency
+`PaymentServiceErrorRate` requires at least 20 requests and a five-minute unexpected error ratio
+above 5% for two minutes. `PaymentHighLatency` requires the same traffic gate and p95 above 500ms
+for five minutes. Both count the gRPC server, which every request reaches once. Split by fixed
+operation and outcome, compare the HTTP gateway series for failures recorded only at the edge, and
+open a representative trace. Check dependency
 readiness and Pod resources before changing a threshold. Recovery is the same five-minute window
 at or below the threshold with a current runtime series.
 
@@ -279,19 +306,41 @@ values. A database failure short-circuits later checks, so registration and stat
 unknown until a complete post-recovery probe. Recovery requires database readiness 1, a complete
 probe with all reached dependencies current and `/readyz` returning `200 ready`.
 
+### Database pool pressure and timeouts
+
+`PaymentDatabasePoolPressure` means used `payment-writer` connections stayed above 80% of the pool
+maximum for five minutes. `PaymentDatabasePoolTimeouts` means a connection acquisition timed out
+while the caller still waited. Compare **Database pool pressure** with the pool wait p95 in
+**PostgreSQL and pool latency**, find the slow PostgreSQL operations in **PostgreSQL call
+outcomes**, and check registration and statement worker load and PostgreSQL capacity. Do not
+raise `DB_MAX_CONNS` without review. Recovery is used connections at or below 80% and no timeout
+in five minutes.
+
+### Registration event failures
+
+`PaymentEventFailure` names the event type; split its five-minute increase by outcome and follow
+the matching case:
+
+- `error`: [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit);
+- `exhausted`: [Exhausted registration skip](#exhausted-registration-skip);
+- `malformed`: [Malformed registration skip](#malformed-registration-skip).
+
+`PaymentEventCommitFailure` follows the commit branch of
+[Registration hold and uncertain commit](#registration-hold-and-uncertain-commit). Each alert
+clears when its five-minute window contains no new failure.
+
 ### Registration hold and uncertain commit
 
-`PaymentRegistrationHeld` fires on the bounded `error` outcome. A failed account operation or
+The bounded `error` outcome raises `PaymentEventFailure`. A failed account operation or
 offset commit is retried up to three times, after 1 s, 2 s and 4 s, and each failed attempt
 records `error`; a failed account operation also logs one fixed
-`policy account registration failed` error. The service keeps running. A registration that still fails is skipped and raises
-`PaymentRegistrationExhausted`. A record from an unexpected topic stops the worker
-without a further commit. `PaymentRegistrationCommitFailure` records each failed commit attempt
+`policy account registration failed` error. The service keeps running. A registration that still fails is skipped with the `exhausted` outcome. A record from an unexpected topic stops the worker
+without a further commit. `PaymentEventCommitFailure` fires on each failed commit attempt, which is counted
 separately. The commit-failure counter starts at zero for `registered`, so the alert sees the first
 failure. Both preserve the serving group position. An
 `error` outcome without a commit-failure increase means the account operation failed, or a record
 arrived from an unexpected topic. A registration that cannot be decoded or validated has the
-`malformed` outcome instead and raises `PaymentRegistrationMalformed`, not either of these alerts.
+`malformed` outcome instead; see [Malformed registration skip](#malformed-registration-skip).
 Never print the held record, skip it, reset the group or manually advance its offset.
 
 For the disposable qualification group, compare start, committed-next and log-end offsets before
@@ -313,7 +362,7 @@ runbook does not authorize live offset changes.
 
 ### Exhausted registration skip
 
-`PaymentRegistrationExhausted` means the account operation for a registration still failed after
+An `exhausted` outcome of `PaymentEventFailure` means the account operation for a registration still failed after
 three retries, so the worker committed the record with the `exhausted` outcome and one fixed
 `policy event skipped after retries` error, and handled the next one. Readiness is unaffected. The
 skipped policy has no account and no expected debit.
@@ -326,7 +375,7 @@ clears when no further record is skipped in five minutes.
 
 ### Malformed registration skip
 
-`PaymentRegistrationMalformed` means a registration could not be decoded or validated: invalid
+A `malformed` outcome of `PaymentEventFailure` means a registration could not be decoded or validated: invalid
 JSON, a missing or null `policy`, a missing policy number, a key that differs from the number, or
 an invalid premium or date. Redelivery cannot change such a record, so the worker skipped it with
 the `malformed` outcome and one fixed `malformed policy event skipped` warning, committed it and
@@ -398,8 +447,9 @@ not authorize an active deployed schedule.
 
 ### Worker stalls and disabled controls
 
-`PaymentRegistrationStalled` requires registration worker enabled 1 and in-flight age above 120
-seconds for two minutes. `PaymentStatementStalled` requires statement worker enabled 1 and age
+`PaymentEventStalled` requires registration worker enabled 1 and in-flight age above 30 seconds
+for the same event type for two minutes. Three retries after 1, 2 and 4 seconds, each with its
+bounded account operation, finish well within 30 seconds. `PaymentStatementStalled` requires statement worker enabled 1 and age
 above 300 seconds for two minutes. Confirm the expected enabled setting and whether the same
 work item is still in flight. An `idle` statement tick is healthy. A disabled worker must not
 trigger a stall alert from an old age sample. Missing worker series indicates telemetry loss,
@@ -413,9 +463,9 @@ ratio to recovery, with the 20-request gate and wrong-service controls. Follow
 unexpected outcome ratio, then confirm it clears after the five-minute window contains no new
 unexpected failures.
 
-The worker fixtures exercise registration held/commit failure/stall and statement
+The worker fixtures exercise registration failure/commit failure/stall and statement
 review/pending-archive/dependency-failure/stall from healthy through firing to cleared. Follow the
-registration alert to [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit)
+registration alert to [Registration event failures](#registration-event-failures)
 and verify committed-next is unchanged. Follow the pending-archive alert to
 [Statement review and archive recovery](#statement-review-and-archive-recovery) and verify the
 exact-version retry leaves the credit count unchanged. Disabled registration and idle/disabled
@@ -429,12 +479,11 @@ statement controls must produce no worker alert.
 | `PaymentResourcePressure`, `PaymentUnavailable`, `PaymentUnexpectedRestart` | [Resource pressure and unavailability](#resource-pressure-and-unavailability), then [Release identity mismatch](#release-identity-mismatch). |
 | `PaymentTelemetryMissing`, `PaymentTelemetryDeliveryFailure`, `PaymentTelemetryBacklog` | [Missing or failing telemetry](#missing-or-failing-telemetry). |
 | `PaymentDatabaseNotReady` | [Database readiness](#database-readiness). |
+| `PaymentDatabasePoolPressure`, `PaymentDatabasePoolTimeouts` | [Database pool pressure and timeouts](#database-pool-pressure-and-timeouts). |
 | `PaymentObjectStoreNotReady` | [Object-store failures](#object-store-failures). |
 | `PaymentStatementDependencyFailure` | [Statement dependency failures](#statement-dependency-failures). |
-| `PaymentRegistrationHeld`, `PaymentRegistrationCommitFailure` | [Registration hold and uncertain commit](#registration-hold-and-uncertain-commit). |
-| `PaymentRegistrationMalformed` | [Malformed registration skip](#malformed-registration-skip). |
-| `PaymentRegistrationExhausted` | [Exhausted registration skip](#exhausted-registration-skip). |
-| `PaymentRegistrationStalled`, `PaymentStatementStalled` | [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls). |
+| `PaymentEventFailure`, `PaymentEventCommitFailure` | [Registration event failures](#registration-event-failures). |
+| `PaymentEventStalled`, `PaymentStatementStalled` | [Worker stalls and disabled controls](#worker-stalls-and-disabled-controls). |
 | `PaymentStatementReview`, `PaymentStatementPendingArchive` | [Statement review and archive recovery](#statement-review-and-archive-recovery). |
 
 Do not change thresholds, windows or selectors to hide missing or firing data.

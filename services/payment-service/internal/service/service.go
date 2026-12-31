@@ -16,6 +16,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpcgo "google.golang.org/grpc"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/lifecycle"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	paymentv1 "github.com/igor-baiborodine/insurance-hub/services/payment-service/gen/payment/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/payment-service/internal/application"
@@ -214,7 +216,7 @@ func newGatewayConnection(
 		grpcgo.WithTransportCredentials(insecure.NewCredentials()),
 		grpcgo.WithStatsHandler(otelgrpc.NewClientHandler(
 			otelgrpc.WithTracerProvider(provider.TracerProvider()),
-			otelgrpc.WithMeterProvider(provider.MeterProvider()),
+			otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()),
 			otelgrpc.WithPropagators(provider.GRPCPropagator()),
 		)),
 		grpcgo.WithUnaryInterceptor(gateway.ClearApplicationMetadata),
@@ -232,7 +234,7 @@ func newGatewayConnection(
 
 type runningService struct {
 	pool                  databasePool
-	poolObserver          *postgres.PoolObserver
+	poolObserver          *kittelemetry.PoolObserver
 	store                 *postgres.Store
 	objectStore           statementObjectStore
 	kafka                 kafkaDependency
@@ -350,7 +352,6 @@ func run(
 			MaxReceiveBytes: settings.MaxReceiveBytes,
 			MaxSendBytes:    settings.MaxSendBytes,
 			Observer:        observer,
-			MeterProvider:   provider.MeterProvider(),
 		}, listAccounts.Execute, getAccountBalance.Execute,
 	)
 	if err != nil {
@@ -426,7 +427,7 @@ func run(
 		if runtime.connection.GetState() != connectivity.Ready {
 			gatewayErr = errors.New("gateway connection is not ready")
 		}
-		dependencyObserver.Record(probeCtx, "gateway", gatewayErr)
+		dependencyObserver.Record(probeCtx, telemetry.ReadinessGateway, gatewayErr)
 		if gatewayErr != nil {
 			return gatewayErr
 		}
@@ -442,14 +443,22 @@ func run(
 		}
 		if runtime.worker != nil {
 			registrationErr := runtime.worker.Check(probeCtx)
-			dependencyObserver.Record(probeCtx, "registration", registrationErr)
+			dependencyObserver.Record(
+				probeCtx,
+				telemetry.ReadinessRegistration,
+				registrationErr,
+			)
 			if registrationErr != nil {
 				return registrationErr
 			}
 		}
 		if runtime.statementWorker != nil {
 			statementErr := runtime.statementWorker.Check(probeCtx)
-			dependencyObserver.Record(probeCtx, "statement", statementErr)
+			dependencyObserver.Record(
+				probeCtx,
+				telemetry.ReadinessStatement,
+				statementErr,
+			)
 			return statementErr
 		}
 		return nil
@@ -462,7 +471,6 @@ func run(
 		RequestTimeout: settings.RequestTimeout,
 		MaxBodyBytes:   settings.HTTPMaxBodyBytes,
 		TracerProvider: provider.TracerProvider(),
-		MeterProvider:  provider.MeterProvider(),
 		Propagator:     provider.HTTPPropagator(),
 		Observer:       observer,
 	}

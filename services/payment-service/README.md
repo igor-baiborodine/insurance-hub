@@ -293,7 +293,7 @@ client and registered gRPC server; arbitrary application metadata and B3 propaga
 Each consumed registration continues the producer's trace from its `traceparent` and `tracestate`
 record headers.
 
-The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.3.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -304,13 +304,22 @@ diagnostic handler before enabled providers and restores the previous handler af
 bounded HTTP and gRPC transport outcomes. Request instruments and their attributes use the
 `insurance_hub.<domain>.*` form with this module's telemetry domain. Metric labels are limited
 to `insurance_hub.payment.operation`, `insurance_hub.payment.transport`,
-`insurance_hub.payment.outcome` and the final HTTP or RPC status code. The HTTP route
-(`GET /payment/accounts`, `GET /payment/accounts/{accountNumber}` or `unmatched`) is recorded on the
-span only; gRPC records the fixed account operation and final status. Request paths, queries,
-payloads, raw errors, headers, account identifiers, amounts and instance IDs
-are not metric labels. The request, event and statement-import duration histograms use explicit
-seconds-scale buckets from 5 ms through 10 s. The same provider connects the HTTP server, gRPC
-client and gRPC server trace. Service identity stays on the resource.
+`insurance_hub.payment.outcome` and the final HTTP or RPC status code. The matched HTTP route
+(`/payment/accounts` or `/payment/accounts/{accountNumber}`) stays on the span as `http.route`; an
+unmatched route records operation `unknown` and no route. gRPC records the fixed account operation
+and final status. Request outcomes are `success`, `invalid_request`, `cancelled`,
+`deadline_exceeded` and `internal_error`, recorded under the shared `insurance-hub/service` scope;
+the `otelhttp` and `otelgrpc` handlers record no library metrics.
+`insurance_hub.payment.dependencies` and `insurance_hub.payment.dependency.duration` record
+PostgreSQL and object-store calls by dependency, operation and outcome, and
+`insurance_hub.payment.dependency.ready` records `gateway`, `postgresql`, `object_store`,
+`registration` and `statement` readiness. ServiceKit's dependency observer records these signals
+from Payment's declared values; any other value records `unknown`. The writer pool reports
+`db.client.connection.count`, `.max`, `.wait_time` and `.timeouts` under `payment-writer` through
+ServiceKit's pool observer. Request paths, queries, payloads, raw errors, headers, account
+identifiers, amounts and instance IDs are not metric labels. The request, dependency, event and
+statement-import durations use ServiceKit's shared 5 ms – 10 s buckets. The same provider connects
+the HTTP server, gRPC client and gRPC server trace. Service identity stays on the resource.
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
@@ -430,8 +439,8 @@ primitives.
 | `internal/gateway` | Strict HTTP contract, generated client registration, safe status mapping, metadata policy and HTTP telemetry. |
 | `internal/grpc` | Generated Payment registration, the injected `ListAccounts` and `GetAccountBalance` functions, account projection, request validation, deadlines, size limits, safe status mapping and final-status observation. |
 | `internal/config` | Compose shared setting groups, load the environment and apply service identity and cross-setting policy. |
-| `internal/logger`, `internal/telemetry` | Completion-log and bounded account/event/statement signal contracts; shared provider construction with local policy and metric views. Statement diagnostics expose only `idle`, `archived`, `review`, `posted_awaiting_archive` or `dependency_failure`, duration and worker state; they omit keys, rows, accounts and amounts. |
-| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, and SDK resource ownership. |
+| `internal/logger`, `internal/telemetry` | Completion-log and bounded account/event/statement signal contracts, Payment's declared dependency values; shared provider construction with local policy and ServiceKit metric views. Statement diagnostics expose only `idle`, `archived`, `review`, `posted_awaiting_archive` or `dependency_failure`, duration and worker state; they omit keys, rows, accounts and amounts. |
+| `servicekit/config`, `servicekit/identity`, `servicekit/logger`, `servicekit/health`, `servicekit/lifecycle`, `servicekit/telemetry` | Published shared settings, identity fields and validation policy, parsing, safe logs, probes, drain and stop mechanics, SDK resource ownership, and the pool and dependency observers. |
 | `api/payment/v1`, `gen/payment/v1`, `gen/openapiv2/payment/v1` | Editable protobuf/HTTP contract and generated Go, gateway and Swagger output; compatibility baseline remains separate. |
 
 In this component diagram, solid arrows show source dependencies: the importing package points at
