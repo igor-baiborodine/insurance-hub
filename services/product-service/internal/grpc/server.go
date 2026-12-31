@@ -197,11 +197,7 @@ func (server *productServer) transportError(
 	ctx context.Context,
 	err error,
 ) error {
-	if errors.Is(err, errInvalidDomainProduct) {
-		telemetry.MarkError(ctx, application.ErrInvalidDefinition)
-	} else {
-		telemetry.MarkError(ctx, err)
-	}
+	telemetry.MarkError(ctx, err)
 	switch {
 	case errors.Is(err, context.Canceled):
 		return status.Error(codes.Canceled, context.Canceled.Error())

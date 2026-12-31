@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/postgres/dbgen"
@@ -20,7 +22,7 @@ type Reader struct {
 	acquireTimeout time.Duration
 	queryTimeout   time.Duration
 	calls          CallObserver
-	poolObserver   *PoolObserver
+	poolObserver   *kittelemetry.PoolObserver
 }
 
 var _ application.ProductReader = (*Reader)(nil)
@@ -30,7 +32,7 @@ func (reader *Reader) ListProducts(
 	ctx context.Context,
 ) (products []domain.Product, resultErr error) {
 	ctx, finish := reader.observe(ctx, "list_products")
-	defer func() { finish(ctx, callOutcome(resultErr)) }()
+	defer func() { finish(ctx, kittelemetry.ErrorOutcome(resultErr)) }()
 	connection, err := reader.acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -61,7 +63,7 @@ func (reader *Reader) GetProduct(
 	code string,
 ) (product domain.Product, found bool, resultErr error) {
 	ctx, finish := reader.observe(ctx, "get_product")
-	defer func() { finish(ctx, callOutcome(resultErr)) }()
+	defer func() { finish(ctx, kittelemetry.ErrorOutcome(resultErr)) }()
 	connection, err := reader.acquire(ctx)
 	if err != nil {
 		return domain.Product{}, false, err
@@ -90,7 +92,7 @@ func (reader *Reader) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	defer cancel()
 	started := time.Now()
 	connection, err := reader.pool.Acquire(acquireCtx)
-	reader.poolObserver.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	reader.poolObserver.RecordAcquire(ctx, acquireCtx, time.Since(started), err)
 	if err != nil {
 		return nil, classifyContext("acquire connection", acquireCtx, err)
 	}

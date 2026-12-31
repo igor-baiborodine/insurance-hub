@@ -27,6 +27,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	productv1 "github.com/igor-baiborodine/insurance-hub/services/product-service/gen/product/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/config"
@@ -51,10 +53,10 @@ func TestRun_TraversesRealGatewayRPCAndReadiness(t *testing.T) {
 		}
 		return nil
 	}
-	deps.newPoolObserver = func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error) {
+	deps.newPoolObserver = func(*pgxpool.Pool, metric.MeterProvider) (*kittelemetry.PoolObserver, error) {
 		return nil, nil
 	}
-	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.ProductReader, error) {
+	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *kittelemetry.PoolObserver) (application.ProductReader, error) {
 		return fakeProductReader{}, nil
 	}
 	var listenerMu sync.Mutex
@@ -188,11 +190,11 @@ func TestRun_ForcesStalledRPCWithinShutdownBudget(t *testing.T) {
 	}
 	deps.openPool = func(context.Context, config.Database) (*pgxpool.Pool, error) { return nil, nil }
 	deps.checkDatabase = func(context.Context, *pgxpool.Pool) error { return nil }
-	deps.newPoolObserver = func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error) {
+	deps.newPoolObserver = func(*pgxpool.Pool, metric.MeterProvider) (*kittelemetry.PoolObserver, error) {
 		return nil, nil
 	}
 	reader := &stallingProductReader{started: make(chan struct{}), release: make(chan struct{})}
-	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.ProductReader, error) {
+	deps.newReader = func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *kittelemetry.PoolObserver) (application.ProductReader, error) {
 		return reader, nil
 	}
 	var listenerMu sync.Mutex

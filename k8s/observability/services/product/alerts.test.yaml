@@ -29,9 +29,9 @@ tests:
   - name: service errors fire above five percent with minimum traffic and recover
     interval: 30s
     input_series:
-      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_outcome="success"}'
+      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc",insurance_hub_product_outcome="success"}'
         values: '0+9x30'
-      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_outcome="internal_error"}'
+      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc",insurance_hub_product_outcome="internal_error"}'
         values: '0+1x16 16+0x14'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="ProductServiceErrorRate",alertstate="firing"}) or vector(0)'
@@ -45,16 +45,30 @@ tests:
           - labels: '{}'
             value: 0
 
+  - name: gateway-side failures alone do not fire the gRPC-counted error rate
+    interval: 30s
+    input_series:
+      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc",insurance_hub_product_outcome="success"}'
+        values: '0+9x30'
+      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="http",insurance_hub_product_outcome="internal_error"}'
+        values: '0+9x30'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="ProductServiceErrorRate",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
   - name: error and latency alerts stay inactive below twenty requests
     interval: 30s
     input_series:
-      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_outcome="success"}'
+      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc",insurance_hub_product_outcome="success"}'
         values: '0+0.4x20'
-      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_outcome="internal_error"}'
+      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc",insurance_hub_product_outcome="internal_error"}'
         values: '0+0.1x20'
-      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",le="0.5"}'
+      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",insurance_hub_product_transport="grpc",le="0.5"}'
         values: '0+0x20'
-      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",le="+Inf"}'
+      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",insurance_hub_product_transport="grpc",le="+Inf"}'
         values: '0+0.5x20'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname=~"ProductServiceErrorRate|ProductHighLatency",alertstate="firing"}) or vector(0)'
@@ -66,13 +80,13 @@ tests:
   - name: high request latency fires with traffic and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_outcome="success"}'
+      - series: 'insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc",insurance_hub_product_outcome="success"}'
         values: '0+10x34'
-      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",le="0.5"}'
+      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",insurance_hub_product_transport="grpc",le="0.5"}'
         values: '0+1x16 16+10x18'
-      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",le="1"}'
+      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",insurance_hub_product_transport="grpc",le="1"}'
         values: '0+10x34'
-      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",le="+Inf"}'
+      - series: 'insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",insurance_hub_product_transport="grpc",le="+Inf"}'
         values: '0+10x34'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="ProductHighLatency",alertstate="firing"}) or vector(0)'
@@ -89,9 +103,9 @@ tests:
   - name: database pool pressure fires and recovers
     interval: 30s
     input_series:
-      - series: 'db_client_connection_count{service_name="product-service",db_client_connection_state="used"}'
+      - series: 'db_client_connection_count{service_name="product-service",db_client_connection_pool_name="product-reader",db_client_connection_state="used"}'
         values: '7x14 2x10'
-      - series: 'db_client_connection_max{service_name="product-service"}'
+      - series: 'db_client_connection_max{service_name="product-service",db_client_connection_pool_name="product-reader"}'
         values: '8x24'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="ProductDatabasePoolPressure",alertstate="firing"}) or vector(0)'
@@ -108,7 +122,7 @@ tests:
   - name: database pool timeout increase fires and ages out
     interval: 30s
     input_series:
-      - series: 'db_client_connection_timeouts_total{service_name="product-service"}'
+      - series: 'db_client_connection_timeouts_total{service_name="product-service",db_client_connection_pool_name="product-reader"}'
         values: '0+1x12 12+0x26'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="ProductDatabasePoolTimeouts",alertstate="firing"}) or vector(0)'

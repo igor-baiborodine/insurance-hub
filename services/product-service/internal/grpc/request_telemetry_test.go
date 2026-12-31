@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"go.opentelemetry.io/otel/trace/noop"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/stats"
@@ -36,8 +34,7 @@ func TestRequestStats_FinalRPCStatusControlsCompletion(t *testing.T) {
 	metrics := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	t.Cleanup(func() { _ = metrics.Shutdown(context.Background()) })
 	observer, err := telemetry.NewRequestObserver(
-		logger.New(&logs, "product-service", 0),
-		noop.NewTracerProvider(), metrics, propagation.TraceContext{},
+		logger.New(&logs, "product-service", 0), metrics,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +63,7 @@ func TestRequestStats_FinalRPCStatusControlsCompletion(t *testing.T) {
 		{
 			name:     "missing product",
 			method:   productv1.ProductService_GetProduct_FullMethodName,
-			outcome:  "not_found",
+			outcome:  "invalid_request",
 			status:   "NOT_FOUND",
 			endError: status.Error(codes.NotFound, "product not found"),
 		},
@@ -87,7 +84,7 @@ func TestRequestStats_FinalRPCStatusControlsCompletion(t *testing.T) {
 		{
 			name:     "unavailable storage",
 			method:   productv1.ProductService_GetProduct_FullMethodName,
-			outcome:  "storage_unavailable",
+			outcome:  "internal_error",
 			status:   "UNAVAILABLE",
 			endError: status.Error(codes.Unavailable, "storage unavailable"),
 		},

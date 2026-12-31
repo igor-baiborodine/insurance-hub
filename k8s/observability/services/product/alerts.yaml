@@ -9,9 +9,9 @@ groups:
         runbook_action: Check failed operations in the Product dashboard, correlate
           logs and traces, and verify PostgreSQL health before rollback.
         summary: Product service error rate exceeds the pilot threshold
-      expr: sum(rate(insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_outcome=~"storage_unavailable|invalid_data|internal_error"}[5m]))
-        / sum(rate(insurance_hub_product_requests_total{service_name="product-service"}[5m]))
-        > 0.05 and sum(increase(insurance_hub_product_requests_total{service_name="product-service"}[5m]))
+      expr: sum(rate(insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc",insurance_hub_product_outcome=~"internal_error|deadline_exceeded"}[5m]))
+        / clamp_min(sum(rate(insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc"}[5m])),
+        0.000001) > 0.05 and sum(increase(insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc"}[5m]))
         >= 20
       for: 2m
       labels:
@@ -19,15 +19,15 @@ groups:
         severity: warning
     - alert: ProductHighLatency
       annotations:
-        description: Aggregate Product request p95 exceeded 500ms with at least 20 requests
+        description: Product request p95 exceeded 500ms with at least 20 requests
           in five minutes.
         runbook_action: Split latency by operation and transport, then inspect database
           wait/query time and a representative slow trace.
         summary: Product request latency exceeds the pilot threshold
       expr: |-
         histogram_quantile(0.95,
-          sum by (le) (rate(insurance_hub_product_request_duration_seconds_bucket{service_name="product-service"}[5m]))) > 0.5
-        and sum(increase(insurance_hub_product_requests_total{service_name="product-service"}[5m])) >= 20
+          sum by (le) (rate(insurance_hub_product_request_duration_seconds_bucket{service_name="product-service",insurance_hub_product_transport="grpc"}[5m]))) > 0.5
+        and sum(increase(insurance_hub_product_requests_total{service_name="product-service",insurance_hub_product_transport="grpc"}[5m])) >= 20
       for: 5m
       labels:
         service: product-service
@@ -39,8 +39,8 @@ groups:
         runbook_action: Check pool wait time, timeouts, slow database operations, and
           PostgreSQL capacity; do not raise the pool limit without review.
         summary: Product database pool usage exceeds 80 percent
-      expr: sum(db_client_connection_count{service_name="product-service",db_client_connection_state="used"})
-        / clamp_min(sum(db_client_connection_max{service_name="product-service"}), 1)
+      expr: sum by (db_client_connection_pool_name) (db_client_connection_count{service_name="product-service",db_client_connection_state="used"})
+        / clamp_min(sum by (db_client_connection_pool_name) (db_client_connection_max{service_name="product-service"}), 1)
         > 0.8
       for: 5m
       labels:
@@ -53,7 +53,7 @@ groups:
         runbook_action: Correlate the timeout with pool pressure and database latency,
           then verify reads and PostgreSQL availability.
         summary: Product database pool acquisition timed out
-      expr: sum(increase(db_client_connection_timeouts_total{service_name="product-service"}[5m]))
+      expr: sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name="product-service"}[5m]))
         > 0
       labels:
         service: product-service

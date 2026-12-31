@@ -109,45 +109,6 @@ func TestPoolObserver_ReportsPoolStateUntilClosed(t *testing.T) {
 	}
 }
 
-func TestPoolObserver_CountsOnlyAcquisitionBoundTimeouts(t *testing.T) {
-	// given
-	metricReader := sdkmetric.NewManualReader()
-	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-	t.Cleanup(func() { _ = meterProvider.Shutdown(context.Background()) })
-	observer, err := NewPoolObserver(unreachablePool(t, 1), meterProvider)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = observer.Close() })
-	expired, cancelExpired := context.WithTimeout(context.Background(), 0)
-	defer cancelExpired()
-	cancelled, cancelParent := context.WithCancel(context.Background())
-	cancelParent()
-	callerBound, cancelCallerBound := context.WithTimeout(cancelled, time.Second)
-	defer cancelCallerBound()
-
-	// when the bound expires, the caller cancels, and an acquisition succeeds
-	observer.recordAcquire(
-		context.Background(),
-		expired,
-		time.Millisecond,
-		context.DeadlineExceeded,
-	)
-	observer.recordAcquire(cancelled, callerBound, time.Millisecond, context.Canceled)
-	observer.recordAcquire(context.Background(), context.Background(), time.Millisecond, nil)
-
-	// then only the expired bound is an acquisition timeout, and every wait is recorded
-	measurements := collectMetrics(t, metricReader)
-	timeouts := measurements["db.client.connection.timeouts"].Data.(metricdata.Sum[int64]).DataPoints
-	if len(timeouts) != 1 || timeouts[0].Value != 1 {
-		t.Errorf("acquisition timeouts = %v, want 1", timeouts)
-	}
-	waits := measurements["db.client.connection.wait_time"].Data.(metricdata.Histogram[float64]).DataPoints
-	if len(waits) != 1 || waits[0].Count != 3 {
-		t.Errorf("acquisition waits = %v, want 3", waits)
-	}
-}
-
 func TestReader_RecordsFailedReadsAsPostgreSQLCalls(t *testing.T) {
 	// given
 	calls := &recordingCalls{}
@@ -173,29 +134,11 @@ func TestReader_RecordsFailedReadsAsPostgreSQLCalls(t *testing.T) {
 	}
 }
 
-func TestCallOutcome_ClassifiesContextAndErrors(t *testing.T) {
-	for err, want := range map[error]string{
-		nil:                              "success",
-		context.Canceled:                 "cancelled",
-		context.DeadlineExceeded:         "deadline_exceeded",
-		application.ErrInvalidDefinition: "error",
-		unavailable("read", errors.New("synthetic")): "error",
-	} {
-		if got := callOutcome(err); got != want {
-			t.Errorf("callOutcome(%v) = %q, want %q", err, got, want)
-		}
-	}
-}
-
 func TestNewPoolObserver_RejectsMissingDependencies(t *testing.T) {
 	if _, err := NewPoolObserver(nil, metricnoop.NewMeterProvider()); err == nil {
 		t.Error("missing pool was accepted")
 	}
 	if _, err := NewPoolObserver(unreachablePool(t, 1), nil); err == nil {
 		t.Error("missing meter provider was accepted")
-	}
-	var observer *PoolObserver
-	if err := observer.Close(); err != nil {
-		t.Errorf("nil observer close = %v", err)
 	}
 }

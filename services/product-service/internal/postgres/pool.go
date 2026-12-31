@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/config"
 )
 
@@ -77,7 +79,7 @@ func NewReader(
 	acquireTimeout time.Duration,
 	queryTimeout time.Duration,
 	calls CallObserver,
-	poolObserver *PoolObserver,
+	poolObserver *kittelemetry.PoolObserver,
 ) (*Reader, error) {
 	if acquireTimeout <= 0 {
 		return nil, errors.New("create PostgreSQL reader: acquire timeout must be positive")

@@ -16,7 +16,7 @@
       "labels": {
         "insurance_hub_product_operation": "list",
         "insurance_hub_product_outcome": "success",
-        "insurance_hub_product_transport": "http"
+        "insurance_hub_product_transport": "grpc"
       },
       "name": "insurance_hub_product_requests_total",
       "use_common_labels": true,
@@ -30,7 +30,7 @@
       "labels": {
         "insurance_hub_product_operation": "list",
         "insurance_hub_product_outcome": "internal_error",
-        "insurance_hub_product_transport": "http"
+        "insurance_hub_product_transport": "grpc"
       },
       "name": "insurance_hub_product_requests_total",
       "use_common_labels": true,
@@ -38,22 +38,8 @@
     },
     {
       "labels": {
-        "insurance_hub_product_operation": "get",
-        "insurance_hub_product_outcome": "storage_unavailable",
-        "insurance_hub_product_transport": "grpc"
-      },
-      "name": "insurance_hub_product_requests_total",
-      "use_common_labels": true,
-      "value": {
-        "initial": 0,
-        "kind": "linear",
-        "step": 0
-      }
-    },
-    {
-      "labels": {
         "insurance_hub_product_operation": "list",
-        "insurance_hub_product_transport": "http",
+        "insurance_hub_product_transport": "grpc",
         "le": "0.1"
       },
       "name": "insurance_hub_product_request_duration_seconds_bucket",
@@ -67,7 +53,7 @@
     {
       "labels": {
         "insurance_hub_product_operation": "list",
-        "insurance_hub_product_transport": "http",
+        "insurance_hub_product_transport": "grpc",
         "le": "0.5"
       },
       "name": "insurance_hub_product_request_duration_seconds_bucket",
@@ -81,7 +67,7 @@
     {
       "labels": {
         "insurance_hub_product_operation": "list",
-        "insurance_hub_product_transport": "http",
+        "insurance_hub_product_transport": "grpc",
         "le": "+Inf"
       },
       "name": "insurance_hub_product_request_duration_seconds_bucket",
@@ -95,7 +81,7 @@
     {
       "labels": {
         "insurance_hub_product_operation": "list",
-        "insurance_hub_product_transport": "http"
+        "insurance_hub_product_transport": "grpc"
       },
       "name": "insurance_hub_product_request_duration_seconds_sum",
       "use_common_labels": true,
@@ -108,7 +94,7 @@
     {
       "labels": {
         "insurance_hub_product_operation": "list",
-        "insurance_hub_product_transport": "http"
+        "insurance_hub_product_transport": "grpc"
       },
       "name": "insurance_hub_product_request_duration_seconds_count",
       "use_common_labels": true,
@@ -207,6 +193,14 @@
     {
       "labels": {
         "insurance_hub_product_dependency": "postgresql"
+      },
+      "name": "insurance_hub_product_dependency_ready",
+      "use_common_labels": true,
+      "value": 1
+    },
+    {
+      "labels": {
+        "insurance_hub_product_dependency": "gateway"
       },
       "name": "insurance_hub_product_dependency_ready",
       "use_common_labels": true,

@@ -13,6 +13,10 @@ import (
 	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -23,9 +27,13 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/telemetry"
 )
 
+// Settings configures the gateway. Observer, TracerProvider and Propagator are required
+// together: a selected route is served inside an otelhttp server span.
 type Settings struct {
 	RequestTimeout time.Duration
 	Observer       *telemetry.RequestObserver
+	TracerProvider trace.TracerProvider
+	Propagator     propagation.TextMapPropagator
 }
 
 // NewHandler registers the generated Product client while retaining the accepted HTTP contract.
@@ -35,6 +43,12 @@ func NewHandler(client productv1.ProductServiceClient, settings Settings) (http.
 	}
 	if settings.RequestTimeout <= 0 {
 		return nil, errors.New("create Product gateway: request timeout must be positive")
+	}
+	if settings.Observer != nil &&
+		(settings.TracerProvider == nil || settings.Propagator == nil) {
+		return nil, errors.New(
+			"create Product gateway: tracer provider and propagator are required",
+		)
 	}
 	marshaler := newProductMarshaler()
 	mux := runtime.NewServeMux(
@@ -52,7 +66,24 @@ func NewHandler(client productv1.ProductServiceClient, settings Settings) (http.
 	); err != nil {
 		return nil, errors.New("create Product gateway: register generated handler")
 	}
-	return &catalogHandler{mux: mux, settings: settings}, nil
+	handler := &catalogHandler{mux: mux, settings: settings}
+	if settings.Observer != nil {
+		// The service's own request metrics are the serving contract, so otelhttp emits no metrics.
+		handler.traced = otelhttp.NewHandler(
+			http.HandlerFunc(handler.serveObserved),
+			"",
+			otelhttp.WithTracerProvider(settings.TracerProvider),
+			otelhttp.WithMeterProvider(metricnoop.NewMeterProvider()),
+			otelhttp.WithPropagators(settings.Propagator),
+			otelhttp.WithSpanNameFormatter(
+				func(_ string, request *http.Request) string {
+					_, route := classify(request.URL.EscapedPath())
+					return "GET " + route
+				},
+			),
+		)
+	}
+	return handler, nil
 }
 
 // NewUnavailableHandler creates the stable response used after HTTP draining begins.
@@ -73,6 +104,7 @@ func NewUnavailableHandler(settings Settings) (http.Handler, error) {
 
 type catalogHandler struct {
 	mux      http.Handler
+	traced   http.Handler
 	settings Settings
 }
 
@@ -94,27 +126,42 @@ func (client decodedPathClient) GetProduct(
 	return client.ProductServiceClient.GetProduct(ctx, request, options...)
 }
 
+// ServeHTTP traces and observes only selected Product routes, so caller trace context is
+// extracted after a route is selected.
 func (handler *catalogHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	path := request.URL.EscapedPath()
-	operation, route := classify(path)
-	if operation != "" && handler.settings.Observer != nil {
-		var state *telemetry.Request
-		request, state = handler.settings.Observer.StartHTTP(request, operation, route)
-		statusWriter := &statusResponseWriter{ResponseWriter: writer}
-		defer func() {
-			if err := request.Context().Err(); err != nil {
-				state.SetError(err)
-			} else if statusWriter.writeErr != nil {
-				state.SetError(statusWriter.writeErr)
-			}
-			statusCode := ""
-			if statusWriter.status != 0 {
-				statusCode = strconv.Itoa(statusWriter.status)
-			}
-			state.Finish(request.Context(), "http.response.status_code", statusCode)
-		}()
-		writer = statusWriter
+	operation, _ := classify(request.URL.EscapedPath())
+	if operation != "" && handler.traced != nil {
+		handler.traced.ServeHTTP(writer, request)
+		return
 	}
+	handler.serve(writer, request, operation)
+}
+
+func (handler *catalogHandler) serveObserved(writer http.ResponseWriter, request *http.Request) {
+	operation, route := classify(request.URL.EscapedPath())
+	request, state := handler.settings.Observer.StartHTTP(request, operation, route)
+	statusWriter := &statusResponseWriter{ResponseWriter: writer}
+	defer func() {
+		if err := request.Context().Err(); err != nil {
+			state.SetError(err)
+		} else if statusWriter.writeErr != nil {
+			state.SetError(statusWriter.writeErr)
+		}
+		statusCode := ""
+		if statusWriter.status != 0 {
+			statusCode = strconv.Itoa(statusWriter.status)
+		}
+		state.Finish(request.Context(), "http.response.status_code", statusCode)
+	}()
+	handler.serve(statusWriter, request, operation)
+}
+
+func (handler *catalogHandler) serve(
+	writer http.ResponseWriter,
+	request *http.Request,
+	operation string,
+) {
+	path := request.URL.EscapedPath()
 	if request.Method != http.MethodGet {
 		writer.Header().Set("Allow", http.MethodGet)
 		http.Error(writer, "Method Not Allowed", http.StatusMethodNotAllowed)

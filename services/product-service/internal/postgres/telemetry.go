@@ -3,18 +3,14 @@ package postgres
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 )
 
 const poolName = "product-reader"
-
-var poolAttributes = metric.WithAttributes(
-	attribute.String("db.client.connection.pool.name", poolName),
-)
 
 // CallObserver starts one observed PostgreSQL operation; the returned function records its
 // outcome.
@@ -31,124 +27,19 @@ type PoolStatter interface {
 	Stat() *pgxpool.Stat
 }
 
-// PoolObserver reports the reader pool's connections, acquisition waits and acquisition
-// timeouts. The service owns its callback registration.
-type PoolObserver struct {
-	waitTime     metric.Float64Histogram
-	timeouts     metric.Int64Counter
-	registration metric.Registration
-}
-
-// NewPoolObserver registers the reader pool's connection gauges.
-func NewPoolObserver(pool PoolStatter, meterProvider metric.MeterProvider) (*PoolObserver, error) {
-	if pool == nil || meterProvider == nil {
-		return nil, errors.New("create PostgreSQL pool observer: dependencies are required")
+// NewPoolObserver registers the reader pool's connection gauges, acquisition waits and
+// acquisition timeouts.
+func NewPoolObserver(
+	pool PoolStatter,
+	meterProvider metric.MeterProvider,
+) (*kittelemetry.PoolObserver, error) {
+	if pool == nil {
+		return nil, errors.New("create PostgreSQL pool observer: pool is required")
 	}
-	meter := meterProvider.Meter("insurance-hub/product/postgres")
-	waitTime, err := meter.Float64Histogram(
-		"db.client.connection.wait_time",
-		metric.WithUnit("s"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	timeouts, err := meter.Int64Counter(
-		"db.client.connection.timeouts",
-		metric.WithUnit("{timeout}"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	count, err := meter.Int64ObservableUpDownCounter(
-		"db.client.connection.count",
-		metric.WithUnit("{connection}"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	maxCount, err := meter.Int64ObservableUpDownCounter(
-		"db.client.connection.max",
-		metric.WithUnit("{connection}"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	registration, err := meter.RegisterCallback(
-		func(_ context.Context, observer metric.Observer) error {
-			stats := pool.Stat()
-			if stats == nil {
-				return nil
-			}
-			for state, connections := range map[string]int32{
-				"idle": stats.IdleConns(),
-				"used": stats.AcquiredConns(),
-			} {
-				observer.ObserveInt64(
-					count,
-					int64(connections),
-					metric.WithAttributes(
-						attribute.String(
-							"db.client.connection.pool.name",
-							poolName,
-						),
-						attribute.String(
-							"db.client.connection.state",
-							state,
-						),
-					),
-				)
-			}
-			observer.ObserveInt64(maxCount, int64(stats.MaxConns()), poolAttributes)
-			return nil
-		},
-		count,
-		maxCount,
-	)
-	if err != nil {
-		return nil, err
-	}
-	return &PoolObserver{
-		waitTime:     waitTime,
-		timeouts:     timeouts,
-		registration: registration,
-	}, nil
-}
-
-// Close removes the connection gauge callback.
-func (observer *PoolObserver) Close() error {
-	if observer == nil {
+	return kittelemetry.NewPoolObserver(meterProvider, poolName, func() kittelemetry.PoolStats {
+		if stat := pool.Stat(); stat != nil {
+			return stat
+		}
 		return nil
-	}
-	return observer.registration.Unregister()
-}
-
-// recordAcquire records the wait for a reader connection, and a timeout only when the
-// acquisition bound expired while the caller still waited.
-func (observer *PoolObserver) recordAcquire(
-	ctx context.Context,
-	acquireCtx context.Context,
-	elapsed time.Duration,
-	err error,
-) {
-	if observer == nil {
-		return
-	}
-	observer.waitTime.Record(ctx, elapsed.Seconds(), poolAttributes)
-	if err != nil && errors.Is(acquireCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-		observer.timeouts.Add(ctx, 1, poolAttributes)
-	}
-}
-
-// callOutcome reports the database outcome of one read. A missing product is a successful read.
-func callOutcome(err error) string {
-	switch {
-	case err == nil:
-		return "success"
-	case errors.Is(err, context.Canceled):
-		return "cancelled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
-	default:
-		return "error"
-	}
+	})
 }

@@ -291,18 +291,24 @@ resources and on validated service logs. Alloy adds Kubernetes identity later. Q
 its identity are enabled by the QA overlay: release preparation derives one canonical source
 version for the ConfigMap and workload labels, while the base Deployment supplies the Pod UID. The
 provider uses parent-based root sampling, a bounded trace batch, and a ten-second cumulative metric reader
-with explicit request, dependency, and pool-wait histogram buckets. Both business listeners now
-emit a bounded server span, an application child span for dispatched use cases, one request counter
-and duration observation, and one safe completion log per routed request. After route selection,
-HTTP and gRPC propagate only W3C Trace Context: a valid `traceparent` continues the caller's
-trace, B3 headers alone start a new root trace, and injection writes no B3 headers. gRPC limits
-tracing to the two registered Product methods and disables its automatic meter. Probes, unmatched
+with ServiceKit's shared request, dependency, and pool-wait histogram buckets. Both business
+listeners emit a bounded server span, one request counter and duration observation, and one safe
+completion log per routed request under the shared `insurance-hub/service` scope. The HTTP server
+span comes from `otelhttp`, is named `GET <route>` and carries the route only as `http.route`.
+Request outcomes are `success`, `invalid_request` (including a missing product), `cancelled`,
+`deadline_exceeded` and `internal_error` (including storage and decoding failures). After route
+selection, HTTP and gRPC propagate only W3C Trace Context: a valid `traceparent` continues the
+caller's trace, B3 headers alone start a new root trace, and injection writes no B3 headers. gRPC
+limits tracing to the two registered Product methods, and the `otelhttp` and `otelgrpc` handlers
+record no library metrics. Probes, unmatched
 paths, and malformed requests rejected before dispatch have no Product business measurement. Each
 dispatched read also records one PostgreSQL call: a `postgresql list_products` or
 `postgresql get_product` client span, and `insurance_hub.product.dependencies` and
 `insurance_hub.product.dependency.duration` with a bounded `success`, `error`, `cancelled` or
 `deadline_exceeded` outcome. A missing product is a successful call. The reader pool reports
-`db.client.connection.count`, `.max`, `.wait_time` and `.timeouts` under `product-reader`. An owned runtime callback records Go memory, allocation, GC-cycle,
+`db.client.connection.count`, `.max`, `.wait_time` and `.timeouts` under `product-reader`.
+ServiceKit's pool and dependency observers record these signals from Product's declared pool name,
+dependency, operation and readiness values; any other value records `unknown`. An owned runtime callback records Go memory, allocation, GC-cycle,
 goroutine, and processor signals under the shared `insurance-hub/service/runtime` scope. The Go
 memory-limit datapoint is present only when a runtime memory limit is configured. The pool and
 runtime callbacks stop during the shared shutdown budget. Request logs remain local JSON when telemetry is disabled.
@@ -328,7 +334,7 @@ bound.
 Product and the [Go scaffold](../../templates/go-service/README.md) consume the public
 [ServiceKit module](../../libs/servicekit/README.md) for shared configuration, identity, logging,
 health, lifecycle and telemetry mechanics. Product pins
-`github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.2.0` in [go.mod](go.mod), with
+`github.com/igor-baiborodine/insurance-hub/libs/servicekit v1.3.0` in [go.mod](go.mod), with
 checksums in [go.sum](go.sum) and the matching `SERVICEKIT_VERSION` in [Makefile](Makefile).
 Normal builds resolve that published version with `GOWORK=off`, without a local replacement or
 a sibling checkout. Library versions are independent of Product image versions.
@@ -344,8 +350,9 @@ installation requires explicit `make bootstrap-tools`.
 | [ServiceKit logger](../../libs/servicekit/logger/logger.go) | UTC JSON, six-field identity, trace correlation, recursive redaction and completion records independent of diagnostic threshold. | Product completion message and service identity. |
 | [ServiceKit health](../../libs/servicekit/health/health.go) | Bounded dependency probes recheck cancellation and lifecycle readiness after success; withdrawal during a probe returns 503; liveness stays independent. | PostgreSQL read-access probe supplied by composition. |
 | [gRPC](internal/grpc/server.go) | Known methods begin observation before decoding and finish once at the final stats event. All 17 canonical status names remain distinct; invalid codes normalize to UNKNOWN. Pre-handler rejection and send-size failure appear in completion logs and metrics. Unknown methods do not create Product observations or arbitrary method labels. | ListProducts/GetProduct contracts, Product validation/mapping and bounded list/get operation labels. |
-| [Request telemetry](internal/telemetry/request.go) | Final status, bounded outcome labels, request counter/duration and safe completion logging. | Product metric names, application child spans, HTTP status handling, and domain outcomes including `not_found`, `storage_unavailable` and `invalid_data`. |
-| [Provider adapter](internal/telemetry/telemetry.go), shared [runtime metrics](../../libs/servicekit/telemetry/runtime.go) and [diagnostics](../../libs/servicekit/telemetry/diagnostics.go) | ServiceKit owns cumulative OTLP providers, runtime instruments, default W3C-only propagation, safe SDK diagnostics and bounded provider cleanup including partial startup. | Runtime scope `insurance-hub/service/runtime`, request/database histogram views and fixed 2s export/retry budgets. |
+| [Request telemetry](internal/telemetry/request.go) | Final status, the shared bounded outcome set, request counter/duration and safe completion logging. | Product metric names, HTTP status handling, and the mapping of a missing product to `invalid_request` and of storage and decoding failures to `internal_error`. |
+| [Dependency telemetry](internal/telemetry/dependency.go) and [pool telemetry](internal/postgres/telemetry.go) | ServiceKit's pool and dependency observers own the names, units, buckets, span shape, `unknown` mapping and error status. | Product's `insurance_hub.product` prefix, `product-reader` pool, PostgreSQL operations and `gateway`/`postgresql` readiness values. |
+| [Provider adapter](internal/telemetry/telemetry.go), shared [runtime metrics](../../libs/servicekit/telemetry/runtime.go) and [diagnostics](../../libs/servicekit/telemetry/diagnostics.go) | ServiceKit owns cumulative OTLP providers, runtime instruments, default W3C-only propagation, safe SDK diagnostics and bounded provider cleanup including partial startup. | ServiceKit's runtime scope, latency and pool-wait views, and fixed 2s export/retry budgets. |
 | [Lifecycle](internal/service/service.go) | ServiceKit `lifecycle` owns the drain tracker, gateway connection wait, internal dial target, bounded HTTP shutdown, gRPC stop and listener close; composition owns resource acquisition, readiness withdrawal, ordering and cleanup. | Product startup/read-access verification, singleton pool, three listeners, parallel drains and an exporter-timeout forced-cleanup reserve. |
 | [Make](Makefile) | Help is the non-mutating default; shared pins and explicit setup/check commands retain their owners. | SQL generation, migration/seed executables, PostgreSQL integration and Product deployment targets. |
 
@@ -377,7 +384,9 @@ telemetry or change deployed traffic.
 
 For a later upgrade rollback, restore the previously validated Product pin, matching checksums,
 Make pin and any affected adapter/configuration changes together, then rerun those checks.
-`v1.2.0` is the current Product pin; `v1.1.0` remains the previously validated consumer pin.
+`v1.3.0` is the current Product pin; `v1.2.0` remains the previously validated consumer pin, but
+it lacks the shared pool and dependency observers, so a rollback to it also restores Product's own
+observers.
 `v0.2.0` lacks the final runtime-metric export fix and is not a pin-only rollback target for the
 adopted Product code. Reversing the first adoption instead requires restoring Product's
 pre-extraction implementations and removing its active-consumer registration together. Do not move
@@ -519,7 +528,7 @@ The concrete package and file responsibilities are:
 | [`internal/grpc`](internal/grpc) | Owns generated-service registration, validation, domain-to-protobuf mapping, limits, tracing hooks, and status mapping. |
 | [`internal/config`](internal/config) | Parses and validates the bounded runtime settings and holds the database URL in a redacting type. |
 | [`internal/telemetry`](internal/telemetry) | Adapts ServiceKit providers to Product identity, histogram views and runtime scope; retains Product request classification/accounting and completion behavior. |
-| [`libs/servicekit`](../../libs/servicekit/README.md) at `v1.2.0` | Owns reusable config/identity helpers and identity policy, structured redaction and trace correlation, health primitives and the management server, drain and stop mechanics, OTLP provider lifecycle, runtime metrics and SDK diagnostics. Product composition owns installation and cleanup. |
+| [`libs/servicekit`](../../libs/servicekit/README.md) at `v1.3.0` | Owns reusable config/identity helpers and identity policy, structured redaction and trace correlation, health primitives and the management server, drain and stop mechanics, OTLP provider lifecycle, runtime metrics, pool and dependency observers, shared latency buckets and SDK diagnostics. Product composition owns installation and cleanup. |
 | [`api/product/v1`](api/product/v1) / [`gen/product/v1`](gen/product/v1) | Own the versioned protobuf source and generated Go boundary. |
 
 For a get-product request:
