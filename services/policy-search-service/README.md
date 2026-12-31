@@ -22,8 +22,7 @@
 
 # Policy Search service
 
-This standalone module delivers the first private Go Policy Search capability alongside the legacy
-Java service. Its module identity is
+This standalone module delivers the private Policy Search capability. Its module identity is
 `github.com/igor-baiborodine/insurance-hub/services/policy-search-service`. Run every command in this
 document from `services/policy-search-service/` with workspace mode disabled. The module has no root
 workspace, filesystem replacements, database, or mandatory collector dependency. Kafka and the
@@ -192,8 +191,8 @@ the shared service catalog.
 [Go PR Module Validation](../../.github/workflows/go-pr-mod.yml) runs only on pull requests to
 `main` when qualifying Go source, generated Go or Swagger output, module metadata, Protobuf
 contracts, contract baselines, or lint/generator configuration changes. Its explicit
-`**/*-service` suffix matrix covers immediate Go services while excluding legacy
-and nested service-shaped directories. Makefile, Python-tooling and README-only changes remain in
+`**/*-service` suffix matrix covers immediate Go services while excluding
+nested service-shaped directories. Makefile, Python-tooling and README-only changes remain in
 the local development workflow and do not select a Go module validation job.
 
 After workflow filtering, the job maps the complete pull-request diff to conventionally named
@@ -384,7 +383,7 @@ distinguishes an absent `q`, which returns `InvalidArgument`, from an explicitly
 is passed to Elasticsearch. Cancellation and deadlines keep their gRPC status; unexpected search
 failures return `Internal` with the stable message `internal error`. The generated gateway exposes
 the operation at the exact canonical route `GET /policies` and requires `q` at the HTTP boundary.
-The legacy Java client also binds this exact downstream route; `/policies/` is not canonical and
+The agent-portal gateway binds this exact downstream route; `/policies/` is not canonical and
 returns `404`:
 
 ```sh

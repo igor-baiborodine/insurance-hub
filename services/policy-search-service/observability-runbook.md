@@ -386,7 +386,7 @@ kubectl --context qa-insurance-hub -n qa-monitoring delete \
 Read back absence or restored hashes, verify Product resources remain unchanged and confirm
 Prometheus/Grafana are healthy. Follow a live rollback with the reviewed repository revert needed
 to preserve the durable state. Never delete or roll back shared monitoring releases, PVCs,
-Elasticsearch, Kafka, Java resources, Product assets or Policy Search deployment resources from
+Elasticsearch, Kafka, Product assets or Policy Search deployment resources from
 this runbook.
 
 Stop `make -C k8s grafana-ui` with Ctrl+C. The verifier and disposable harness own and verify
