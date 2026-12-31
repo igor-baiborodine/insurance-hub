@@ -24,8 +24,8 @@ import monitoring_integration as harness
 
 SCRIPT_DIR = Path(__file__).parent
 ASSETS_ROOT = SCRIPT_DIR.parents[1] / "observability"
-PRODUCT_RULE_RENDER_SHA256 = "82b7f5e56e09f89027bb85ffe44a9fa10bf39e18778aa107b024f58fc0e1f7f7"
-PRODUCT_DASHBOARD_RENDER_SHA256 = "1e4750721e01778dc41c08202986ad587e66be9b19bea63a45ab32784600b312"
+PRODUCT_RULE_RENDER_SHA256 = "fff945611bb3a077bdec42445e4b1f34a2c5e367c2d0f210d69de80a9ff87db8"
+PRODUCT_DASHBOARD_RENDER_SHA256 = "c9085df2bad2dc6f2c212b9197f24b1e2a77a8e2ae28cec1bb226ad1f3ce9cd6"
 
 
 def copied_assets(tmp_path: Path) -> Path:
