@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from elasticsearch_integration import wait_for_elasticsearch
+
 from scripts.go.service.tooling_process import run, run_cli
 from scripts.python.process_runner import CommandError, child_environment
 

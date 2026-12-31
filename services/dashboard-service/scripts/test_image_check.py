@@ -6,6 +6,7 @@ import json
 
 import image_check
 import pytest
+
 from scripts.python.process_runner import CommandError
 
 

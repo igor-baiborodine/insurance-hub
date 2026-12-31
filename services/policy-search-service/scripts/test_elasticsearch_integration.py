@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import elasticsearch_integration as integration
 import pytest
+
 from scripts.python.process_runner import CommandError
 
 

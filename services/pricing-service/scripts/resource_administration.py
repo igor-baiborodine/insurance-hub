@@ -33,6 +33,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 import administration as reader
+
 from scripts.go.service.configuration import (
     ConfigurationError,
     ResourceTarget,

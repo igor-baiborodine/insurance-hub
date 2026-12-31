@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+
 from scripts.python.process_runner import CommandError, child_environment, run_command
 
 pytestmark = pytest.mark.integration

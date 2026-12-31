@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
 from scripts.go.service import deployment as lifecycle
 from scripts.go.service import release
 from scripts.go.service.configuration import service_record, target_record

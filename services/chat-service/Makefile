@@ -9,14 +9,11 @@ INSURANCE_HUB_ROOT := $(abspath $(INSURANCE_HUB_ROOT))
 export INSURANCE_HUB_ROOT
 TOOLING_REPOSITORY_ROOT ?= $(INSURANCE_HUB_ROOT)
 COMMON_GO_TOOLING_DIR := $(INSURANCE_HUB_ROOT)/scripts/go/module
-PYTHON_TOOLING_FILES := services/chat-service/scripts/chat_deployment_checks.py \
-	services/chat-service/scripts/deployment.py \
-	services/chat-service/scripts/disposable_deployment.py \
-	services/chat-service/scripts/test_deployment.py \
-	services/chat-service/scripts/test_disposable_deployment.py \
-	services/chat-service/scripts/test_tooling.py
-PYTHON_FAST_TEST_FILES := services/chat-service/scripts/test_deployment.py \
-	services/chat-service/scripts/test_disposable_deployment.py
+PYTHON_TOOLING_FILES := $(wildcard scripts/chat_deployment_checks.py scripts/deployment.py \
+	scripts/disposable_deployment.py scripts/test_deployment.py \
+	scripts/test_disposable_deployment.py scripts/test_tooling.py)
+PYTHON_FAST_TEST_FILES := $(wildcard scripts/test_deployment.py \
+	scripts/test_disposable_deployment.py)
 
 include $(INSURANCE_HUB_ROOT)/scripts/python/toolchain.mk
 
@@ -60,47 +57,20 @@ GO_SERVICE_TOOLING_CONFIG := $(CURDIR)/go-service-tooling.json
 
 export IMAGE_NAME IMAGE_TAG IMAGE_REF SOURCE_CREATED SOURCE_REPOSITORY SOURCE_REVISION SOURCE_VERSION TARGET_PLATFORM
 
-.PHONY: bootstrap-go-tools bootstrap-tools verify-tools format format-check update-deps check-deps \
-	lint test test-race coverage coverage-validate coverage-check test-integration build vulncheck check-go-pr check test-tooling \
-	check-servicekit check-candidate-servicekit run dockerfile-generate dockerfile-check \
-	image-build image-check _image-check-existing deploy-render deploy-check \
-	deploy-preflight deploy-status image-load deploy deploy-verify stop deploy-test-tooling deploy-smoke \
-	python-tooling-format-check \
-	python-tooling-lint python-tooling-test-fast python-check shared-fast-build shared-fast-unit \
-	shared-candidate-format shared-candidate-lint shared-candidate-race \
-	shared-candidate-dependency shared-candidate-vulnerability shared-candidate-generated \
-	shared-candidate-breaking shared-candidate-integration shared-candidate-image \
-	shared-candidate-copy candidate-generated-inapplicable candidate-breaking-inapplicable \
-	candidate-copy-inapplicable help
+include $(COMMON_GO_TOOLING_DIR)/common.mk
 
-bootstrap-go-tools:
-	mkdir -p "$(TOOLS_BIN)"
-	GOWORK=off GOBIN="$(TOOLS_BIN)" $(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
-	GOWORK=off GOBIN="$(TOOLS_BIN)" $(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-	@$(MAKE) --no-print-directory verify-tools
+# Chat owns no protobuf contract, generated source or copy step.
+SHARED_CANDIDATE_GENERATED_TARGET := candidate-generated-inapplicable
+SHARED_CANDIDATE_BREAKING_TARGET := candidate-breaking-inapplicable
+SHARED_CANDIDATE_COPY_TARGET := candidate-copy-inapplicable
+SERVICE_DEPLOYMENT_CHECKS := scripts/chat_deployment_checks.py
+include $(INSURANCE_HUB_ROOT)/scripts/go/service/service.mk
 
-bootstrap-tools: python-toolchain-setup bootstrap-go-tools
+.PHONY: update-deps test-integration check-go-pr check test-tooling _image-check-existing \
+	deploy-test-tooling deploy-smoke candidate-generated-inapplicable candidate-breaking-inapplicable \
+	candidate-copy-inapplicable
 
-verify-tools: python-runtime-check
-	@test "$$(GOWORK=off $(GO) env GOVERSION)" = "go$(GO_VERSION)" || { echo 'verify-tools: wrong Go version' >&2; exit 1; }
-	@test -x "$(GOLANGCI_LINT)" || { echo "verify-tools: golangci-lint is missing; run 'make bootstrap-tools'" >&2; exit 1; }
-	@test -x "$(GOVULNCHECK)" || { echo "verify-tools: govulncheck is missing; run 'make bootstrap-tools'" >&2; exit 1; }
-	@"$(GOLANGCI_LINT)" version | grep -F "golangci-lint has version $(patsubst v%,%,$(GOLANGCI_LINT_VERSION)) " >/dev/null
-	@"$(GOVULNCHECK)" -version | grep -F "Scanner: govulncheck@$(GOVULNCHECK_VERSION)" >/dev/null
-	@"$(GOLANGCI_LINT)" config verify --config "$(GOLANGCI_CONFIG)"
-	@echo 'verify-tools: verified Go and the two module-owned tools'
-
-format: verify-tools
-	@MODULE_ROOT="$(CURDIR)" GOWORK=off GOLANGCI_LINT="$(GOLANGCI_LINT)" \
-		GOLANGCI_CONFIG="$(GOLANGCI_CONFIG)" FORMAT_FILES_SET="$(if $(filter undefined,$(origin FORMAT_FILES)),0,1)" \
-		PYTHON="$(PYTHON)" "$(COMMON_GO_TOOLING_DIR)/format-go.sh" format
-
-format-check: verify-tools
-	@MODULE_ROOT="$(CURDIR)" GOWORK=off GOLANGCI_LINT="$(GOLANGCI_LINT)" \
-		GOLANGCI_CONFIG="$(GOLANGCI_CONFIG)" FORMAT_FILES_SET="$(if $(filter undefined,$(origin FORMAT_FILES)),0,1)" \
-		PYTHON="$(PYTHON)" "$(COMMON_GO_TOOLING_DIR)/format-go.sh" check
-
-update-deps:
+update-deps: ## Update the pinned Go dependencies and tidy go.mod
 	GOWORK=off $(GO) get github.com/gorilla/websocket@$(GORILLA_WEBSOCKET_VERSION)
 	GOWORK=off $(GO) get github.com/igor-baiborodine/insurance-hub/libs/servicekit@$(SERVICEKIT_VERSION)
 	GOWORK=off $(GO) get go.opentelemetry.io/otel@$(OTEL_VERSION) \
@@ -110,97 +80,16 @@ update-deps:
 		go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@$(OTEL_VERSION)
 	GOWORK=off $(GO) mod tidy
 
-check-deps: verify-tools
-	@MODULE_ROOT="$(CURDIR)" COMMON_GO_TOOLING_DIR="$(COMMON_GO_TOOLING_DIR)" \
-		GO="$(GO)" MAKE_COMMAND="$(MAKE)" PYTHON="$(PYTHON)" \
-		"$(COMMON_GO_TOOLING_DIR)/check-deps.sh"
-
-lint: verify-tools
-	GOWORK=off $(GOLANGCI_LINT) run --config "$(GOLANGCI_CONFIG)" ./...
-
-test:
-	@test -n "$(strip $(TEST_PACKAGES))" || { echo 'TEST_PACKAGES must not be empty' >&2; exit 1; }
-	GOWORK=off $(GO) test -mod=readonly -count=1 $(TEST_PACKAGES)
-
-test-race:
-	GOWORK=off $(GO) test -mod=readonly -count=1 -race ./...
-
-coverage:
-	@test -n "$(strip $(COVERAGE_FILE))" || { echo 'COVERAGE_FILE must not be empty' >&2; exit 1; }
-	@mkdir -p "$(dir $(COVERAGE_FILE))"
-	GOWORK=off $(GO) test -mod=readonly -count=1 -race -covermode=atomic \
-		-coverprofile="$(COVERAGE_FILE)" ./...
-
-coverage-validate: python-runtime-check
-	@module_path="$$(GOWORK=off $(GO) list -mod=readonly -m -f '{{.Path}}')"; \
-		PYTHON="$(PYTHON)" "$(COMMON_GO_TOOLING_DIR)/check-coverage.sh" \
-		"$(COVERAGE_FILE)" "$(COVERAGE_MINIMUM)" "$$module_path" $(COVERAGE_EXCLUDE_PATHS)
-
-coverage-check: coverage
-	@$(MAKE) --no-print-directory coverage-validate
-
-test-integration:
+test-integration: ## Run the composition test that serves management and the WebSocket
 	GOWORK=off $(GO) test -mod=readonly -count=1 -race ./internal/service \
 		-run '^TestRun_ServesManagementAndExactChatWebSocket$$' \
 		$(if $(strip $(INTEGRATION_COVERAGE_FILE)),-covermode=atomic -coverprofile="$(INTEGRATION_COVERAGE_FILE)")
-
-build: python-runtime-check
-	@MODULE_ROOT="$(CURDIR)" GO="$(GO)" BUILD_EXECUTABLES="$(BUILD_EXECUTABLES)" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" "$(COMMON_GO_TOOLING_DIR)/module_tooling.py" build
-
-vulncheck: verify-tools
-	GOWORK=off GOFLAGS=-mod=readonly $(GOVULNCHECK) ./...
-
-python-tooling-format-check: python-toolchain-check
-	@cd "$(PYTHON_REPOSITORY_ROOT)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff format --check \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-lint: python-toolchain-check
-	@cd "$(PYTHON_REPOSITORY_ROOT)" && RUFF_CACHE_DIR="$(TOOLS_DIR)/ruff-cache" \
-		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m ruff check \
-		--config "$(PYTHON_REPOSITORY_ROOT)/pyproject.toml" -- $(PYTHON_TOOLING_FILES)
-
-python-tooling-test-fast:
-	@cd "$(PYTHON_REPOSITORY_ROOT)" && PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" \
-		-m pytest -q -m 'not integration and not acceptance' $(PYTHON_FAST_TEST_FILES)
-
-python-check: python-tooling-format-check python-tooling-lint python-tooling-test-fast
-
-dockerfile-generate: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" \
-		-m scripts.go.service.dockerfile --config "$(GO_SERVICE_TOOLING_CONFIG)" \
-		--repository-root "$(TOOLING_REPOSITORY_ROOT)" generate
-
-dockerfile-check: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" \
-		-m scripts.go.service.dockerfile --config "$(GO_SERVICE_TOOLING_CONFIG)" \
-		--repository-root "$(TOOLING_REPOSITORY_ROOT)" check
-
-image-build: dockerfile-check python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
-		"$(PYTHON)" -m scripts.go.service.image --config "$(GO_SERVICE_TOOLING_CONFIG)" build
-
-image-check: image-build
-	@$(MAKE) --no-print-directory _image-check-existing
 
 _image-check-existing: dockerfile-check python-runtime-check
 	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
 		"$(PYTHON)" -m scripts.go.service.image --config "$(GO_SERVICE_TOOLING_CONFIG)" check
 
-deploy-render: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/chat_deployment_checks.py render
-
-deploy-check: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/chat_deployment_checks.py check
-
-deploy-preflight deploy-status image-load deploy deploy-verify stop: python-runtime-check
-	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		KUBECTL="$(KUBECTL)" DOCKER="$(DOCKER)" "$(PYTHON)" scripts/deployment.py '$@'
-
-deploy-test-tooling: python-toolchain-check
+deploy-test-tooling: python-toolchain-check ## Exercise the deployment guards with fake cluster adapters
 	@cd "$(PYTHON_REPOSITORY_ROOT)" && PYTHONPATH="$(INSURANCE_HUB_ROOT)" \
 		PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q -p no:cacheprovider \
 		-m 'not integration' services/chat-service/scripts/test_deployment.py \
@@ -214,71 +103,22 @@ deploy-smoke: python-toolchain-check $(DEPLOYMENT_SMOKE_IMAGE_PREREQUISITE) ## S
 		-p no:cacheprovider -m integration \
 		services/chat-service/scripts/test_disposable_deployment.py
 
-check-servicekit:
-	@case "$${GOWORK:-}" in ''|off) ;; *) echo 'check-servicekit: workspace override rejected' >&2; exit 1;; esac
-	@case " $${GOFLAGS:-} " in *-modfile*) echo 'check-servicekit: alternate module file rejected' >&2; exit 1;; esac
-	@test "$$(GOWORK=off $(GO) list -mod=readonly -m -f '{{.Version}}{{if .Replace}} replaced{{end}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$(SERVICEKIT_VERSION)" || { echo 'check-servicekit: selected version or source differs' >&2; exit 1; }
-	@GOWORK=off $(GO) mod verify
-	@echo "check-servicekit: selected public servicekit $(SERVICEKIT_VERSION) with verified modules"
-
-check-candidate-servicekit:
-	@test -n "$${SERVICEKIT_CANDIDATE_LIBRARY:-}" && test -d "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: candidate library missing' >&2; exit 1; }
-	@test "$$(GOWORK=off $(GO) list -m -f '{{.Replace.Dir}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: wrong library source selected' >&2; exit 1; }
-	@echo 'check-candidate-servicekit: selected verified candidate directory'
-
-candidate-generated-inapplicable:
+candidate-generated-inapplicable: ## Report that the generated phase does not apply
 	@echo 'generated phase: inapplicable because Chat owns no generated source or contract'
 
-candidate-breaking-inapplicable:
+candidate-breaking-inapplicable: ## Report that the breaking phase does not apply
 	@echo 'breaking phase: inapplicable because Chat publishes no protobuf or gateway contract'
 
-candidate-copy-inapplicable:
+candidate-copy-inapplicable: ## Report that the copy phase does not apply
 	@echo 'copy phase: inapplicable because Chat owns its final source and retains provenance only'
 
-shared-fast-build:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then SERVICEKIT_PHASE=build PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; else $(MAKE) --no-print-directory build; fi
-
-shared-fast-unit:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then SERVICEKIT_PHASE=unit PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; else $(MAKE) --no-print-directory test; fi
-
-shared-candidate-format:
-shared-candidate-lint:
-shared-candidate-race:
-shared-candidate-dependency:
-shared-candidate-vulnerability:
-shared-candidate-format shared-candidate-lint shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability:
-	@phase="$(@:shared-candidate-%=%)"; if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then SERVICEKIT_PHASE="$$phase" PYTHONPATH="$(INSURANCE_HUB_ROOT)/scripts/go" "$(PYTHON)" "$(INSURANCE_HUB_ROOT)/scripts/go/shared_cli.py" phase; else case "$$phase" in format) target=format-check;; race) target=test-race;; dependency) target=check-deps;; vulnerability) target=vulncheck;; *) target="$$phase";; esac; $(MAKE) --no-print-directory "$$target"; fi
-
-shared-candidate-generated:
-shared-candidate-breaking:
-shared-candidate-integration:
-shared-candidate-copy:
-shared-candidate-image:
-shared-candidate-generated shared-candidate-breaking shared-candidate-integration shared-candidate-copy shared-candidate-image:
-	@phase="$(@:shared-candidate-%=%)"; if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m scripts.go.service.shared_phase --config "$(GO_SERVICE_TOOLING_CONFIG)" "$$phase"; else case "$$phase" in generated) target=candidate-generated-inapplicable;; breaking) target=candidate-breaking-inapplicable;; integration) target=test-integration;; copy) target=candidate-copy-inapplicable;; image) target=image-check;; esac; $(MAKE) --no-print-directory "$$target"; fi
-
-test-tooling: verify-tools python-toolchain-check
+test-tooling: verify-tools python-toolchain-check ## Exercise the module tooling against controlled defects
 	@MODULE_ROOT="$(CURDIR)" INSURANCE_HUB_ROOT="$(INSURANCE_HUB_ROOT)" \
 		COMMON_GO_TOOLING_DIR="$(COMMON_GO_TOOLING_DIR)" MAKE_COMMAND="$(MAKE)" \
 		TOOLS_BIN="$(TOOLS_BIN)" GO="$(GO)" UV="$(UV)" PYTHON="$(PYTHON)" \
 		./scripts/test-tooling.sh
 
 check-go-pr: INTEGRATION_COVERAGE_FILE = integration-coverage.txt
-check-go-pr: verify-tools dockerfile-check format-check lint coverage-check test-integration build check-deps vulncheck python-check check-servicekit
+check-go-pr: verify-tools dockerfile-check format-check lint coverage-check test-integration build check-deps vulncheck python-check check-servicekit ## Run the pull request validation gate
 
-check: check-go-pr
-
-run:
-	GOWORK=off $(GO) run -mod=readonly ./cmd/server
-
-help:
-	@printf '%s\n' 'Chat service commands:' \
-		'  make bootstrap-tools  Install the pinned Go and Python tools explicitly' \
-		'  make coverage-check  Generate race coverage and enforce the 75% module threshold' \
-		'  make check            Validate the owned module, runtime and image source' \
-		'  make test-tooling     Exercise focused controlled tooling defects' \
-		'  make image-check      Build and inspect the nonroot Chat image' \
-		'  make deploy-check     Validate hardened local-dev and QA manifests' \
-		'  make deploy-test-tooling  Exercise fail-closed deployment guards' \
-		'  make deploy-smoke     Smoke the exact image in an owned Kind namespace' \
-		'  make run              Start the two-listener service'
+check: check-go-pr ## Run the module validation without source mutation

@@ -5,13 +5,25 @@ DOCKER ?= docker
 KUBECTL ?= kubectl
 DEPLOY_ENV ?=
 
-PRODUCT_SERVICE_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
-PRODUCT_REPOSITORY_ROOT := $(abspath $(PRODUCT_SERVICE_DIR)../..)
+INSURANCE_HUB_ROOT ?= ../..
 ifneq ($(origin PRODUCT_TOOLING_REPOSITORY_ROOT), undefined)
-PRODUCT_REPOSITORY_ROOT := $(abspath $(PRODUCT_TOOLING_REPOSITORY_ROOT))
+INSURANCE_HUB_ROOT := $(PRODUCT_TOOLING_REPOSITORY_ROOT)
 endif
-export PRODUCT_TOOLING_REPOSITORY_ROOT := $(PRODUCT_REPOSITORY_ROOT)
-include $(PRODUCT_REPOSITORY_ROOT)/scripts/python/toolchain.mk
+INSURANCE_HUB_ROOT := $(abspath $(INSURANCE_HUB_ROOT))
+export INSURANCE_HUB_ROOT
+export PRODUCT_TOOLING_REPOSITORY_ROOT := $(INSURANCE_HUB_ROOT)
+TOOLING_REPOSITORY_ROOT ?= $(INSURANCE_HUB_ROOT)
+PYTHON_TOOLING_FILES := $(wildcard scripts/check_render.py scripts/administration.py \
+	scripts/deployment.py scripts/product_deployment_checks.py scripts/deployment_check.py \
+	scripts/deployment_lifecycle.py scripts/integration_test.py scripts/image_check.py \
+	scripts/resource_administration.py scripts/security_verify.py \
+	scripts/test_deployment_checks.py scripts/test_deployment_lifecycle.py \
+	scripts/test_deployment_operations.py scripts/test_administration.py \
+	scripts/test_product_tooling.py scripts/test_resource_administration.py)
+PYTHON_FAST_TEST_FILES := $(wildcard scripts/test_administration.py \
+	scripts/test_resource_administration.py scripts/test_deployment_checks.py \
+	scripts/test_deployment_operations.py scripts/test_product_tooling.py)
+include $(INSURANCE_HUB_ROOT)/scripts/python/toolchain.mk
 
 TOOLS_DIR := $(CURDIR)/.tools
 TOOLS_BIN := $(TOOLS_DIR)/bin
@@ -94,9 +106,13 @@ PROTO_GENERATION_TOOLS := \
 	buf protoc-gen-go protoc-gen-go-grpc protoc-gen-grpc-gateway protoc-gen-openapiv2
 GENERATED_PROTO_PATTERN := gen/*
 
-COMMON_GO_TOOLING_DIR ?= ../../scripts/go/module
+COMMON_GO_TOOLING_DIR ?= $(INSURANCE_HUB_ROOT)/scripts/go/module
 COMMON_GO_TOOLING_DIR := $(abspath $(COMMON_GO_TOOLING_DIR))
 include $(COMMON_GO_TOOLING_DIR)/common.mk
+
+SERVICE_DEPLOYMENT_CHECKS := scripts/deployment_check.py
+SERVICE_RESOURCE_ADMINISTRATION := scripts/resource_administration.py
+include $(INSURANCE_HUB_ROOT)/scripts/go/service/service.mk
 
 .PHONY: pilot-test-json
 pilot-test-json: ## Report selected uncached test execution as JSON for framework adoption
@@ -104,83 +120,44 @@ pilot-test-json: ## Report selected uncached test execution as JSON for framewor
 	GOWORK=off $(GO) test -json -mod=readonly -count=1 $(TEST_PACKAGES)
 
 .PHONY: bootstrap-go-tools bootstrap-tools verify-tools format format-check update-deps check-deps \
-	update-proto-deps format-proto format-proto-check lint-proto check-proto-breaking \
-	gen-proto check-proto-drift gen-sql check-sql-drift lint test test-race coverage \
-	coverage-validate coverage-check test-integration \
-	build build-security-harness build-security-verifier build-lifecycle-client build-telemetry-acceptance image-build image-check deploy-render deploy-check \
-	dockerfile-generate dockerfile-check _image-check-existing security-verify \
-	deploy-preflight deploy-status image-load deploy deploy-verify stop deploy-test-tooling deploy-test \
-	vulncheck check-servicekit check-candidate-servicekit \
-	resource-inspect resource-ensure resource-verify resource-rotate resource-revoke \
-	resource-test-fast resource-test-integration \
-	shared-fast-build shared-fast-unit shared-candidate-format shared-candidate-lint \
-	shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability \
-	shared-candidate-generated shared-candidate-breaking shared-candidate-integration \
-	shared-candidate-image check-go-pr check test-tooling run
+	update-proto-deps format-proto format-proto-check lint-proto check-proto-breaking gen-proto \
+	check-proto-drift gen-sql check-sql-drift lint test test-race coverage coverage-validate \
+	coverage-check test-integration build build-security-harness build-security-verifier \
+	build-lifecycle-client build-telemetry-acceptance _image-check-existing security-verify \
+	deploy-test-tooling deploy-test vulncheck resource-rotate resource-revoke resource-test-fast \
+	resource-test-integration check-go-pr check test-tooling
 
 export IMAGE_NAME IMAGE_TAG IMAGE_REF SOURCE_CREATED SOURCE_REPOSITORY SOURCE_REVISION SOURCE_VERSION TARGET_PLATFORM
 
-dockerfile-generate: python-runtime-check
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		"$(PYTHON)" -m scripts.go.service.dockerfile \
-		--config "$(GO_SERVICE_TOOLING_CONFIG)" --repository-root "$(PRODUCT_REPOSITORY_ROOT)" generate
-
-dockerfile-check: python-runtime-check
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-		"$(PYTHON)" -m scripts.go.service.dockerfile \
-		--config "$(GO_SERVICE_TOOLING_CONFIG)" --repository-root "$(PRODUCT_REPOSITORY_ROOT)" check
-
-image-build: dockerfile-check python-runtime-check ## Build the pinned linux/amd64 Product runtime image
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
-		"$(PYTHON)" -m scripts.go.service.image --config "$(GO_SERVICE_TOOLING_CONFIG)" build
-
-image-check: image-build ## Build and validate Product image identity, contents, startup, reads, and SIGTERM
-	@$(MAKE) --no-print-directory _image-check-existing
-
 _image-check-existing: dockerfile-check python-runtime-check
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
+	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 DOCKER="$(DOCKER)" \
 		"$(PYTHON)" -m scripts.go.service.image --config "$(GO_SERVICE_TOOLING_CONFIG)" inspect
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
+	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
 		DOCKER="$(DOCKER)" "$(PYTHON)" scripts/image_check.py
 
-deploy-render: ## Render Product Go overlays without applying them. Usage: make deploy-render [DEPLOY_ENV=local-dev|qa]
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
-		KUBECTL="$(KUBECTL)" DEPLOY_ENV="$(DEPLOY_ENV)" "$(PYTHON)" scripts/deployment_check.py render
-
-deploy-check: python-runtime-check ## Validate Product Go overlays, Java isolation, and active QA inclusion
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
-		KUBECTL="$(KUBECTL)" "$(PYTHON)" scripts/deployment_check.py check
-
-deploy-preflight deploy-status image-load deploy deploy-verify stop: python-runtime-check ## Guarded Product deployment operation; requires exact DEPLOY_* target coordinates
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
-		$(PYTHON) scripts/deployment.py '$@'
-
 deploy-test-tooling: python-toolchain-check ## Exercise guarded Product deployment operations with fake cluster adapters
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
+	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
 		$(PYTHON) -m pytest -q scripts/test_deployment_operations.py
 
 deploy-test: python-toolchain-check image-build ## Exercise the image and rendered pod in an owned disposable Kind namespace
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
+	@PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
 		IMAGE_REF="$(IMAGE_REF)" $(PYTHON) -m pytest -q \
 		-m integration scripts/test_deployment_lifecycle.py
 
-resource-inspect: ## Inspect Product PostgreSQL resources without mutation
-resource-ensure: ## Ensure Product PostgreSQL roles and workload Secrets
-resource-verify: ## Verify Product resources and effective workload permissions
-resource-rotate: ## Rotate Product PostgreSQL credentials with recovery
-resource-revoke: ## Revoke inactive Product PostgreSQL resources
-resource-inspect resource-ensure resource-verify resource-rotate resource-revoke: python-runtime-check
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 KUBECTL="$(KUBECTL)" \
-		"$(PYTHON)" scripts/resource_administration.py '$(@:resource-%=%)'
+resource-rotate: python-runtime-check ## Rotate Product PostgreSQL credentials with recovery
+	$(run-resource-administration)
+
+resource-revoke: python-runtime-check ## Revoke inactive Product PostgreSQL resources
+	$(run-resource-administration)
 
 resource-test-fast: python-toolchain-check ## Exercise Product resource guards with fake adapters
-	@cd "$(PRODUCT_REPOSITORY_ROOT)" && PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
+	@cd "$(INSURANCE_HUB_ROOT)" && PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
 		-m 'not integration and not acceptance' \
 		services/product-service/scripts/test_administration.py \
 		services/product-service/scripts/test_resource_administration.py
 
 resource-test-integration: python-toolchain-check ## Exercise Product permissions in disposable PostgreSQL
-	@cd "$(PRODUCT_REPOSITORY_ROOT)" && PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
+	@cd "$(INSURANCE_HUB_ROOT)" && PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m pytest -q \
 		-m integration services/product-service/scripts/test_administration.py \
 		services/product-service/scripts/test_resource_administration.py
 
@@ -204,7 +181,7 @@ build-telemetry-acceptance: verify-tools ## Build the disposable Product telemet
 	GOWORK=off $(GO) build -mod=readonly -o "$(TELEMETRY_ACCEPTANCE_OUTPUT)" \
 		./internal/testing/cmd/telemetryacceptance
 
-update-deps:
+update-deps: ## Update the pinned Go dependencies and tidy go.mod
 	GOWORK=off $(GO) get \
 		buf.build/go/protovalidate@$(PROTOVALIDATE_GO_VERSION) \
 		buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go@$(PROTOVALIDATE_SCHEMA_GO_VERSION) \
@@ -238,7 +215,7 @@ build-seeder: verify-tools ## Build standalone Product seeder; requires SEEDER_O
 	@test -n "$(strip $(SEEDER_OUTPUT))" || { echo "SEEDER_OUTPUT is required" >&2; exit 1; }
 	GOWORK=off $(GO) build -mod=readonly -o "$(SEEDER_OUTPUT)" ./cmd/seed
 
-gen-sql:
+gen-sql: ## Regenerate the sqlc queries with the pinned sqlc
 	@test "$$($(SQLC) version)" = "$(SQLC_VERSION)"
 	rm -f $(GENERATED_SQL_FILES)
 	$(SQLC) generate
@@ -247,7 +224,7 @@ gen-sql:
 check-migration-schema: INTEGRATION_SUITE := migration
 check-migration-schema: test-integration ## Compare real migrated Product schema with accepted baseline and sqlc input
 
-check-sql-drift: verify-tools
+check-sql-drift: verify-tools ## Check that the sqlc output matches its schema and queries
 	@MODULE_ROOT="$(CURDIR)" \
 		COMMON_GO_TOOLING_DIR="$(COMMON_GO_TOOLING_DIR)" \
 		MAKE_COMMAND="$(MAKE)" \
@@ -262,86 +239,31 @@ check-sql-drift: verify-tools
 		"$(COMMON_GO_TOOLING_DIR)/check-generated-drift.sh"
 	$(MAKE) check-migration-schema
 
-test-integration: python-runtime-check
+test-integration: python-runtime-check ## Run one selected integration suite (INTEGRATION_SUITE)
 	@GO="$(GO)" \
 		DOCKER="$(DOCKER)" \
 		POSTGRES_IMAGE="$(POSTGRES_IMAGE)" \
 		INTEGRATION_SUITE="$(INTEGRATION_SUITE)" \
 		FIXTURE_SET="$(FIXTURE_SET)" \
 		INTEGRATION_COVERAGE_FILE="$(INTEGRATION_COVERAGE_FILE)" \
-		PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
+		PYTHONPATH="$(INSURANCE_HUB_ROOT):$(CURDIR)/scripts" PYTHONDONTWRITEBYTECODE=1 \
 		"$(PYTHON)" scripts/integration_test.py
 
 check-go-pr: INTEGRATION_COVERAGE_FILE = integration-coverage.txt
+check-go-pr: ## Run the pull request validation gate
 check-go-pr: verify-tools format-check format-proto-check lint lint-proto coverage-check test-integration build \
 	check-deps check-proto-drift check-sql-drift check-proto-breaking vulncheck check-servicekit
 
-check-servicekit:
-	@case "$${GOWORK:-}" in ''|off) ;; *) echo 'check-servicekit: workspace override rejected' >&2; exit 1;; esac
-	@case " $${GOFLAGS:-} " in *-modfile*) echo 'check-servicekit: alternate module file rejected' >&2; exit 1;; esac
-	@test "$$(GOWORK=off $(GO) list -mod=readonly -m -f '{{.Version}}{{if .Replace}} replaced{{end}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$(SERVICEKIT_VERSION)" || { echo 'check-servicekit: selected version or source differs' >&2; exit 1; }
-	@GOWORK=off $(GO) mod verify
-	@echo "check-servicekit: selected public servicekit $(SERVICEKIT_VERSION) with verified modules"
+check: check-go-pr ## Run the module validation without source mutation
 
-check-candidate-servicekit:
-	@test -n "$${SERVICEKIT_CANDIDATE_LIBRARY:-}" && test -d "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: candidate library missing' >&2; exit 1; }
-	@test "$$(GOWORK=off $(GO) list -m -f '{{.Replace.Dir}}' github.com/igor-baiborodine/insurance-hub/libs/servicekit)" = "$$SERVICEKIT_CANDIDATE_LIBRARY" || { echo 'check-candidate-servicekit: wrong library source selected' >&2; exit 1; }
-	@echo 'check-candidate-servicekit: selected verified candidate directory'
-
-check: check-go-pr
-
-shared-fast-build:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE=build PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)/scripts/go" "$(PYTHON)" "$(PRODUCT_REPOSITORY_ROOT)/scripts/go/shared_cli.py" phase; \
-	else $(MAKE) --no-print-directory build; fi
-
-shared-fast-unit:
-	@if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE=unit PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)/scripts/go" "$(PYTHON)" "$(PRODUCT_REPOSITORY_ROOT)/scripts/go/shared_cli.py" phase; \
-	else $(MAKE) --no-print-directory test; fi
-
-shared-candidate-format:
-shared-candidate-lint:
-shared-candidate-race:
-shared-candidate-dependency:
-shared-candidate-vulnerability:
-shared-candidate-format shared-candidate-lint shared-candidate-race shared-candidate-dependency shared-candidate-vulnerability:
-	@phase="$(@:shared-candidate-%=%)"; \
-	if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		SERVICEKIT_PHASE="$$phase" PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)/scripts/go" "$(PYTHON)" "$(PRODUCT_REPOSITORY_ROOT)/scripts/go/shared_cli.py" phase; \
-	else case "$$phase" in format) target=format-check;; race) target=test-race;; dependency) target=check-deps;; vulnerability) target=vulncheck;; *) target="$$phase";; esac; \
-		$(MAKE) --no-print-directory "$$target"; fi
-
-shared-candidate-generated:
-shared-candidate-breaking:
-shared-candidate-integration:
-shared-candidate-image:
-shared-candidate-generated shared-candidate-breaking shared-candidate-integration shared-candidate-image:
-	@phase="$(@:shared-candidate-%=%)"; \
-	if [ -n "$$SERVICEKIT_CONTEXT_SOCKET" ]; then \
-		PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
-			"$(PYTHON)" -m scripts.go.service.shared_phase \
-			--config "$(GO_SERVICE_TOOLING_CONFIG)" "$$phase"; \
-	else case "$$phase" in generated) target=check-proto-drift;; breaking) target=check-proto-breaking;; integration) target=test-integration;; image) target=image-check;; esac; \
-		$(MAKE) --no-print-directory "$$target"; fi
-
-test-tooling: python-toolchain-check verify-tools
+test-tooling: python-toolchain-check verify-tools ## Exercise the module tooling against controlled defects
 	@MODULE_ROOT="$(CURDIR)" COMMON_GO_TOOLING_DIR="$(COMMON_GO_TOOLING_DIR)" \
 		MAKE_COMMAND="$(MAKE)" TOOLS_BIN="$(TOOLS_BIN)" PYTHON="$(PYTHON)" \
 		COMMON_GO_TOOLING_PYTHON="$(PYTHON)" \
-		PRODUCT_TOOLING_REPOSITORY_ROOT="$(PRODUCT_REPOSITORY_ROOT)" \
+		PRODUCT_TOOLING_REPOSITORY_ROOT="$(INSURANCE_HUB_ROOT)" \
 		./scripts/test-tooling.sh
 
 security-verify: python-runtime-check ## Run read-only Product HTTP/gRPC probes against explicit target endpoints
-	@PYTHONPATH="$(PRODUCT_REPOSITORY_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
+	@PYTHONPATH="$(INSURANCE_HUB_ROOT)" PYTHONDONTWRITEBYTECODE=1 \
 		"$(PYTHON)" scripts/security_verify.py
 
-run:
-	GOWORK=off $(GO) run -mod=readonly ./cmd/server
-
-.PHONY: help
-help: ## Show explicit setup and validation entry points without installing tools
-	@printf '%s\n' 'Product service commands (see README.md for the full interface):' \
-		'  make bootstrap-tools  Install pinned local tools explicitly' \
-		'  make check            Validate the module without source mutation' \
-		'  make run              Start Product with environment configuration'
