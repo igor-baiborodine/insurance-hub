@@ -1733,18 +1733,18 @@ def validate_document_metrics(prometheus_port: int) -> None:
         {
             f"{prefix}dependency": dependency,
             f"{prefix}operation": operation,
-            f"{prefix}stage": stage,
             f"{prefix}outcome": outcome,
         }
-        for dependency, operation, stage, outcome in (
-            ("jsreport", "generate_document", "render", "success"),
-            ("jsreport", "generate_document", "render", "error"),
-            ("object_store", "generate_document", "upload", "success"),
-            ("object_store", "generate_document", "upload", "error"),
-            ("postgresql", "generate_document", "metadata", "success"),
-            ("postgresql", "generate_document", "metadata", "error"),
-            ("postgresql", "find_documents", "lookup", "success"),
-            ("object_store", "find_documents", "lookup", "success"),
+        for dependency, operation, outcome in (
+            ("jsreport", "render_policy", "success"),
+            ("jsreport", "render_policy", "error"),
+            ("object_store", "upload_document", "success"),
+            ("object_store", "upload_document", "error"),
+            ("postgresql", "find_object_key", "success"),
+            ("postgresql", "insert_document", "success"),
+            ("postgresql", "insert_document", "error"),
+            ("postgresql", "find_documents", "success"),
+            ("object_store", "read_document", "success"),
         )
     ]
     dependencies = metric_series(
@@ -1754,16 +1754,17 @@ def validate_document_metrics(prometheus_port: int) -> None:
         dependency_dimensions,
     )
     expected_counts = {
-        ("jsreport", "generate_document", "success"): 3,
-        ("jsreport", "generate_document", "error"): 1,
-        ("object_store", "generate_document", "success"): 2,
-        ("object_store", "generate_document", "error"): 1,
-        # The existence check before each insert is a metadata call too: the successful
-        # registration checks and inserts, and the metadata failure checks before it fails.
-        ("postgresql", "generate_document", "success"): 3,
-        ("postgresql", "generate_document", "error"): 1,
+        ("jsreport", "render_policy", "success"): 3,
+        ("jsreport", "render_policy", "error"): 1,
+        ("object_store", "upload_document", "success"): 2,
+        ("object_store", "upload_document", "error"): 1,
+        # Each insert is preceded by its existence check: the successful registration checks
+        # and inserts, and the metadata failure checks before its insert fails.
+        ("postgresql", "find_object_key", "success"): 2,
+        ("postgresql", "insert_document", "success"): 1,
+        ("postgresql", "insert_document", "error"): 1,
         ("postgresql", "find_documents", "success"): 1,
-        ("object_store", "find_documents", "success"): 1,
+        ("object_store", "read_document", "success"): 1,
     }
     actual_counts = {
         (
@@ -1822,7 +1823,6 @@ def validate_document_metrics(prometheus_port: int) -> None:
     for metric_name, expected in (
         (f"{prefix}event_worker_enabled", 1),
         (f"{prefix}event_worker_in_flight_age_seconds", 0),
-        (f"{prefix}event_worker_failed", 1),
         (f"{prefix}event_commit_failures_total", 1),
     ):
         results = metric_series(prometheus_port, metric_name, service_name, worker_dimensions)
