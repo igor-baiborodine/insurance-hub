@@ -365,7 +365,7 @@ sum by (insurance_hub_policy_event_type, insurance_hub_policy_outcome) (
 
 ```logql
 {service_name="policy-service",deployment_environment_name="qa",service_implementation="go"}
-  | json | outcome=~"internal_error|deadline_exceeded|cancelled|error"
+  | json | outcome=~"internal_error|deadline_exceeded|error"
     or msg="policy event publication deferred"
 ```
 

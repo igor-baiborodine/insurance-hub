@@ -184,7 +184,6 @@ func (request *Request) FinishHTTP(ctx context.Context, status int) {
 			request.operation,
 		),
 		slog.String("transport", request.transport),
-		slog.String("route", request.route),
 		slog.String("outcome", outcome),
 		slog.Int("http_status_code", status),
 		slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),
