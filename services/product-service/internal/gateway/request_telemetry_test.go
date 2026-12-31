@@ -30,15 +30,19 @@ func TestHandler_RequestTelemetry_RecordsRoutedOutcomesOnly(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	metrics := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	observer, err := telemetry.NewRequestObserver(
-		logger.New(&logs, "product-service", 0),
-		noop.NewTracerProvider(), metrics, propagation.TraceContext{},
+		logger.New(&logs, "product-service", 0), metrics,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler, err := newCallbackHandler(t,
 		logger.New(io.Discard, "product-service", 0),
-		Settings{RequestTimeout: time.Second, Observer: observer},
+		Settings{
+			RequestTimeout: time.Second,
+			Observer:       observer,
+			TracerProvider: noop.NewTracerProvider(),
+			Propagator:     propagation.TraceContext{},
+		},
 		func(context.Context) ([]domain.Product, error) {
 			return []domain.Product{{Code: "CAR"}}, nil
 		},
@@ -58,7 +62,7 @@ func TestHandler_RequestTelemetry_RecordsRoutedOutcomesOnly(t *testing.T) {
 			"missing product",
 			http.MethodGet,
 			"/products/MISSING",
-			"not_found",
+			"invalid_request",
 			http.StatusNotFound,
 		},
 		{
@@ -94,7 +98,7 @@ func TestHandler_RequestTelemetry_RecordsRoutedOutcomesOnly(t *testing.T) {
 		outcome string
 		status  float64
 	}{
-		{"success", 200}, {"not_found", 404}, {"invalid_request", 405},
+		{"success", 200}, {"invalid_request", 404}, {"invalid_request", 405},
 	} {
 		var record map[string]any
 		if err := json.Unmarshal([]byte(lines[index]), &record); err != nil {
@@ -160,10 +164,7 @@ func TestHandler_RequestTelemetry_ReportsShortResponseWrite(t *testing.T) {
 	var logs bytes.Buffer
 	log := logger.New(&logs, "product-service", 0)
 	observer, err := telemetry.NewRequestObserver(
-		log,
-		noop.NewTracerProvider(),
-		sdkmetric.NewMeterProvider(),
-		propagation.TraceContext{},
+		log, sdkmetric.NewMeterProvider(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +172,12 @@ func TestHandler_RequestTelemetry_ReportsShortResponseWrite(t *testing.T) {
 	handler, err := newCallbackHandler(
 		t,
 		log,
-		Settings{RequestTimeout: time.Second, Observer: observer},
+		Settings{
+			RequestTimeout: time.Second,
+			Observer:       observer,
+			TracerProvider: noop.NewTracerProvider(),
+			Propagator:     propagation.TraceContext{},
+		},
 		func(context.Context) ([]domain.Product, error) {
 			return []domain.Product{{Code: "CAR"}}, nil
 		},

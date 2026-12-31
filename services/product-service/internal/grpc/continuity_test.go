@@ -73,8 +73,7 @@ func TestProductGRPC_W3CParentAndB3IsolationOnActualListener(t *testing.T) {
 	)
 	t.Cleanup(func() { _ = tracerProvider.Shutdown(context.Background()) })
 	observer, err := telemetry.NewRequestObserver(
-		logger.New(io.Discard, "product-service", 0), tracerProvider,
-		noop.NewMeterProvider(), propagationProvider.GRPCPropagator(),
+		logger.New(io.Discard, "product-service", 0), noop.NewMeterProvider(),
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -165,15 +165,13 @@ func TestProductTelemetry(t *testing.T) {
 		for _, name := range []string{
 			"GET /products", "GET /products/{productCode}",
 			"product.v1.ProductService/ListProducts", "product.v1.ProductService/GetProduct",
-			"product.list", "product.get",
 			"postgresql list_products", "postgresql get_product",
 		} {
 			want := 1
 			if name == "product.v1.ProductService/ListProducts" ||
 				name == "product.v1.ProductService/GetProduct" {
 				want = 3
-			} else if name == "product.list" || name == "product.get" ||
-				name == "postgresql list_products" || name == "postgresql get_product" {
+			} else if name == "postgresql list_products" || name == "postgresql get_product" {
 				want = 2
 			}
 			if spanNames[name] != want {
@@ -186,7 +184,7 @@ func TestProductTelemetry(t *testing.T) {
 				)
 			}
 		}
-		if len(spanNames) != 8 {
+		if len(spanNames) != 6 {
 			t.Fatalf("unexpected span names: %v", spanNames)
 		}
 		var metricExports []*collectormetric.ExportMetricsServiceRequest

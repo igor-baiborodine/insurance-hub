@@ -121,8 +121,7 @@
       "\"type\": \"tempo\"",
       "trace_id",
       "Legitimate idle time",
-      "missing telemetry",
-      "pod!~\\\"qa-product-api-legacy-.*\\\""
+      "missing telemetry"
     ],
     "outcomes": {
       "common": {

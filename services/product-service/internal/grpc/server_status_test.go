@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/codes"
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
@@ -50,8 +48,7 @@ func TestRPCStatus_PreservesCanonicalNamesInLogsAndMetrics(t *testing.T) {
 			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 			t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
 			observer, err := telemetry.NewRequestObserver(
-				logger.New(&output, "product-service", 0),
-				noop.NewTracerProvider(), provider, propagation.TraceContext{},
+				logger.New(&output, "product-service", 0), provider,
 			)
 			if err != nil {
 				t.Fatal(err)

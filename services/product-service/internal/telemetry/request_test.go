@@ -85,53 +85,38 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 		),
 	)
 	observer, err := telemetry.NewRequestObserver(
-		requestLogger, traceProvider, meterProvider, propagation.TraceContext{},
+		requestLogger, meterProvider,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := func(ctx context.Context) (products []domain.Product, err error) {
-		err = observer.Application(
-			ctx,
-			telemetry.OperationList,
-			func(ctx context.Context) error {
-				products = []domain.Product{{Code: "CAR"}}
-				return nil
-			},
-		)
-		return products, err
+	list := func(context.Context) ([]domain.Product, error) {
+		return []domain.Product{{Code: "CAR"}}, nil
 	}
-	get := func(ctx context.Context, code string) (product domain.Product, err error) {
-		err = observer.Application(
-			ctx,
-			telemetry.OperationGet,
-			func(context.Context) error {
-				switch code {
-				case "CAR":
-					product = domain.Product{Code: "CAR"}
-				case "missing":
-					err = application.ErrProductNotFound
-				case "storage":
-					err = errors.Join(
-						application.ErrUnavailable,
-						errors.New(private),
-					)
-				case "decode":
-					err = errors.Join(
-						application.ErrInvalidDefinition,
-						errors.New(private),
-					)
-				case "internal":
-					err = errors.New(private)
-				case "cancel":
-					err = context.Canceled
-				case "deadline":
-					err = context.DeadlineExceeded
-				}
-				return err
-			},
-		)
-		return product, err
+	get := func(_ context.Context, code string) (domain.Product, error) {
+		switch code {
+		case "CAR":
+			return domain.Product{Code: "CAR"}, nil
+		case "missing":
+			return domain.Product{}, application.ErrProductNotFound
+		case "storage":
+			return domain.Product{}, errors.Join(
+				application.ErrUnavailable,
+				errors.New(private),
+			)
+		case "decode":
+			return domain.Product{}, errors.Join(
+				application.ErrInvalidDefinition,
+				errors.New(private),
+			)
+		case "internal":
+			return domain.Product{}, errors.New(private)
+		case "cancel":
+			return domain.Product{}, context.Canceled
+		case "deadline":
+			return domain.Product{}, context.DeadlineExceeded
+		}
+		return domain.Product{}, nil
 	}
 	grpcServer, err := productgrpc.NewServer(
 		requestLogger,
@@ -164,6 +149,7 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 	client := productv1.NewProductServiceClient(connection)
 	httpHandler, err := gateway.NewHandler(client, gateway.Settings{
 		RequestTimeout: time.Second, Observer: observer,
+		TracerProvider: traceProvider, Propagator: propagation.TraceContext{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +359,7 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 		outcome := record["outcome"].(string)
 		wantLevel := "ERROR"
 		switch outcome {
-		case "success", "not_found", "invalid_request":
+		case "success", "invalid_request":
 			wantLevel = "INFO"
 		case "cancelled", "deadline_exceeded":
 			wantLevel = "WARN"
@@ -390,9 +376,8 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 		logSpans[record["span_id"].(string)] = record["trace_id"].(string)
 	}
 	for outcome, want := range map[string]int{
-		"success": 6, "not_found": 3, "invalid_request": 2,
-		"storage_unavailable": 2, "invalid_data": 2,
-		"cancelled": 2, "deadline_exceeded": 2, "internal_error": 7,
+		"success": 6, "invalid_request": 5,
+		"cancelled": 2, "deadline_exceeded": 2, "internal_error": 11,
 	} {
 		if outcomes[outcome] != want {
 			t.Fatalf(
@@ -406,13 +391,13 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 		}
 	}
 	spanDeadline := time.Now().Add(time.Second)
-	for len(spans.Ended()) < 42 && time.Now().Before(spanDeadline) {
+	for len(spans.Ended()) < 26 && time.Now().Before(spanDeadline) {
 		time.Sleep(time.Millisecond)
 	}
 	ended := spans.Ended()
-	if len(ended) != 42 {
+	if len(ended) != 26 {
 		t.Fatalf(
-			"ended spans = %d, want 42 (26 server, 16 application): %v",
+			"ended spans = %d, want 26 server spans: %v",
 			len(ended),
 			spanNames(ended),
 		)
@@ -429,8 +414,7 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 		}
 		switch span.Name() {
 		case "GET /products", "GET /products/{productCode}",
-			"product.v1.ProductService/ListProducts", "product.v1.ProductService/GetProduct",
-			"product.list", "product.get":
+			"product.v1.ProductService/ListProducts", "product.v1.ProductService/GetProduct":
 		default:
 			t.Fatalf("unapproved span name %s", span.Name())
 		}
@@ -445,7 +429,10 @@ func testRequestObserverRealTransportSignals(t *testing.T, level slog.Level) {
 				"insurance_hub.product.outcome", "http.request.method", "http.route",
 				"http.response.status_code", "url.scheme", "network.protocol.version",
 				"rpc.system.name", "rpc.method", "rpc.response.status_code", "error.type",
-				"server.address", "server.port":
+				"server.address", "server.port",
+				// otelhttp's request and peer fields; the QA trace filter drops them.
+				"url.path", "network.peer.address", "network.peer.port", "client.address",
+				"user_agent.original", "http.response.body.size", "http.request.body.size":
 			default:
 				t.Fatalf("unapproved span field %s on %s", field.Key, span.Name())
 			}
@@ -471,23 +458,13 @@ func TestRequestObserver_GRPCSendLimitUsesFinalStatus(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	observer, err := telemetry.NewRequestObserver(
-		log, traceProvider, meterProvider, propagation.TraceContext{},
+		log, meterProvider,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := func(ctx context.Context) (products []domain.Product, err error) {
-		err = observer.Application(
-			ctx,
-			telemetry.OperationList,
-			func(context.Context) error {
-				products = []domain.Product{
-					{Code: "BIG", Description: strings.Repeat("x", 1024)},
-				}
-				return nil
-			},
-		)
-		return products, err
+	list := func(context.Context) ([]domain.Product, error) {
+		return []domain.Product{{Code: "BIG", Description: strings.Repeat("x", 1024)}}, nil
 	}
 	server, err := productgrpc.NewServer(
 		log,
@@ -635,13 +612,16 @@ func TestRequestObserver_HTTPWriteFailureIsNotSuccess(t *testing.T) {
 			reader := sdkmetric.NewManualReader()
 			meterProvider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 			observer, err := telemetry.NewRequestObserver(
-				log, traceProvider, meterProvider, propagation.TraceContext{},
+				log, meterProvider,
 			)
 			if err != nil {
 				t.Fatal(err)
 			}
 			handler, err := gateway.NewHandler(staticProductClient{}, gateway.Settings{
-				RequestTimeout: time.Second, Observer: observer,
+				RequestTimeout: time.Second,
+				Observer:       observer,
+				TracerProvider: traceProvider,
+				Propagator:     propagation.TraceContext{},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -745,6 +725,102 @@ func TestRequestObserver_HTTPWriteFailureIsNotSuccess(t *testing.T) {
 				t.Fatalf(
 					"completion log is not correlated with server span: %v",
 					record,
+				)
+			}
+		})
+	}
+}
+
+func TestHandler_HTTPContinuesOnlyW3CCallerTrace(t *testing.T) {
+	const callerTrace = "0102030405060708090a0b0c0d0e0f10"
+	const callerSpan = "1112131415161718"
+	const b3Trace = "22222222222222222222222222222222"
+	for _, test := range []struct {
+		name      string
+		headers   http.Header
+		wantTrace string
+	}{
+		{
+			"w3c continues the caller trace",
+			http.Header{"Traceparent": {"00-" + callerTrace + "-" + callerSpan + "-01"}},
+			callerTrace,
+		},
+		{
+			"b3 alone starts a new root",
+			http.Header{"X-B3-Traceid": {b3Trace}, "X-B3-Spanid": {callerSpan}, "X-B3-Sampled": {"1"}},
+			"",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			logs := &completionLog{written: make(chan struct{}, 1)}
+			spans := tracetest.NewSpanRecorder()
+			traceProvider := sdktrace.NewTracerProvider(
+				sdktrace.WithSpanProcessor(spans),
+			)
+			t.Cleanup(func() { _ = traceProvider.Shutdown(context.Background()) })
+			observer, err := telemetry.NewRequestObserver(
+				logger.New(
+					logs,
+					"product-service",
+					slog.LevelInfo,
+				),
+				sdkmetric.NewMeterProvider(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, err := gateway.NewHandler(staticProductClient{}, gateway.Settings{
+				RequestTimeout: time.Second,
+				Observer:       observer,
+				TracerProvider: traceProvider,
+				Propagator:     propagation.TraceContext{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(
+				http.MethodGet,
+				"http://product/products",
+				nil,
+			)
+			request.Header = test.headers
+
+			// when
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+
+			// then
+			ended := spans.Ended()
+			if len(ended) != 1 || ended[0].Name() != "GET /products" {
+				t.Fatalf(
+					"server spans = %v, want one GET /products",
+					spanNames(ended),
+				)
+			}
+			server := ended[0]
+			gotTrace := server.SpanContext().TraceID().String()
+			if test.wantTrace != "" {
+				if gotTrace != test.wantTrace ||
+					server.Parent().SpanID().String() != callerSpan ||
+					!server.Parent().IsRemote() {
+					t.Errorf(
+						"server span trace=%s parent=%s, want the caller's W3C trace",
+						gotTrace,
+						server.Parent().SpanID(),
+					)
+				}
+			} else if gotTrace == b3Trace || server.Parent().IsValid() {
+				t.Errorf("B3-only request joined trace %s", gotTrace)
+			}
+			var record map[string]any
+			if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
+				t.Fatalf("one completion record: %v; logs=%s", err, logs.String())
+			}
+			if record["trace_id"] != gotTrace {
+				t.Errorf(
+					"completion log trace_id = %v, want %s",
+					record["trace_id"],
+					gotTrace,
 				)
 			}
 		})

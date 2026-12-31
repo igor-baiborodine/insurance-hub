@@ -78,7 +78,7 @@ func TestProductGRPC_FinalStatusAndDomainOutcome(t *testing.T) {
 		{
 			name:             "not found",
 			wireStatus:       "NOT_FOUND",
-			outcome:          "not_found",
+			outcome:          "invalid_request",
 			code:             codes.NotFound,
 			applicationError: application.ErrProductNotFound,
 			wantCalls:        1,
@@ -86,7 +86,7 @@ func TestProductGRPC_FinalStatusAndDomainOutcome(t *testing.T) {
 		{
 			name:             "storage unavailable",
 			wireStatus:       "UNAVAILABLE",
-			outcome:          "storage_unavailable",
+			outcome:          "internal_error",
 			code:             codes.Unavailable,
 			applicationError: application.ErrUnavailable,
 			wantCalls:        1,
@@ -94,7 +94,7 @@ func TestProductGRPC_FinalStatusAndDomainOutcome(t *testing.T) {
 		{
 			name:             "invalid data",
 			wireStatus:       "INTERNAL",
-			outcome:          "invalid_data",
+			outcome:          "internal_error",
 			code:             codes.Internal,
 			applicationError: application.ErrInvalidDefinition,
 			wantCalls:        1,
@@ -112,10 +112,7 @@ func TestProductGRPC_FinalStatusAndDomainOutcome(t *testing.T) {
 			t.Cleanup(func() { _ = traces.Shutdown(context.Background()) })
 			log := logger.New(&logs, "product-service", 0)
 			observer, err := telemetry.NewRequestObserver(
-				log,
-				traces,
-				metrics,
-				propagation.TraceContext{},
+				log, metrics,
 			)
 			if err != nil {
 				t.Fatal(err)

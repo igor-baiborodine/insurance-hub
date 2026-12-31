@@ -926,9 +926,7 @@ func assertStructuredSafeLogs(t *testing.T, content, serviceName string) {
 		case "service started":
 			started = true
 		case "Product request completed":
-			failedRequest = entry["outcome"] == "storage_unavailable" ||
-				entry["outcome"] == "invalid_data" || entry["outcome"] == "internal_error" ||
-				failedRequest
+			failedRequest = entry["outcome"] == "internal_error" || failedRequest
 		}
 	}
 	if !started || !failedRequest {

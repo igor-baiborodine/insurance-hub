@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpcgo "google.golang.org/grpc"
@@ -21,11 +22,11 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/lifecycle"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	productv1 "github.com/igor-baiborodine/insurance-hub/services/product-service/gen/product/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/config"
-	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/gateway"
 	transport "github.com/igor-baiborodine/insurance-hub/services/product-service/internal/grpc"
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/postgres"
@@ -66,8 +67,8 @@ type dependencies struct {
 	newTelemetry    func(context.Context, string, config.Telemetry) (telemetryProvider, error)
 	openPool        func(context.Context, config.Database) (*pgxpool.Pool, error)
 	checkDatabase   func(context.Context, *pgxpool.Pool) error
-	newPoolObserver func(*pgxpool.Pool, metric.MeterProvider) (*postgres.PoolObserver, error)
-	newReader       func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *postgres.PoolObserver) (application.ProductReader, error)
+	newPoolObserver func(*pgxpool.Pool, metric.MeterProvider) (*kittelemetry.PoolObserver, error)
+	newReader       func(*pgxpool.Pool, time.Duration, time.Duration, postgres.CallObserver, *kittelemetry.PoolObserver) (application.ProductReader, error)
 	newGRPCServer   func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.ListProducts, transport.GetProduct) (grpcServer, error)
 	newConnection   func(string, telemetryProvider, config.Config) (gatewayConnection, error)
 	newGateway      func(productv1.ProductServiceClient, gateway.Settings) (http.Handler, error)
@@ -85,10 +86,10 @@ func productionDependencies() dependencies {
 		},
 		openPool:      postgres.OpenPool,
 		checkDatabase: postgres.CheckReadAccess,
-		newPoolObserver: func(pool *pgxpool.Pool, meterProvider metric.MeterProvider) (*postgres.PoolObserver, error) {
+		newPoolObserver: func(pool *pgxpool.Pool, meterProvider metric.MeterProvider) (*kittelemetry.PoolObserver, error) {
 			return postgres.NewPoolObserver(pool, meterProvider)
 		},
-		newReader: func(pool *pgxpool.Pool, acquire, query time.Duration, calls postgres.CallObserver, poolObserver *postgres.PoolObserver) (application.ProductReader, error) {
+		newReader: func(pool *pgxpool.Pool, acquire, query time.Duration, calls postgres.CallObserver, poolObserver *kittelemetry.PoolObserver) (application.ProductReader, error) {
 			return postgres.NewReader(pool, acquire, query, calls, poolObserver)
 		},
 		newGRPCServer: func(logger *slog.Logger, tracer trace.TracerProvider, propagator propagation.TextMapPropagator, settings transport.Settings, list transport.ListProducts, get transport.GetProduct) (grpcServer, error) {
@@ -123,7 +124,8 @@ func newGatewayConnection(
 		grpcgo.WithTransportCredentials(insecure.NewCredentials()),
 		grpcgo.WithStatsHandler(otelgrpc.NewClientHandler(
 			otelgrpc.WithTracerProvider(provider.TracerProvider()),
-			otelgrpc.WithMeterProvider(provider.MeterProvider()),
+			// The service's own request metrics are the serving contract.
+			otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()),
 			otelgrpc.WithPropagators(provider.GRPCPropagator()),
 		)),
 		grpcgo.WithUnaryInterceptor(gateway.ClearApplicationMetadata),
@@ -143,7 +145,7 @@ type runningService struct {
 	state              *health.State
 	provider           telemetryProvider
 	pool               *pgxpool.Pool
-	poolObserver       *postgres.PoolObserver
+	poolObserver       *kittelemetry.PoolObserver
 	grpcServer         grpcServer
 	grpcListener       net.Listener
 	connection         gatewayConnection
@@ -217,36 +219,9 @@ func run(
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
 	}
-	observer, err := telemetry.NewRequestObserver(
-		logger,
-		provider.TracerProvider(),
-		provider.MeterProvider(),
-		provider.HTTPPropagator(),
-	)
+	observer, err := telemetry.NewRequestObserver(logger, provider.MeterProvider())
 	if err != nil {
 		return fail(fmt.Errorf("run service: %w", err))
-	}
-	list := func(ctx context.Context) (products []domain.Product, err error) {
-		err = observer.Application(
-			ctx,
-			telemetry.OperationList,
-			func(ctx context.Context) error {
-				products, err = listProducts.Execute(ctx)
-				return err
-			},
-		)
-		return products, err
-	}
-	get := func(ctx context.Context, code string) (product domain.Product, err error) {
-		err = observer.Application(
-			ctx,
-			telemetry.OperationGet,
-			func(ctx context.Context) error {
-				product, err = getProduct.Execute(ctx, code)
-				return err
-			},
-		)
-		return product, err
 	}
 	runtime.grpcServer, err = deps.newGRPCServer(
 		logger, provider.TracerProvider(), provider.GRPCPropagator(),
@@ -255,7 +230,7 @@ func run(
 			MaxReceiveBytes: settings.MaxReceiveBytes,
 			MaxSendBytes:    settings.MaxSendBytes,
 			Observer:        observer,
-		}, list, get,
+		}, listProducts.Execute, getProduct.Execute,
 	)
 	if err != nil {
 		return fail(fmt.Errorf("run service: initialize gRPC transport: %w", err))
@@ -320,6 +295,8 @@ func run(
 	gatewaySettings := gateway.Settings{
 		RequestTimeout: settings.RequestTimeout,
 		Observer:       observer,
+		TracerProvider: provider.TracerProvider(),
+		Propagator:     provider.HTTPPropagator(),
 	}
 	handler, err := deps.newGateway(
 		productv1.NewProductServiceClient(runtime.connection), gatewaySettings,

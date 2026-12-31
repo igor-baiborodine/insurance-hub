@@ -11,12 +11,12 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	kitlogger "github.com/igor-baiborodine/insurance-hub/libs/servicekit/logger"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	"github.com/igor-baiborodine/insurance-hub/services/product-service/internal/application"
 )
@@ -29,23 +29,19 @@ const (
 )
 
 type RequestObserver struct {
-	logger     *slog.Logger
-	tracer     trace.Tracer
-	requests   metric.Int64Counter
-	duration   metric.Float64Histogram
-	propagator propagation.TextMapPropagator
+	logger   *slog.Logger
+	requests metric.Int64Counter
+	duration metric.Float64Histogram
 }
 
 func NewRequestObserver(
 	logger *slog.Logger,
-	tracerProvider trace.TracerProvider,
 	meterProvider metric.MeterProvider,
-	propagator propagation.TextMapPropagator,
 ) (*RequestObserver, error) {
-	if logger == nil || tracerProvider == nil || meterProvider == nil || propagator == nil {
+	if logger == nil || meterProvider == nil {
 		return nil, errors.New("create Product request observer: dependencies are required")
 	}
-	meter := meterProvider.Meter("insurance-hub/product")
+	meter := meterProvider.Meter(kittelemetry.ServiceScope)
 	requests, err := meter.Int64Counter(
 		"insurance_hub.product.requests",
 		metric.WithUnit("{request}"),
@@ -59,10 +55,7 @@ func NewRequestObserver(
 	if err != nil {
 		return nil, errors.New("create Product request duration")
 	}
-	return &RequestObserver{
-		logger: logger, tracer: tracerProvider.Tracer("insurance-hub/product"),
-		requests: requests, duration: duration, propagator: propagator,
-	}, nil
+	return &RequestObserver{logger: logger, requests: requests, duration: duration}, nil
 }
 
 type requestKey struct{}
@@ -74,46 +67,20 @@ type Request struct {
 	started   time.Time
 	outcome   string
 	span      trace.Span
-	ownedSpan bool
 }
 
-// StartHTTP extracts the caller context only after a Product route is selected.
+// StartHTTP observes a selected Product route inside the HTTP server span created by otelhttp.
 func (observer *RequestObserver) StartHTTP(
 	request *http.Request,
 	operation, route string,
 ) (*http.Request, *Request) {
-	ctx := observer.propagator.Extract(
-		request.Context(),
-		propagation.HeaderCarrier(request.Header),
-	)
-	method := request.Method
-	if method != http.MethodGet {
-		method = "_OTHER"
-	}
-	scheme := "http"
-	if request.TLS != nil {
-		scheme = "https"
-	}
-	protocol := "1.1"
-	if request.ProtoMajor == 2 {
-		protocol = "2"
-	}
-	ctx, span := observer.tracer.Start(
-		ctx,
-		"GET "+route,
-		trace.WithSpanKind(trace.SpanKindServer),
-		trace.WithAttributes(
-			attribute.String("http.request.method", method),
-			attribute.String("http.route", route),
-			attribute.String("url.scheme", scheme),
-			attribute.String("network.protocol.version", protocol),
-		),
-	)
+	span := trace.SpanFromContext(request.Context())
+	span.SetAttributes(attribute.String("http.route", route))
 	state := &Request{
 		observer: observer, operation: operation, transport: TransportHTTP,
-		started: time.Now(), span: span, ownedSpan: true,
+		started: time.Now(), span: span,
 	}
-	return request.WithContext(context.WithValue(ctx, requestKey{}, state)), state
+	return request.WithContext(context.WithValue(request.Context(), requestKey{}, state)), state
 }
 
 // StartGRPC uses the server span created by the pinned gRPC stats handler.
@@ -136,29 +103,6 @@ func MarkError(ctx context.Context, err error) {
 	if state, ok := ctx.Value(requestKey{}).(*Request); ok {
 		state.SetError(err)
 	}
-}
-
-// Application creates a child span at the use-case boundary. The caller owns the business function.
-func (observer *RequestObserver) Application(
-	ctx context.Context, operation string, execute func(context.Context) error,
-) error {
-	transport := TransportHTTP
-	if state, ok := ctx.Value(requestKey{}).(*Request); ok {
-		transport = state.transport
-	}
-	ctx, span := observer.tracer.Start(ctx, "product."+operation, trace.WithAttributes(
-		attribute.String("insurance_hub.product.operation", operation),
-		attribute.String("insurance_hub.product.transport", transport),
-	))
-	defer span.End()
-	err := execute(ctx)
-	outcome := Classify(err)
-	span.SetAttributes(attribute.String("insurance_hub.product.outcome", outcome))
-	if errorType := ErrorType(outcome); errorType != "" {
-		span.SetAttributes(attribute.String("error.type", errorType))
-		span.SetStatus(codes.Error, "")
-	}
-	return err
 }
 
 func (state *Request) Finish(ctx context.Context, statusKey, statusValue string) {
@@ -205,17 +149,14 @@ func (state *Request) Finish(ctx context.Context, statusKey, statusValue string)
 	state.observer.duration.Record(ctx, time.Since(state.started).Seconds(), measurementOptions)
 	level := slog.LevelError
 	switch outcome {
-	case "success", "not_found", "invalid_request":
+	case kittelemetry.OutcomeSuccess, kittelemetry.OutcomeInvalidRequest:
 		level = slog.LevelInfo
-	case "cancelled", "deadline_exceeded":
+	case kittelemetry.OutcomeCancelled, kittelemetry.OutcomeDeadlineExceeded:
 		level = slog.LevelWarn
 	}
 	kitlogger.LogRequired(
 		ctx, state.observer.logger, level, "Product request completed", logAttrs...,
 	)
-	if state.ownedSpan {
-		state.span.End()
-	}
 }
 
 func logStatusKey(key string) string {
@@ -225,60 +166,49 @@ func logStatusKey(key string) string {
 	return "rpc_status_code"
 }
 
+// outcomeInternalError is the request outcome of every failure the caller did not cause.
+const outcomeInternalError = "internal_error"
+
 func outcomeFromStatus(status string) string {
 	switch status {
 	case "200", "OK":
-		return "success"
-	case "404", "NOT_FOUND":
-		return "not_found"
-	case "400", "405", "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED", "ALREADY_EXISTS",
-		"PERMISSION_DENIED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
-		"UNIMPLEMENTED", "UNAUTHENTICATED":
-		return "invalid_request"
+		return kittelemetry.OutcomeSuccess
+	case "400", "404", "405", "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED", "NOT_FOUND",
+		"ALREADY_EXISTS", "PERMISSION_DENIED", "FAILED_PRECONDITION", "ABORTED",
+		"OUT_OF_RANGE", "UNIMPLEMENTED", "UNAUTHENTICATED":
+		return kittelemetry.OutcomeInvalidRequest
 	case "CANCELLED":
-		return "cancelled"
+		return kittelemetry.OutcomeCancelled
 	case "DEADLINE_EXCEEDED":
-		return "deadline_exceeded"
-	case "UNAVAILABLE":
-		return "storage_unavailable"
+		return kittelemetry.OutcomeDeadlineExceeded
 	default:
-		return "internal_error"
+		return outcomeInternalError
 	}
 }
 
+// Classify maps a request error to the shared request outcomes. A missing product is a caller
+// error; storage and decoding failures are internal errors.
 func Classify(err error) string {
 	switch {
 	case err == nil:
-		return "success"
+		return kittelemetry.OutcomeSuccess
 	case errors.Is(err, context.Canceled):
-		return "cancelled"
+		return kittelemetry.OutcomeCancelled
 	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
-	case errors.Is(err, application.ErrCodeRequired):
-		return "invalid_request"
-	case errors.Is(err, application.ErrProductNotFound):
-		return "not_found"
-	case status.Code(err) == grpccodes.NotFound:
-		return "not_found"
-	case errors.Is(err, application.ErrUnavailable):
-		return "storage_unavailable"
-	case errors.Is(err, application.ErrInvalidDefinition):
-		return "invalid_data"
+		return kittelemetry.OutcomeDeadlineExceeded
+	case errors.Is(err, application.ErrCodeRequired),
+		errors.Is(err, application.ErrProductNotFound),
+		status.Code(err) == grpccodes.NotFound:
+		return kittelemetry.OutcomeInvalidRequest
 	default:
-		return "internal_error"
+		return outcomeInternalError
 	}
 }
 
+// ErrorType names the failure of every outcome except success.
 func ErrorType(outcome string) string {
-	switch outcome {
-	case "invalid_request",
-		"cancelled",
-		"deadline_exceeded",
-		"storage_unavailable",
-		"invalid_data",
-		"internal_error":
-		return outcome
-	default:
+	if outcome == kittelemetry.OutcomeSuccess {
 		return ""
 	}
+	return outcome
 }

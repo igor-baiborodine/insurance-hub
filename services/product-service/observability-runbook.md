@@ -265,14 +265,16 @@ the guarded dashboard target.
 Use the Prometheus-backed panels in this order:
 
 1. Start with **Request rate**, **Service error rate**, and **Request latency percentiles** to
-   establish traffic, bounded outcomes, and the affected interval.
+   establish traffic, bounded outcomes, and the affected interval. Every HTTP request also crosses
+   the local gRPC server, so the error-rate and latency panels and alerts count
+   `transport="grpc"`, which observes each request exactly once.
 2. Compare **PostgreSQL and pool latency** with **Database pool pressure** to distinguish
    PostgreSQL call time from connection acquisition and saturation. **PostgreSQL call outcomes**
    shows the failure ratio, and **Database readiness** shows whether readiness withdrew because of
-   PostgreSQL.
+   PostgreSQL. The pool panels and alerts are grouped by `db_client_connection_pool_name`.
 3. Check **Go runtime** and **Pod CPU and memory** for process or container pressure.
-4. Check **Readiness and restarts** and **Telemetry delivery health** before attributing missing
-   data to the Product service.
+4. Check **Readiness and restarts**, which includes the `gateway` readiness series, and
+   **Telemetry delivery health** before attributing missing data to the Product service.
 
 Open a panel's menu and select **Explore** when the aggregate view needs refinement. Keep the
 Prometheus data source and dashboard time range, then add an operation, transport, outcome, Pod, or
@@ -284,8 +286,8 @@ time. An available Product deployment without a current runtime sample is missin
 
 Open **Explore**, select the Loki data source, set the same time range, and run the canonical LogQL
 selector below. The dashboard's **Failed and slow-request investigation logs** panel focuses on
-unexpected and deadline outcomes; remove its outcome filter in Explore when successful,
-not-found, or invalid-request completion records are also relevant.
+unexpected and deadline outcomes; remove its outcome filter in Explore when successful or
+invalid-request completion records, such as a missing product, are also relevant.
 
 Expand a log row and inspect `operation`, `transport`, `outcome`, `duration_ms`, the applicable
 HTTP or gRPC status, and `trace_id`. A slow-request search can append
@@ -295,13 +297,14 @@ correlation. Trace and span IDs remain fields rather than Loki index labels.
 ### Inspect traces
 
 Open **Explore**, select the Tempo data source, and either look up the copied trace ID or run the
-canonical TraceQL selector below. A successful Product read contains one transport server span,
-one `product.list` or `product.get` application span, and one `postgresql list_products` or
-`postgresql get_product` client span, which covers pool acquisition and the query.
+canonical TraceQL selector below. A successful Product read contains one transport server span
+and one `postgresql list_products` or `postgresql get_product` client span, which covers pool
+acquisition and the query. An HTTP read adds the `GET <route>` server span before the gRPC server
+span.
 
 Check the service, environment, implementation, version, and instance identity before comparing
-span durations. For a slow read, compare the server and application duration with pool acquisition
-and PostgreSQL call time. For a failed read, inspect the bounded Product outcome and safe error
+span durations. For a slow read, compare the server span duration with pool acquisition and
+PostgreSQL call time. For a failed read, inspect the bounded Product outcome and safe error
 type. The trace must not contain product codes, raw request paths, SQL text or parameters,
 credentials, or payload data.
 
@@ -344,7 +347,7 @@ Start with `ProductServiceErrorRate` by finding failed operations in logs and tr
 PostgreSQL health. For `ProductHighLatency`, split operation and transport before inspecting pool
 wait, PostgreSQL call duration, and a slow trace. For `ProductDatabaseNotReady`, confirm `/readyz`
 is `503` while `/livez` stays `200`, then inspect the Product PostgreSQL cluster, the reader Secret,
-its CA and the NetworkPolicy; reads return `storage_unavailable` until it recovers. For
+its CA and the NetworkPolicy; reads return `internal_error` until it recovers. For
 `ProductDatabasePoolPressure` or
 `ProductDatabasePoolTimeouts`, inspect pool utilization, wait time, database latency, and database
 capacity; do not raise the pool maximum without review.

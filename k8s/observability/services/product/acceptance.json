@@ -68,7 +68,7 @@
       "severity": "warning",
       "suppression": "PostgreSQL readiness stays 1.",
       "recovery": "PostgreSQL readiness returns to 1.",
-      "response": "Check the Product PostgreSQL cluster, the reader credentials and TLS; expect storage_unavailable reads until recovery."
+      "response": "Check the Product PostgreSQL cluster, the reader credentials and TLS; expect internal_error reads until recovery."
     }
   }
 }
