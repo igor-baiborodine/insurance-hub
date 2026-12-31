@@ -258,7 +258,13 @@ Each service's alerts live in one Prometheus rule group in its `alerts.yaml`. Ev
 
 - is named `<Service><Signal>`, such as `PricingDatabasePoolTimeouts` or `DashboardEventStalled`;
 - has `warning` severity, a summary, a description and a runbook action;
-- selects its service with `service_name="<service>-service"`;
+- selects its own series: alerts on the service's signals by `service_name="<service>-service"`,
+  and the platform alerts (`ResourcePressure`, `Unavailable`, `UnexpectedRestart`) by its
+  workload (the `qa-svc` namespace, the `qa-<service>-api` Deployment or Pods and the
+  `<service>-api` container), because Kubernetes series carry no service attribute.
+  `TelemetryMissing` uses both. `TelemetryDeliveryFailure` and `TelemetryBacklog` watch the
+  shared collector (`job=~".*alloy.*"`), so every service's group repeats them and one collector
+  fault fires them in all services at once;
 - has at least one firing and one quiet case in `alerts.test.yaml`.
 
 There is no paging route or severity tier. The shared parts use these patterns:
@@ -271,8 +277,8 @@ There is no paging route or severity tier. The shared parts use these patterns:
 | WebSocket | `HighLatency` | handshake p95 above 0.5 s, with at least 20 handshakes in 5m | 5m |
 | Availability | `Unavailable` | fewer available replicas than desired | 2m |
 | Telemetry | `TelemetryMissing` | an available replica, but no `go_goroutine_count` for 2m | 1m |
-| Telemetry | `TelemetryDeliveryFailure` | any dropped or failed log, sample or span in the collector in 5m | — |
-| Telemetry | `TelemetryBacklog` | collector remote-write lag above 60 s, or its export queue above 80% | 2m |
+| Telemetry | `TelemetryDeliveryFailure` | in the shared collector, any dropped or failed log, sample or span in 5m | — |
+| Telemetry | `TelemetryBacklog` | in the shared collector, remote-write lag above 60 s or the export queue above 80% | 2m |
 | Restarts | `UnexpectedRestart` | any container restart in 15m | — |
 | Resources | `ResourcePressure` | memory or CPU above 80% of the container's own limits | 5m |
 | PostgreSQL | `DatabaseNotReady` | `postgresql` readiness below 1 | 2m |
