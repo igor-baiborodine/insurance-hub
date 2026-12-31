@@ -1000,7 +1000,6 @@ func assertRegistrationQueries(
 			MaxReceiveBytes: 1 << 20,
 			MaxSendBytes:    8 << 20,
 			Observer:        requestObserver,
-			MeterProvider:   metricnoop.NewMeterProvider(),
 		},
 		totalSales.Execute,
 		agentSales.Execute,
@@ -1038,7 +1037,6 @@ func assertRegistrationQueries(
 		RequestTimeout: 5 * time.Second,
 		MaxBodyBytes:   4096,
 		TracerProvider: noop.NewTracerProvider(),
-		MeterProvider:  metricnoop.NewMeterProvider(),
 		Propagator:     propagation.TraceContext{},
 		Observer:       requestObserver,
 	})

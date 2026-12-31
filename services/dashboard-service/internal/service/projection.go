@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/config"
 	dashboardelasticsearch "github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/elasticsearch"
@@ -20,12 +22,12 @@ type projectionRuntime interface {
 type productionProjection struct {
 	client   *dashboardelasticsearch.Client
 	useCase  application.ProjectPolicy
-	observer *telemetry.DependencyObserver
+	observer CallObserver
 }
 
 func newProductionProjection(
 	settings config.Elasticsearch,
-	observer *telemetry.DependencyObserver,
+	observer *kittelemetry.DependencyObserver,
 ) (projectionRuntime, error) {
 	if observer == nil {
 		return nil, errors.New(
@@ -71,12 +73,13 @@ func (projection *productionProjection) ProjectPolicy(
 	ctx context.Context,
 	event application.PolicyEvent,
 ) error {
-	dependencyCtx, observation := projection.observer.StartElasticsearch(
+	dependencyCtx, finish := projection.observer.Start(
 		ctx,
+		telemetry.DependencyElasticsearch,
 		telemetry.OperationReplace,
 	)
 	err := projection.useCase.Execute(dependencyCtx, event)
-	observation.Finish(dependencyCtx, err)
+	finish(dependencyCtx, kittelemetry.ErrorOutcome(err))
 	return err
 }
 

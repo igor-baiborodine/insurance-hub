@@ -11,6 +11,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	servicelogger "github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/logger"
 )
 
@@ -37,7 +39,7 @@ func NewRequestObserver(
 			"create request observer: logger and meter provider are required",
 		)
 	}
-	meter := provider.Meter("insurance-hub/service")
+	meter := provider.Meter(kittelemetry.ServiceScope)
 	requests, err := meter.Int64Counter(
 		"insurance_hub.dashboard.requests",
 		metric.WithUnit("{request}"),
@@ -61,7 +63,6 @@ type Request struct {
 	span      trace.Span
 	transport string
 	operation string
-	route     string
 }
 
 func (observer *RequestObserver) StartGRPC(ctx context.Context, operation string) *Request {
@@ -71,20 +72,25 @@ func (observer *RequestObserver) StartGRPC(ctx context.Context, operation string
 	}
 }
 
-// StartHTTP begins a bounded HTTP transport observation after trace extraction.
+// httpRoutes names the operation and path template of each fixed HTTP route.
+var httpRoutes = map[string]struct{ operation, template string }{
+	"POST /dashboard/totalsales":  {OperationTotalSales, "/dashboard/totalsales"},
+	"POST /dashboard/agentssales": {OperationAgentSales, "/dashboard/agentssales"},
+	"POST /dashboard/trends":      {OperationSalesTrends, "/dashboard/trends"},
+}
+
+// StartHTTP begins a bounded HTTP transport observation inside the HTTP server span created by
+// otelhttp. Only a selected Dashboard route names its path template as http.route.
 func (observer *RequestObserver) StartHTTP(ctx context.Context, route string) *Request {
+	span := trace.SpanFromContext(ctx)
 	operation := "unknown"
-	switch route {
-	case "POST /dashboard/totalsales":
-		operation = OperationTotalSales
-	case "POST /dashboard/agentssales":
-		operation = OperationAgentSales
-	case "POST /dashboard/trends":
-		operation = OperationSalesTrends
+	if selected, ok := httpRoutes[route]; ok {
+		operation = selected.operation
+		span.SetAttributes(attribute.String("http.route", selected.template))
 	}
 	return &Request{
-		observer: observer, started: time.Now(), span: trace.SpanFromContext(ctx),
-		transport: "http", operation: operation, route: route,
+		observer: observer, started: time.Now(), span: span,
+		transport: "http", operation: operation,
 	}
 }
 
@@ -103,15 +109,15 @@ func (request *Request) Finish(ctx context.Context, status string) {
 	level := slog.LevelError
 	switch status {
 	case "OK":
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED", "NOT_FOUND", "ALREADY_EXISTS",
 		"PERMISSION_DENIED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
 		"UNIMPLEMENTED", "UNAUTHENTICATED":
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	case "CANCELLED":
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case "DEADLINE_EXCEEDED":
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case "UNKNOWN", "INTERNAL", "UNAVAILABLE", "DATA_LOSS":
 		// Retain the final transport status independently of the bounded outcome.
 	default:
@@ -125,7 +131,7 @@ func (request *Request) Finish(ctx context.Context, status string) {
 		attribute.String("rpc.response.status_code", status),
 	}
 	request.span.SetAttributes(attrs...)
-	if outcome != "success" {
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}
@@ -151,24 +157,23 @@ func (request *Request) FinishHTTP(ctx context.Context, status int) {
 	outcome, level := "internal_error", slog.LevelError
 	switch {
 	case status >= 200 && status < 300:
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case status == 499:
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case status == 504:
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case status >= 400 && status < 500:
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	}
 	elapsed := time.Since(request.started)
 	attrs := []attribute.KeyValue{
 		attribute.String("insurance_hub.dashboard.operation", request.operation),
 		attribute.String("insurance_hub.dashboard.transport", request.transport),
-		attribute.String("insurance_hub.dashboard.route", request.route),
 		attribute.String("insurance_hub.dashboard.outcome", outcome),
 		attribute.Int("http.response.status_code", status),
 	}
 	request.span.SetAttributes(attrs...)
-	if outcome != "success" {
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}
@@ -183,7 +188,6 @@ func (request *Request) FinishHTTP(ctx context.Context, status int) {
 			request.operation,
 		),
 		slog.String("transport", request.transport),
-		slog.String("route", request.route),
 		slog.String("outcome", outcome),
 		slog.Int("http_status_code", status),
 		slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),

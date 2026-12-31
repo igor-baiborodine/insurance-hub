@@ -4,29 +4,22 @@ groups:
   rules:
   - alert: DashboardServiceErrorRate
     annotations:
-      description: More than 10% of at least 20 Dashboard requests failed unexpectedly
-        in five minutes.
-      runbook_action: Split failures by transport and status, inspect safe logs and
-        traces, and verify Elasticsearch before rollback.
-      summary: Dashboard error rate exceeds the pilot threshold
-    expr: sum(rate(insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_outcome=~"internal_error|deadline_exceeded"}[5m]))
-      / clamp_min(sum(rate(insurance_hub_dashboard_requests_total{service_name="dashboard-service"}[5m])),
-      0.000001) > 0.1 and sum(increase(insurance_hub_dashboard_requests_total{service_name="dashboard-service"}[5m]))
-      >= 20
+      description: "More than 5% of at least 20 Dashboard requests failed unexpectedly in five minutes."
+      runbook_action: "Split failures by transport and status, inspect safe logs and traces, and verify Elasticsearch before rollback."
+      summary: "Dashboard error rate exceeds the accepted warning threshold"
+    expr: >-
+      sum(rate(insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",insurance_hub_dashboard_outcome=~"internal_error|deadline_exceeded"}[5m])) / clamp_min(sum(rate(insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc"}[5m])), 0.000001) > 0.05 and sum(increase(insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc"}[5m])) >= 20
     for: 2m
     labels:
       service: dashboard-service
       severity: warning
   - alert: DashboardHighLatency
     annotations:
-      description: Aggregate Dashboard request p95 exceeded 250ms with at least 20
-        requests in five minutes.
-      runbook_action: Split latency by transport, then inspect Elasticsearch duration
-        and a representative slow trace.
-      summary: Dashboard request latency exceeds the pilot threshold
-    expr: "histogram_quantile(0.95,\n  sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name=\"\
-      dashboard-service\"}[5m]))) > 0.25\nand sum(increase(insurance_hub_dashboard_requests_total{service_name=\"\
-      dashboard-service\"}[5m])) >= 20"
+      description: "Dashboard request p95 exceeded 500ms with at least 20 requests in five minutes."
+      runbook_action: "Split latency by transport, then inspect Elasticsearch duration and a representative slow trace."
+      summary: "Dashboard request latency exceeds the accepted warning threshold"
+    expr: >-
+      histogram_quantile(0.95, sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc"}[5m]))) > 0.5 and sum(increase(insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc"}[5m])) >= 20
     for: 5m
     labels:
       service: dashboard-service
@@ -78,17 +71,11 @@ groups:
       severity: warning
   - alert: DashboardEventFailure
     annotations:
-      description: More than 10% of at least 10 completed registrations failed while
-        the event worker was enabled.
-      runbook_action: Inspect bounded registration outcomes, writer and Kafka readiness,
-        and a correlated trace without exposing event values.
-      summary: Dashboard registration failure rate exceeds the pilot threshold
-    expr: sum(rate(insurance_hub_dashboard_events_total{service_name="dashboard-service",insurance_hub_dashboard_outcome=~"malformed|exhausted|error|cancelled"}[5m]))
-      / clamp_min(sum(rate(insurance_hub_dashboard_events_total{service_name="dashboard-service"}[5m])),
-      0.000001) > 0.1 and sum(increase(insurance_hub_dashboard_events_total{service_name="dashboard-service"}[5m]))
-      >= 10 and max(insurance_hub_dashboard_event_worker_enabled{service_name="dashboard-service"})
-      > 0
-    for: 2m
+      description: "The enabled registration worker completed at least one malformed, exhausted, or error event during the last five minutes."
+      runbook_action: "Inspect the bounded registration outcome, the Elasticsearch replace call, and Kafka readiness without exposing event values."
+      summary: "A Dashboard registration event failed"
+    expr: >-
+      sum by (insurance_hub_dashboard_event_type) (increase(insurance_hub_dashboard_events_total{service_name="dashboard-service",insurance_hub_dashboard_outcome=~"malformed|exhausted|error"}[5m])) > 0 and on (insurance_hub_dashboard_event_type) max by (insurance_hub_dashboard_event_type) (insurance_hub_dashboard_event_worker_enabled{service_name="dashboard-service"}) == 1
     labels:
       service: dashboard-service
       severity: warning
@@ -126,8 +113,8 @@ groups:
       runbook_action: Inspect request and dependency load, runtime memory, throttling, pod
         events, and rollout identity.
       summary: Dashboard resource use exceeds the pilot budget
-    expr: sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-dashboard-api-.*",pod!~"qa-dashboard-api-legacy-.*",container="dashboard-api"})
-      > 214748364.8 or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-dashboard-api-.*",pod!~"qa-dashboard-api-legacy-.*",container="dashboard-api"}[5m]))
+    expr: sum(container_memory_working_set_bytes{namespace="qa-svc",pod=~"qa-dashboard-api-.*",container="dashboard-api"})
+      > 214748364.8 or sum(rate(container_cpu_usage_seconds_total{namespace="qa-svc",pod=~"qa-dashboard-api-.*",container="dashboard-api"}[5m]))
       > 0.24
     for: 5m
     labels:
@@ -196,7 +183,7 @@ groups:
       runbook_action: Inspect prior state, safe logs, pod events, resource pressure,
         and rollout identity before rollback.
       summary: Dashboard restarted unexpectedly
-    expr: sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-dashboard-api-.*",pod!~"qa-dashboard-api-legacy-.*",container="dashboard-api"}[15m]))
+    expr: sum(increase(kube_pod_container_status_restarts_total{namespace="qa-svc",pod=~"qa-dashboard-api-.*",container="dashboard-api"}[15m]))
       > 0
     labels:
       service: dashboard-service

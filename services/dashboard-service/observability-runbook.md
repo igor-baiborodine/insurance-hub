@@ -32,6 +32,12 @@ Dashboard exports fixed request, Elasticsearch and registration outcome/duration
 per-check dependency readiness gauges; Go runtime signals; one `registered` worker enabled/in-flight-age pair; and registration offset-commit
 failures. The dashboard adds Pod availability/resource/restart views and shared Alloy delivery
 health. Labels are bounded by operation, transport, outcome, dependency and the fixed event type.
+Each Elasticsearch call is the client span `elasticsearch <operation>` with the same operation and
+outcome on `insurance_hub_dashboard_dependencies_total` and
+`insurance_hub_dashboard_dependency_duration_seconds`. The operations are `total_sales`,
+`agent_sales`, `sales_trends` and `replace`; each issues exactly one distinct query, so the
+operation names the call. Outcomes are `success`, `cancelled`, `deadline_exceeded` and `error`, and
+an undeclared value records `unknown`. HTTP spans carry the route only as `http.route`.
 They never contain dates, periods, agent logins, product codes, amounts, policy/customer values,
 event bodies, Kafka topics/groups, credentials, arbitrary errors or trace IDs.
 
@@ -53,7 +59,7 @@ make test-observability-backends OBSERVABILITY_SERVICE_DOMAIN=dashboard
 ```
 
 The first command validates typed inventory, the pinned chart render, Prometheus rule syntax and
-the full rule fixtures. The second queries all 31 Prometheus dashboard expressions against
+the full rule fixtures. The second queries all 34 Prometheus dashboard expressions against
 collected disposable data and requires healthy alerts to remain inactive. The third uses the
 Dashboard probe with disposable Alloy, Prometheus, Loki and Tempo resources; it proves actual
 signal delivery and owned cleanup. These checks do not apply QA resources or establish live QA
@@ -170,7 +176,7 @@ kubectl --context qa-insurance-hub -n qa-monitoring apply --dry-run=server \
 
 Confirm the render names `qa-dashboard-service` and `qa-dashboard-dashboard`, namespace
 `qa-monitoring`, service selector `dashboard-service`, 30-second evaluation/refresh intervals,
-warning severity, immutable dashboard setting and the exclusion of `qa-dashboard-api-legacy-*`.
+warning severity and immutable dashboard setting.
 Rendering proves source shape only; it does not prove server admission, application or ingestion.
 
 ## Provision, apply and read back
@@ -294,7 +300,7 @@ sum(increase(insurance_hub_dashboard_event_commit_failures_total{
 ```logql
 {service_name="dashboard-service",deployment_environment_name="qa",
  service_implementation="go"} | json |
- outcome=~"internal_error|deadline_exceeded|unavailable|malformed|exhausted|error|cancelled"
+ outcome=~"internal_error|deadline_exceeded|malformed|exhausted|error"
 ```
 
 ```traceql
@@ -304,12 +310,15 @@ sum(increase(insurance_hub_dashboard_event_commit_failures_total{
 ```
 
 For request errors or latency, verify the minimum 20-request gate, then correlate transport status
-and Elasticsearch duration. Elasticsearch alerts require at least 20 operations. For
+and Elasticsearch duration. The error ratio, p95 and their alerts count `transport="grpc"`, because
+every request, through the gateway or direct, reaches the gRPC server exactly once. Elasticsearch alerts require at least 20 operations. For
 `DashboardElasticsearchNotReady`, confirm `/readyz` is 503 while `/livez` stays 200, then inspect
 the Elasticsearch cluster, the reader and writer Secrets, the CA and the NetworkPolicy; the
-registration readiness gauge is stale until Elasticsearch recovers. Event-failure
-alerts require ten completions and an enabled worker; stall requires enabled state and in-flight
-age above 30 seconds for two minutes. Commit failure fires on any five-minute increase; the
+registration readiness gauge is stale until Elasticsearch recovers. The event-failure alert fires on
+any `malformed`, `exhausted` or `error` registration in five minutes while the worker is enabled;
+`cancelled` means shutdown or a lost assignment ended the attempt and the next owner receives the
+record, so it is not a failure. Stall requires enabled state and in-flight age above 30 seconds for
+two minutes. Commit failure fires on any five-minute increase; the
 counter starts at zero for `registered`, so the alert sees the first failure. A failed projection
 or commit is retried up to three times, after 1 s, 2 s and 4 s, and the service keeps running;
 each failed attempt counts as an `error` outcome. A record whose retries are exhausted is

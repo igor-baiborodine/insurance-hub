@@ -13,6 +13,8 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/config"
 	dashboardelasticsearch "github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/elasticsearch"
@@ -25,7 +27,7 @@ func TestNewProductionProjection_ValidatesDependenciesAndConfiguration(t *testin
 	tests := []struct {
 		name     string
 		settings config.Elasticsearch
-		observer *telemetry.DependencyObserver
+		observer *kittelemetry.DependencyObserver
 	}{
 		{name: "missing observer"},
 		{
@@ -144,7 +146,7 @@ func TestProductionProjection_ProjectsChecksAndCloses(t *testing.T) {
 	}
 }
 
-func testDependencyObserver(t *testing.T) *telemetry.DependencyObserver {
+func testDependencyObserver(t *testing.T) *kittelemetry.DependencyObserver {
 	t.Helper()
 	observer, err := telemetry.NewDependencyObserver(
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
