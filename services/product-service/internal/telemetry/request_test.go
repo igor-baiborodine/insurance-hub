@@ -731,6 +731,102 @@ func TestRequestObserver_HTTPWriteFailureIsNotSuccess(t *testing.T) {
 	}
 }
 
+func TestHandler_HTTPContinuesOnlyW3CCallerTrace(t *testing.T) {
+	const callerTrace = "0102030405060708090a0b0c0d0e0f10"
+	const callerSpan = "1112131415161718"
+	const b3Trace = "22222222222222222222222222222222"
+	for _, test := range []struct {
+		name      string
+		headers   http.Header
+		wantTrace string
+	}{
+		{
+			"w3c continues the caller trace",
+			http.Header{"Traceparent": {"00-" + callerTrace + "-" + callerSpan + "-01"}},
+			callerTrace,
+		},
+		{
+			"b3 alone starts a new root",
+			http.Header{"X-B3-Traceid": {b3Trace}, "X-B3-Spanid": {callerSpan}, "X-B3-Sampled": {"1"}},
+			"",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// given
+			logs := &completionLog{written: make(chan struct{}, 1)}
+			spans := tracetest.NewSpanRecorder()
+			traceProvider := sdktrace.NewTracerProvider(
+				sdktrace.WithSpanProcessor(spans),
+			)
+			t.Cleanup(func() { _ = traceProvider.Shutdown(context.Background()) })
+			observer, err := telemetry.NewRequestObserver(
+				logger.New(
+					logs,
+					"product-service",
+					slog.LevelInfo,
+				),
+				sdkmetric.NewMeterProvider(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, err := gateway.NewHandler(staticProductClient{}, gateway.Settings{
+				RequestTimeout: time.Second,
+				Observer:       observer,
+				TracerProvider: traceProvider,
+				Propagator:     propagation.TraceContext{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(
+				http.MethodGet,
+				"http://product/products",
+				nil,
+			)
+			request.Header = test.headers
+
+			// when
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+
+			// then
+			ended := spans.Ended()
+			if len(ended) != 1 || ended[0].Name() != "GET /products" {
+				t.Fatalf(
+					"server spans = %v, want one GET /products",
+					spanNames(ended),
+				)
+			}
+			server := ended[0]
+			gotTrace := server.SpanContext().TraceID().String()
+			if test.wantTrace != "" {
+				if gotTrace != test.wantTrace ||
+					server.Parent().SpanID().String() != callerSpan ||
+					!server.Parent().IsRemote() {
+					t.Errorf(
+						"server span trace=%s parent=%s, want the caller's W3C trace",
+						gotTrace,
+						server.Parent().SpanID(),
+					)
+				}
+			} else if gotTrace == b3Trace || server.Parent().IsValid() {
+				t.Errorf("B3-only request joined trace %s", gotTrace)
+			}
+			var record map[string]any
+			if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
+				t.Fatalf("one completion record: %v; logs=%s", err, logs.String())
+			}
+			if record["trace_id"] != gotTrace {
+				t.Errorf(
+					"completion log trace_id = %v, want %s",
+					record["trace_id"],
+					gotTrace,
+				)
+			}
+		})
+	}
+}
+
 type failingHTTPResponseWriter struct {
 	*httptest.ResponseRecorder
 	cancel     context.CancelFunc
