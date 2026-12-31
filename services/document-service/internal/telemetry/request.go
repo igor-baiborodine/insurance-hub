@@ -61,7 +61,6 @@ type Request struct {
 	span      trace.Span
 	transport string
 	operation string
-	route     string
 }
 
 func (observer *RequestObserver) StartGRPC(ctx context.Context, operation string) *Request {
@@ -82,7 +81,7 @@ func (observer *RequestObserver) StartHTTP(ctx context.Context, route string) *R
 	}
 	return &Request{
 		observer: observer, started: time.Now(), span: span,
-		transport: "http", operation: operation, route: route,
+		transport: "http", operation: operation,
 	}
 }
 
