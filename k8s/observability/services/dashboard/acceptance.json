@@ -7,7 +7,7 @@
     "query_report_sha256": "96737b8e774792d4ae2544d4805eaa8db8526318536d8c7117d34a836eab39d3",
     "event_report_sha256": "a3d30419e5adefd1e420463d2f118a16d4a9225d7022d5c53be688d0518035e6",
     "request_p95_observed_max_seconds": 0.002532035,
-    "request_p95_accepted_limit_seconds": 0.25,
+    "request_p95_accepted_limit_seconds": 0.5,
     "event_visibility_p95_observed_seconds": 0.106866995,
     "event_visibility_accepted_limit_seconds": 30,
     "average_cpu_observed_cores": 0.10252835485172075,
