@@ -49,11 +49,49 @@ Related guides own the neighbouring topics:
 
 ## Signal path
 
+```mermaid
+flowchart LR
+    Service[Go service] -->|OTLP/gRPC: traces and metrics| Alloy[Grafana Alloy]
+    Service -->|JSON stdout| PodLogs[Pod log files]
+    PodLogs --> Alloy
+    Alloy -->|OTLP| Tempo[Tempo]
+    Alloy -->|remote write| Prometheus[Prometheus and alert rules]
+    Alloy -->|push| Loki[Loki]
+    Alloy -.->|scrape: delivery metrics| Prometheus
+    Kubernetes[kube-state-metrics and kubelet] -.->|scrape: platform metrics| Prometheus
+    Tempo --> Grafana[Grafana]
+    Prometheus --> Grafana
+    Loki --> Grafana
+```
+
 Every service exports traces and metrics over OTLP/gRPC to Grafana Alloy and writes structured
 JSON logs to stdout, which Alloy collects from the Pod log files. Alloy forwards traces to Tempo,
-metrics to Prometheus and logs to Loki, and Grafana reads all three. No service talks to a backend
-directly. Export is bounded and asynchronous, so an unavailable collector or backend never blocks
-a request; the [telemetry delivery alerts](#alerts) report the loss instead.
+metrics to Prometheus and logs to Loki, and Grafana reads all three. Prometheus also scrapes the
+Kubernetes and Alloy metrics that the platform and telemetry delivery alerts use. No service talks
+to a backend directly. Export is bounded and asynchronous, so an unavailable collector or backend
+never blocks a request; the [telemetry delivery alerts](#alerts) report the loss instead.
+
+The services send everything through one collector instead of writing to each backend:
+
+- **One endpoint.** A service knows only the collector's OTLP endpoint and its own stdout. The
+  backend addresses, protocols and write settings live in the collector configuration, so a
+  backend can move or be replaced without a service release.
+- **Identity in one place.** The collector adds the Pod's Kubernetes metadata and the environment,
+  and drops traces and metrics whose service name, version or instance ID does not match the Pod
+  that sent them.
+- **Admission.** Only admitted names and attributes reach the backends. This second guard, behind
+  each service's bounded labels, keeps an unplanned signal from adding cardinality or a private
+  value.
+- **Delivery off the request path.** Memory limiting, batching, retries and bounded queues run in
+  the collector. A service keeps only its small nonblocking export queue, so a slow backend costs
+  collector capacity, not service latency or memory.
+- **One place to watch delivery.** The collector's own metrics show dropped, failed and queued
+  signals for every service, which is what the telemetry delivery alerts read.
+- **Logs without a client.** The collector reads the Pod logs and attaches the bounded identity
+  labels, so no service needs a log shipper or a Loki client.
+
+The cost is one more hop and one shared component: a collector fault affects every service at
+once. That is why its delivery has its own alerts, and why export never blocks a service.
 
 The QA collector admits only the metric names and the attributes listed in
 [its configuration](../../k8s/overlays/qa/infra/alloy/config.alloy) and drops everything else. A
