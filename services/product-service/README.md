@@ -347,7 +347,7 @@ installation requires explicit `make bootstrap-tools`.
 | Boundary | Aligned behavior | Intentional Product adaptation |
 | --- | --- | --- |
 | [Config](internal/config/config.go) and [startup](cmd/server/main.go) | ServiceKit value groups, parsing/host predicates and safe diagnostics. | Ordered loading, three listeners, database URL/pool validation, database timeout budgets and the ServiceKit identity policy with the fixed Product name; enabled exporter timeout stays 2s. |
-| [ServiceKit logger](../../libs/servicekit/logger/logger.go) | UTC JSON, six-field identity, trace correlation, recursive redaction and completion records independent of diagnostic threshold. | Product completion message and service identity. |
+| [ServiceKit logger](../../libs/servicekit/logger/logger.go) and the [completion log](internal/logger/logger.go) | UTC JSON, six-field identity, trace correlation, recursive redaction and `request completed` records independent of diagnostic threshold. | Product service identity. |
 | [ServiceKit health](../../libs/servicekit/health/health.go) | Bounded dependency probes recheck cancellation and lifecycle readiness after success; withdrawal during a probe returns 503; liveness stays independent. | PostgreSQL read-access probe supplied by composition. |
 | [gRPC](internal/grpc/server.go) | Known methods begin observation before decoding and finish once at the final stats event. All 17 canonical status names remain distinct; invalid codes normalize to UNKNOWN. Pre-handler rejection and send-size failure appear in completion logs and metrics. Unknown methods do not create Product observations or arbitrary method labels. | ListProducts/GetProduct contracts, Product validation/mapping and bounded list/get operation labels. |
 | [Request telemetry](internal/telemetry/request.go) | Final status, the shared bounded outcome set, request counter/duration and safe completion logging. | Product metric names, HTTP status handling, and the mapping of a missing product to `invalid_request` and of storage and decoding failures to `internal_error`. |
@@ -490,6 +490,7 @@ flowchart LR
     PG --> Config["internal/config"]
     Telemetry --> UseCases
     Telemetry --> Config
+    Telemetry --> Logger["internal/logger"]
 
     Entry["cmd/server"] --> Composition["internal/service<br/>composition root"]
     Entry --> Config
@@ -527,6 +528,7 @@ The concrete package and file responsibilities are:
 | [`internal/gateway`](internal/gateway) | Registers the generated Product client and owns accepted URI behavior, HTTP DTO/presence/decimal mapping, metadata filtering, JSON responses, and HTTP error mapping. |
 | [`internal/grpc`](internal/grpc) | Owns generated-service registration, validation, domain-to-protobuf mapping, limits, tracing hooks, and status mapping. |
 | [`internal/config`](internal/config) | Parses and validates the bounded runtime settings and holds the database URL in a redacting type. |
+| [`internal/logger`](internal/logger) | Owns the `request completed` completion-log contract over ServiceKit's logging mechanics. |
 | [`internal/telemetry`](internal/telemetry) | Adapts ServiceKit providers to Product identity, histogram views and runtime scope; retains Product request classification/accounting and completion behavior. |
 | [`libs/servicekit`](../../libs/servicekit/README.md) at `v1.3.0` | Owns reusable config/identity helpers and identity policy, structured redaction and trace correlation, health primitives and the management server, drain and stop mechanics, OTLP provider lifecycle, runtime metrics, pool and dependency observers, shared latency buckets and SDK diagnostics. Product composition owns installation and cleanup. |
 | [`api/product/v1`](api/product/v1) / [`gen/product/v1`](gen/product/v1) | Own the versioned protobuf source and generated Go boundary. |

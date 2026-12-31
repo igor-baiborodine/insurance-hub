@@ -182,10 +182,10 @@ alert on it the same way.
   with `transport="grpc"`. Direct gRPC callers are recorded only with `grpc`. The error-rate and
   latency alerts and panels therefore count `transport="grpc"`, which sees every request exactly
   once.
-- **Completion log.** Each request writes one completion record with `operation`, `transport`,
-  `outcome`, the final status code and `duration_ms`. It carries no route. Its message is
-  `request completed`, and `Product request completed` in Product, so a `|= "request completed"`
-  line filter finds the records of every service.
+- **Completion log.** Each request writes one `request completed` record with `operation`,
+  `transport`, `outcome`, the final status code and `duration_ms`, through the service's own
+  `internal/logger` package. It carries no route and no error field: `outcome` already names the
+  failure.
 
 ### Readiness
 
