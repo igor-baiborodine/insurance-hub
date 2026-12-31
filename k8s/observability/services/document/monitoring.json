@@ -26,7 +26,7 @@
       ],
       "DocumentGenerationStageFailure": [
         "insurance_hub_document_operation=~\"render_policy|upload_document|find_object_key|insert_document\"",
-        "insurance_hub_document_outcome!=\"success\"",
+        "insurance_hub_document_outcome=~\"error|deadline_exceeded\"",
         "> 0"
       ],
       "DocumentLookupFailure": [

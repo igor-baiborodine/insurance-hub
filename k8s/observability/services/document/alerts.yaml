@@ -47,11 +47,11 @@ groups:
       severity: warning
   - alert: DocumentGenerationStageFailure
     annotations:
-      description: "At least one render, upload, or metadata call of document generation ended in a bounded non-success outcome during the last five minutes."
+      description: "At least one render, upload, or metadata call of document generation failed or timed out during the last five minutes."
       runbook_action: "Identify the failed dependency and operation, inspect its correlated trace, and preserve orphan-risk evidence before retry."
       summary: "A Document generation call failed"
     expr: >-
-      sum by (insurance_hub_document_dependency, insurance_hub_document_operation) (increase(insurance_hub_document_dependencies_total{service_name="document-service",insurance_hub_document_operation=~"render_policy|upload_document|find_object_key|insert_document",insurance_hub_document_outcome!="success"}[5m])) > 0
+      sum by (insurance_hub_document_dependency, insurance_hub_document_operation) (increase(insurance_hub_document_dependencies_total{service_name="document-service",insurance_hub_document_operation=~"render_policy|upload_document|find_object_key|insert_document",insurance_hub_document_outcome=~"error|deadline_exceeded"}[5m])) > 0
     labels:
       service: document-service
       severity: warning

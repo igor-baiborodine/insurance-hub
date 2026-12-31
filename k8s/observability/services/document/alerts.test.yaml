@@ -135,6 +135,17 @@ tests:
         exp_samples:
           - labels: "{}"
             value: 0
+  - name: "cancelled generation calls do not fire the generation alert"
+    interval: "30s"
+    input_series:
+      - series: "insurance_hub_document_dependencies_total{service_name=\"document-service\",insurance_hub_document_operation=\"render_policy\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_outcome=\"cancelled\"}"
+        values: "0+1x18"
+    promql_expr_test:
+      - expr: "count(ALERTS{alertname=\"DocumentGenerationStageFailure\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "5m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
   - name: "failed lookup calls do not fire the generation alert"
     interval: "30s"
     input_series:

@@ -82,7 +82,7 @@
       "severity": "warning",
       "just_below": 0,
       "firing": 1,
-      "suppression": "No render, upload or metadata call of generation ended in a bounded non-success outcome.",
+      "suppression": "No render, upload or metadata call of generation failed or timed out; a cancelled call is not a failure.",
       "recovery": "The last bounded generation call failure ages out of the five-minute window.",
       "response": "Identify the failed dependency and operation, inspect its correlated trace, and preserve orphan-risk evidence before retry."
     },
