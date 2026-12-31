@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"sort"
 	"testing"
 
 	"go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestNewRequestObserver_RequiresDependencies(t *testing.T) {
@@ -80,7 +86,9 @@ func TestRequestObserver_RecordsBoundedHTTPOutcomes(t *testing.T) {
 			record := decodeCompletion(t, output)
 			assertLogValue(t, record, "operation", test.operation)
 			assertLogValue(t, record, "transport", "http")
-			assertLogValue(t, record, "route", test.route)
+			if _, found := record["route"]; found {
+				t.Errorf("completion log carries the route: %v", record)
+			}
 			assertLogValue(t, record, "outcome", test.outcome)
 			assertLogValue(t, record, "level", test.level)
 			if record["http_status_code"] != float64(test.status) {
@@ -108,6 +116,62 @@ func TestRequestObserver_BoundsUnknownOperationWithoutSensitiveValues(t *testing
 	assertLogValue(t, record, "operation", "unknown")
 	if bytes.Contains(output.Bytes(), []byte(privateMarker)) {
 		t.Fatal("unbounded operation was logged")
+	}
+}
+
+func TestRequestObserver_NamesHTTPRouteOnlyOnTheServerSpan(t *testing.T) {
+	// given
+	reader := sdkmetric.NewManualReader()
+	spans := tracetest.NewSpanRecorder()
+	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	observer, err := NewRequestObserver(
+		slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, span := tracerProvider.Tracer("test").Start(t.Context(), "POST /dashboard/trends")
+
+	// when
+	observer.StartHTTP(ctx, "POST /dashboard/trends").FinishHTTP(ctx, 200)
+	span.End()
+
+	// then the span carries the path template as http.route, and no service route attribute
+	attributes := map[string]string{}
+	for _, attr := range spans.Ended()[0].Attributes() {
+		attributes[string(attr.Key)] = attr.Value.String()
+	}
+	if attributes["http.route"] != "/dashboard/trends" {
+		t.Errorf("http.route = %q", attributes["http.route"])
+	}
+	if _, found := attributes["insurance_hub.dashboard.route"]; found {
+		t.Errorf("span carries the service route attribute: %v", attributes)
+	}
+	var metrics metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &metrics); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, scope := range metrics.ScopeMetrics {
+		for _, recorded := range scope.Metrics {
+			if recorded.Name != "insurance_hub.dashboard.requests" {
+				continue
+			}
+			for _, attr := range recorded.Data.(metricdata.Sum[int64]).DataPoints[0].Attributes.ToSlice() {
+				keys = append(keys, string(attr.Key))
+			}
+		}
+	}
+	sort.Strings(keys)
+	want := []string{
+		"http.response.status_code",
+		"insurance_hub.dashboard.operation",
+		"insurance_hub.dashboard.outcome",
+		"insurance_hub.dashboard.transport",
+	}
+	if fmt.Sprint(keys) != fmt.Sprint(want) {
+		t.Errorf("request metric keys = %v, want %v", keys, want)
 	}
 }
 

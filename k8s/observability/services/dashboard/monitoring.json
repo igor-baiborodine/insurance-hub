@@ -2,13 +2,16 @@
   "alerts": {
     "expression_markers": {
       "DashboardServiceErrorRate": [
-        "> 0.1",
+        "insurance_hub_dashboard_transport=\"grpc\"",
+        "clamp_min",
+        "> 0.05",
         ">= 20",
         "[5m]"
       ],
       "DashboardHighLatency": [
         "histogram_quantile(0.95",
-        "> 0.25",
+        "insurance_hub_dashboard_transport=\"grpc\"",
+        "> 0.5",
         ">= 20"
       ],
       "DashboardElasticsearchFailure": [
@@ -27,8 +30,8 @@
       ],
       "DashboardEventFailure": [
         "insurance_hub_dashboard_event_worker_enabled",
-        "> 0.1",
-        ">= 10"
+        "insurance_hub_dashboard_outcome=~\"malformed|exhausted|error\"",
+        "> 0"
       ],
       "DashboardEventStalled": [
         "insurance_hub_dashboard_event_worker_in_flight_age_seconds",
@@ -76,7 +79,7 @@
       "DashboardElasticsearchFailure": "2m",
       "DashboardElasticsearchHighLatency": "5m",
       "DashboardElasticsearchNotReady": "2m",
-      "DashboardEventFailure": "2m",
+      "DashboardEventFailure": null,
       "DashboardEventStalled": "2m",
       "DashboardEventCommitFailure": null,
       "DashboardResourcePressure": "5m",
@@ -141,7 +144,7 @@
   "dashboard": {
     "application_selector": "service_name=\"dashboard-service\"",
     "editable": false,
-    "minimum_prometheus_targets": 33,
+    "minimum_prometheus_targets": 34,
     "path": "dashboard.json",
     "refresh": "30s",
     "required_markers": [
@@ -154,8 +157,7 @@
       "Event worker state",
       "Legitimate idle time",
       "missing telemetry",
-      "collection failure",
-      "pod!~\\\"qa-dashboard-api-legacy-.*\\\""
+      "collection failure"
     ],
     "outcomes": {
       "common": {

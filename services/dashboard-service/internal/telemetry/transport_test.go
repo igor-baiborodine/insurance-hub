@@ -104,11 +104,12 @@ func TestProvider_ExportsIdentifiedTracesAndCumulativeRuntimeMetrics(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	dependencyCtx, dependency := dependencyObserver.StartElasticsearch(
+	dependencyCtx, finish := dependencyObserver.Start(
 		ctx,
+		DependencyElasticsearch,
 		OperationTotalSales,
 	)
-	dependency.Finish(dependencyCtx, nil)
+	finish(dependencyCtx, "success")
 	err = provider.ForceFlush(ctx)
 	// then
 	if err != nil {

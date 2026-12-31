@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace/noop"
 	grpcgo "google.golang.org/grpc"
@@ -350,7 +349,6 @@ func TestNewServer_RequiresDependenciesAndPositiveLimits(t *testing.T) {
 	// given
 	settings := transport.Settings{
 		RequestTimeout: time.Second, MaxReceiveBytes: 4096, MaxSendBytes: 4096,
-		MeterProvider: metricnoop.NewMeterProvider(),
 	}
 	executor := transport.GetTotalSales(
 		func(context.Context, application.TotalSalesQuery) (application.TotalSalesResult, error) {
@@ -475,7 +473,6 @@ func newClientWithExecutors(
 			RequestTimeout:  time.Second,
 			MaxReceiveBytes: 1 << 20,
 			MaxSendBytes:    1 << 20,
-			MeterProvider:   metricnoop.NewMeterProvider(),
 		},
 		executor,
 		agentExecutor,

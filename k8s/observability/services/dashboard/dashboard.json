@@ -72,7 +72,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(insurance_hub_dashboard_requests_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_dashboard_requests_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_dashboard_requests_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_transport=\"grpc\",insurance_hub_dashboard_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_dashboard_requests_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_transport=\"grpc\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "unexpected error ratio",
           "refId": "A"
         }
@@ -107,17 +107,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_dashboard_request_duration_seconds_bucket{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C"
         }
@@ -237,7 +237,7 @@
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_dashboard_events_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_outcome=~\"malformed|exhausted|error|cancelled\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_dashboard_events_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_dashboard_events_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_outcome=~\"malformed|exhausted|error\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_dashboard_events_total{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         },
@@ -407,12 +407,12 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",pod!~\"qa-dashboard-api-legacy-.*\",container=\"dashboard-api\"}[$__rate_interval]))",
+          "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",container=\"dashboard-api\"}[$__rate_interval]))",
           "legendFormat": "CPU cores",
           "refId": "A"
         },
         {
-          "expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",pod!~\"qa-dashboard-api-legacy-.*\",container=\"dashboard-api\"})",
+          "expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",container=\"dashboard-api\"})",
           "legendFormat": "working set bytes",
           "refId": "B"
         }
@@ -457,14 +457,19 @@
           "refId": "B"
         },
         {
-          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",pod!~\"qa-dashboard-api-legacy-.*\",condition=\"true\"})",
+          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",condition=\"true\"})",
           "legendFormat": "ready",
           "refId": "C"
         },
         {
-          "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",pod!~\"qa-dashboard-api-legacy-.*\",container=\"dashboard-api\"}[$__rate_interval]))",
+          "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-dashboard-api-.*\",container=\"dashboard-api\"}[$__rate_interval]))",
           "legendFormat": "restarts",
           "refId": "D"
+        },
+        {
+          "expr": "min(insurance_hub_dashboard_dependency_ready{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_dashboard_dependency=\"gateway\"})",
+          "legendFormat": "gateway ready",
+          "refId": "E"
         }
       ],
       "title": "Readiness and restarts",
@@ -588,7 +593,7 @@
       },
       "targets": [
         {
-          "expr": "{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|unavailable|malformed|exhausted|error|cancelled\"",
+          "expr": "{service_name=\"dashboard-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"} | json | outcome=~\"internal_error|deadline_exceeded|malformed|exhausted|error\"",
           "queryType": "range",
           "refId": "A"
         }

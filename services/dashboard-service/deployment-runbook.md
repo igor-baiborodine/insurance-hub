@@ -11,7 +11,7 @@
     - [Observe QA](#observe-qa)
     - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Diagnostics, stop conditions and recovery](#diagnostics-stop-conditions-and-recovery)
-  - [Evidence checklist and later ownership](#evidence-checklist-and-later-ownership)
+  - [Evidence checklist](#evidence-checklist)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
@@ -19,8 +19,7 @@
 
 This runbook owns qualification and guarded operation of the private Go Dashboard queries and its
 registration worker. Local-dev and QA use `policy_stats`, `policy-registered` and
-`dashboard-service` with ordinary Elasticsearch and Kafka trust Secrets. The retained Java source
-and manifests are separate legacy assets and are not deployment prerequisites.
+`dashboard-service` with ordinary Elasticsearch and Kafka trust Secrets.
 
 Use the companion [observability runbook](observability-runbook.md) for Dashboard monitoring
 source validation, QA provisioning/read-back, investigation and monitoring restoration. The two
@@ -429,10 +428,10 @@ that exact recorded name and preserve an unexpected resource for diagnosis.
 Do not use broad namespace, Pod, process or consumer-group cleanup.
 
 Reader rotation remains an explicit administrative action with its own confirmation. Removing group
-offsets, ordinary data, shared Kafka/Elasticsearch/Alloy resources, Java authority or persistent
+offsets, ordinary data, shared Kafka/Elasticsearch/Alloy resources or persistent
 QA Flux ownership is outside this runbook.
 
-## Evidence checklist and later ownership
+## Evidence checklist
 
 Retain the following without credentials or business data:
 
@@ -448,6 +447,4 @@ Retain the following without credentials or business data:
 - monitoring dashboard/rule identities, bounded investigation results and any stop/recovery path;
 - owned disposable/probe cleanup and final accepted state.
 
-Issue 291 owns the monitoring and service-root operating procedures. Issue 292 owns cumulative
-practical load and full application restoration evidence. Nothing in this runbook alone authorizes
-a shared-target mutation.
+Nothing in this runbook alone authorizes a shared-target mutation.

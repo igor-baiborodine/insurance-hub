@@ -11,23 +11,6 @@ import (
 	"github.com/igor-baiborodine/insurance-hub/services/dashboard-service/internal/config"
 )
 
-var requestBuckets = []float64{
-	0.005,
-	0.01,
-	0.025,
-	0.05,
-	0.075,
-	0.1,
-	0.25,
-	0.5,
-	0.75,
-	1,
-	2.5,
-	5,
-	7.5,
-	10,
-}
-
 // Provider retains the dashboard's gRPC-facing interface while the library owns SDK resources.
 type Provider struct{ *kittelemetry.Provider }
 
@@ -47,24 +30,21 @@ func New(ctx context.Context, serviceName string, settings config.Telemetry) (*P
 		}
 	}
 	provider, err := kittelemetry.New(ctx, settings, kittelemetry.Options{
-		RuntimeScope: "insurance-hub/service/runtime",
-		MetricViews: []sdkmetric.View{
-			kittelemetry.HistogramView(
-				"insurance_hub.dashboard.request.duration",
-				requestBuckets,
-			),
-			kittelemetry.HistogramView(
-				"insurance_hub.dashboard.dependency.duration",
-				requestBuckets,
-			),
-			kittelemetry.HistogramView(
-				"insurance_hub.dashboard.event.duration",
-				requestBuckets,
-			),
-		},
+		RuntimeScope: kittelemetry.RuntimeScope,
+		MetricViews:  metricViews(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &Provider{Provider: provider}, nil
+}
+
+// metricViews gives seconds-scale buckets to Dashboard's duration histograms; the SDK default
+// boundaries start at 5 and cannot resolve subsecond requests, dependency calls or event handling.
+func metricViews() []sdkmetric.View {
+	return []sdkmetric.View{
+		kittelemetry.LatencyView("insurance_hub.dashboard.request.duration"),
+		kittelemetry.LatencyView("insurance_hub.dashboard.dependency.duration"),
+		kittelemetry.LatencyView("insurance_hub.dashboard.event.duration"),
+	}
 }

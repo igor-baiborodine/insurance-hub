@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "evidence": {
-    "source": "issue-291 controlled local qualification and accepted Policy Search pilot operating limits",
+    "source": "controlled local qualification and accepted Policy Search pilot operating limits",
     "source_revision": "a1a80a26b27ae9649c7fba5b15790e91cf7301b1",
     "decision_sha256": "c268c84fdd01d02fa57e443cc984dcc7e899e0c369a21b605f8f833948da927e",
     "query_report_sha256": "96737b8e774792d4ae2544d4805eaa8db8526318536d8c7117d34a836eab39d3",
     "event_report_sha256": "a3d30419e5adefd1e420463d2f118a16d4a9225d7022d5c53be688d0518035e6",
     "request_p95_observed_max_seconds": 0.002532035,
-    "request_p95_accepted_limit_seconds": 0.25,
+    "request_p95_accepted_limit_seconds": 0.5,
     "event_visibility_p95_observed_seconds": 0.106866995,
     "event_visibility_accepted_limit_seconds": 30,
     "average_cpu_observed_cores": 0.10252835485172075,
@@ -51,30 +51,30 @@
   },
   "rules": {
     "DashboardServiceErrorRate": {
-      "threshold": 0.1,
+      "threshold": 0.05,
       "comparison": ">",
       "window": "5m",
       "for": "2m",
       "minimum_requests": 20,
       "severity": "warning",
-      "just_below": 0.1,
-      "just_above": 0.11,
-      "suppression": "Fewer than 20 requests or only success/invalid_request outcomes.",
-      "recovery": "The five-minute unexpected-error ratio returns to 10% or lower.",
+      "just_below": 0.05,
+      "just_above": 0.06,
+      "suppression": "Fewer than 20 gRPC requests or only success/invalid_request outcomes; every request crosses the gRPC transport once.",
+      "recovery": "The five-minute unexpected-error ratio returns to 5% or lower.",
       "response": "Split failures by transport and status, inspect safe logs/traces, and verify Elasticsearch readiness, TLS and reader privileges before rollback."
     },
     "DashboardHighLatency": {
-      "threshold_seconds": 0.25,
+      "threshold_seconds": 0.5,
       "quantile": 0.95,
       "comparison": ">",
       "window": "5m",
       "for": "5m",
       "minimum_requests": 20,
       "severity": "warning",
-      "just_below_seconds": 0.25,
-      "just_above_seconds": 0.3,
-      "suppression": "Fewer than 20 requests.",
-      "recovery": "The five-minute request p95 returns to 250ms or lower.",
+      "just_below_seconds": 0.5,
+      "just_above_seconds": 0.6,
+      "suppression": "Fewer than 20 gRPC requests.",
+      "recovery": "The five-minute gRPC request p95 returns to 500ms or lower.",
       "response": "Split latency by transport and inspect Elasticsearch duration and a representative trace."
     },
     "DashboardElasticsearchFailure": {
@@ -114,17 +114,17 @@
       "response": "Check the Elasticsearch cluster, the reader and writer credentials and TLS; worker readiness is stale until recovery."
     },
     "DashboardEventFailure": {
-      "threshold": 0.1,
+      "threshold": 0,
       "comparison": ">",
       "window": "5m",
-      "for": "2m",
-      "minimum_events": 10,
+      "for": null,
+      "minimum_events": 1,
       "severity": "warning",
-      "just_below": 0.1,
-      "just_above": 0.11,
-      "suppression": "Fewer than 10 completed registrations, healthy idle or a disabled worker.",
-      "recovery": "The five-minute malformed/error/cancelled ratio returns to 10% or lower.",
-      "response": "Inspect bounded registration outcomes and writer/Kafka readiness without exposing event values."
+      "just_below": 0,
+      "just_above": 1,
+      "suppression": "The worker is disabled or no malformed/exhausted/error registration completed in five minutes; cancelled registrations are redelivered and are not failures.",
+      "recovery": "The last failed registration ages out of the five-minute window.",
+      "response": "Inspect the bounded registration outcome, the Elasticsearch replace call and Kafka readiness without exposing event values."
     },
     "DashboardEventStalled": {
       "threshold_seconds": 30,

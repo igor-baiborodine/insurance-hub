@@ -19,7 +19,7 @@ ordinary `policy_stats` index, `policy-registered` topic and `dashboard-service`
 
 The standalone module is
 `github.com/igor-baiborodine/insurance-hub/services/dashboard-service`. It resolves the published
-Servicekit `v1.2.0` dependency without a workspace, local replacement or import from another
+Servicekit `v1.3.0` dependency without a workspace, local replacement or import from another
 service.
 
 ## Capabilities and request path
@@ -108,7 +108,7 @@ the worker before the documented HTTP-first RPC drain.
 | `internal/kafka` | Verify the topic and an inactive group before group acquisition and consume the registration topic from the earliest offset, invoke the injected `ProjectPolicy` function, and commit each record only after it is handled |
 | `internal/service` | Compose listeners/providers/query dependencies and the conditional worker, readiness, rollback, and the drain order, budgets and cleanup over the shared Servicekit lifecycle mechanics |
 | `internal/logger` | Emit safe completion records with Dashboard runtime identity |
-| `internal/telemetry` | Own bounded HTTP/RPC, Elasticsearch, registration, commit-failure and worker-state signals over Servicekit providers |
+| `internal/telemetry` | Own bounded HTTP/RPC, registration, commit-failure and worker-state signals over Servicekit providers, and declare the Elasticsearch calls and readiness values that Servicekit's dependency observer records |
 | `api/dashboard/v1` | Editable protobuf and HTTP annotation source |
 | `gen/dashboard/v1` | Generated Go, gRPC and gateway code; never edit manually |
 | `gen/openapiv2/dashboard/v1` | Generated Swagger 2.0 contract; never edit manually |

@@ -29,9 +29,9 @@ tests:
 - name: request errors respect the two minute window and recover
   interval: 30s
   input_series:
-  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_outcome="success"}
+  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",insurance_hub_dashboard_outcome="success"}
     values: 0+8x30
-  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_outcome="internal_error"}
+  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",insurance_hub_dashboard_outcome="internal_error"}
     values: 0+2x16 32+0x14
   promql_expr_test:
   - expr: count(ALERTS{alertname="DashboardServiceErrorRate",alertstate="firing"})
@@ -52,18 +52,31 @@ tests:
     exp_samples:
     - labels: '{}'
       value: 0
+- name: gateway-side failures alone do not fire the gRPC-counted error rate
+  interval: 30s
+  input_series:
+  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",insurance_hub_dashboard_outcome="success"}
+    values: 0+8x30
+  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="http",insurance_hub_dashboard_outcome="internal_error"}
+    values: 0+8x30
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="DashboardServiceErrorRate",alertstate="firing"}) or vector(0)
+    eval_time: 10m
+    exp_samples:
+    - labels: '{}'
+      value: 0
 - name: request alerts stay inactive below twenty requests
   interval: 30s
   input_series:
-  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_outcome="success"}
+  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",insurance_hub_dashboard_outcome="success"}
     values: 0+0.4x20
-  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_outcome="internal_error"}
+  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",insurance_hub_dashboard_outcome="internal_error"}
     values: 0+0.1x20
-  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",le="0.25"}
+  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",le="0.25"}
     values: 0+0x20
-  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",le="1"}
+  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",le="1"}
     values: 0+0.5x20
-  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",le="+Inf"}
+  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",le="+Inf"}
     values: 0+0.5x20
   promql_expr_test:
   - expr: count(ALERTS{alertname=~"DashboardServiceErrorRate|DashboardHighLatency",alertstate="firing"})
@@ -75,13 +88,13 @@ tests:
 - name: request latency respects the five minute window and recovers
   interval: 30s
   input_series:
-  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_outcome="success"}
+  - series: insurance_hub_dashboard_requests_total{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",insurance_hub_dashboard_outcome="success"}
     values: 0+10x36
-  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",le="0.25"}
+  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",le="0.25"}
     values: 0+1x18 18+10x18
-  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",le="1"}
+  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",le="1"}
     values: 0+10x36
-  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",le="+Inf"}
+  - series: insurance_hub_dashboard_request_duration_seconds_bucket{service_name="dashboard-service",insurance_hub_dashboard_transport="grpc",le="+Inf"}
     values: 0+10x36
   promql_expr_test:
   - expr: count(ALERTS{alertname="DashboardHighLatency",alertstate="firing"}) or vector(0)
@@ -175,28 +188,26 @@ tests:
     exp_samples:
     - labels: '{}'
       value: 0
-- name: enabled registration failures fire with minimum traffic and recover
+- name: enabled registration failure fires on the first event and recovers
   interval: 30s
   input_series:
-  - series: insurance_hub_dashboard_events_total{service_name="dashboard-service",insurance_hub_dashboard_event_type="registered",insurance_hub_dashboard_outcome="success"}
-    values: 0+8x30
   - series: insurance_hub_dashboard_events_total{service_name="dashboard-service",insurance_hub_dashboard_event_type="registered",insurance_hub_dashboard_outcome="error"}
-    values: 0+2x16 32+0x14
+    values: 0+0x2 0+1x2 2+0x14
   - series: insurance_hub_dashboard_event_worker_enabled{service_name="dashboard-service",insurance_hub_dashboard_event_type="registered"}
-    values: 1x30
+    values: 1x18
   promql_expr_test:
   - expr: count(ALERTS{alertname="DashboardEventFailure",alertstate="firing"}) or vector(0)
-    eval_time: 2m
+    eval_time: 30s
     exp_samples:
     - labels: '{}'
       value: 0
   - expr: count(ALERTS{alertname="DashboardEventFailure",alertstate="firing"}) or vector(0)
-    eval_time: 4m
+    eval_time: 2m
     exp_samples:
     - labels: '{}'
       value: 1
   - expr: count(ALERTS{alertname="DashboardEventFailure",alertstate="firing"}) or vector(0)
-    eval_time: 14m
+    eval_time: 9m
     exp_samples:
     - labels: '{}'
       value: 0
@@ -217,6 +228,19 @@ tests:
       value: 1
   - expr: count(ALERTS{alertname="DashboardEventFailure",alertstate="firing"}) or vector(0)
     eval_time: 14m
+    exp_samples:
+    - labels: '{}'
+      value: 0
+- name: cancelled registrations are not event failures
+  interval: 30s
+  input_series:
+  - series: insurance_hub_dashboard_events_total{service_name="dashboard-service",insurance_hub_dashboard_event_type="registered",insurance_hub_dashboard_outcome="cancelled"}
+    values: 0+1x18
+  - series: insurance_hub_dashboard_event_worker_enabled{service_name="dashboard-service",insurance_hub_dashboard_event_type="registered"}
+    values: 1x18
+  promql_expr_test:
+  - expr: count(ALERTS{alertname="DashboardEventFailure",alertstate="firing"}) or vector(0)
+    eval_time: 5m
     exp_samples:
     - labels: '{}'
       value: 0

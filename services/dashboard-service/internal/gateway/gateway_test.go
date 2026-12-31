@@ -847,7 +847,6 @@ func newTestHandlerWithTimeout(
 		RequestTimeout: timeout,
 		MaxBodyBytes:   limit,
 		TracerProvider: noop.NewTracerProvider(),
-		MeterProvider:  metricnoop.NewMeterProvider(),
 		Propagator:     propagation.TraceContext{},
 		Observer:       observer,
 	})
