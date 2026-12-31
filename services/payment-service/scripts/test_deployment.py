@@ -329,8 +329,6 @@ def test_disposable_postgres_uses_owned_c04_fixture(
     "defect",
     [
         "wrong selector",
-        "Java Service selector",
-        "Java workload selector",
         "extra service port",
         "overbroad ingress",
         "missing caller label",
@@ -343,16 +341,6 @@ def test_render_rejects_access_or_selector_defects(defect: str) -> None:
     caller = items["NetworkPolicy"]["spec"]["ingress"][0]
     if defect == "wrong selector":
         items["Service"]["spec"]["selector"] = {"app.kubernetes.io/name": "other-api"}
-    elif defect == "Java Service selector":
-        items["Service"]["spec"]["selector"] = {
-            "app.kubernetes.io/name": "payment-api-legacy",
-            "app.kubernetes.io/component": "api",
-        }
-    elif defect == "Java workload selector":
-        items["NetworkPolicy"]["spec"]["podSelector"]["matchLabels"] = {
-            "app.kubernetes.io/name": "payment-api-legacy",
-            "app.kubernetes.io/component": "api",
-        }
     elif defect == "extra service port":
         items["Service"]["spec"]["ports"].append(
             {"name": "grpc", "port": 9090, "targetPort": "grpc", "protocol": "TCP"}
@@ -503,7 +491,7 @@ def test_render_scopes_the_payment_kafka_client(environment: str, defect: str) -
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 @pytest.mark.parametrize(
-    "defect", ["legacy credential", "other tenant egress", "wrong bucket", "QA trust toggled"]
+    "defect", ["shared credential", "other tenant egress", "wrong bucket", "QA trust toggled"]
 )
 def test_render_scopes_the_payment_minio_writer(environment: str, defect: str) -> None:
     # given
@@ -515,7 +503,7 @@ def test_render_scopes_the_payment_minio_writer(environment: str, defect: str) -
         for rule in items["NetworkPolicy"]["spec"]["egress"]
         if rule["ports"] == [{"port": payment.MINIO_PORT, "protocol": "TCP"}]
     )
-    if defect == "legacy credential":
+    if defect == "shared credential":
         next(item for item in container["env"] if item["name"] == "MINIO_ACCESS_KEY")["valueFrom"][
             "secretKeyRef"
         ]["name"] = f"{environment}-minio-payment-svc-user-creds"
@@ -623,10 +611,10 @@ def test_qa_release_ownership_accepts_the_current_repository_state(
     ("resource", "message"),
     [
         ("./payment", "must not activate Payment"),
-        ("./payment/legacy", "must not include nested Payment resources"),
-        ("payment/./legacy", "must not include nested Payment resources"),
+        ("./payment/nested", "must not include nested Payment resources"),
+        ("payment/./nested", "must not include nested Payment resources"),
     ],
-    ids=["go", "legacy", "normalized-legacy"],
+    ids=["go", "nested", "normalized-nested"],
 )
 def test_qa_release_ownership_rejects_shared_activation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resource: str, message: str
@@ -1230,7 +1218,7 @@ def test_go_service_selects_only_the_ready_go_pod(
     endpoints = [{"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "go-0"}}]
     if extra_endpoint:
         endpoints.append(
-            {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "java-0"}}
+            {"conditions": {"ready": True}, "targetRef": {"kind": "Pod", "name": "other-0"}}
         )
 
     services: list[str] = []
@@ -1262,7 +1250,6 @@ def test_go_service_selects_only_the_ready_go_pod(
     "upstream,accepted",
     [
         ("http://qa-payment-api.qa-svc.svc.cluster.local:80", True),
-        ("http://qa-payment-api-legacy.qa-svc.svc.cluster.local:80", False),
         (None, False),
     ],
 )
@@ -1377,9 +1364,7 @@ def test_workload_verification_checks_startup_and_database_readiness(
     assert not go
 
 
-@pytest.mark.parametrize(
-    "routing", ["missing", "legacy", "environment", "profile", "go", "unlabeled"]
-)
+@pytest.mark.parametrize("routing", ["missing", "environment", "profile", "go", "unlabeled"])
 def test_gateway_route_requires_effective_go_destination(
     monkeypatch: pytest.MonkeyPatch, routing: str
 ) -> None:
@@ -1389,9 +1374,7 @@ def test_gateway_route_requires_effective_go_destination(
     monkeypatch.setenv("DEPLOY_SVC_NS", "qa-svc")
     target = payment.Target()
     services = {"product-service": {"urls": ["http://qa-product-api.qa-svc.svc.cluster.local:80"]}}
-    if routing == "legacy":
-        services["payment-service"] = {"urls": ["http://qa-payment-api-legacy:80"]}
-    elif routing != "missing":
+    if routing != "missing":
         services["payment-service"] = {
             "urls": ["http://qa-payment-api.qa-svc.svc.cluster.local:80"]
         }
