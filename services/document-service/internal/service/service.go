@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpcgo "google.golang.org/grpc"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/health"
 	"github.com/igor-baiborodine/insurance-hub/libs/servicekit/lifecycle"
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
 
 	documentv1 "github.com/igor-baiborodine/insurance-hub/services/document-service/gen/document/v1"
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
@@ -90,7 +92,7 @@ type dependencies struct {
 	newDatabase    func(context.Context, config.Database, int, int, metric.MeterProvider) (documentMetadata, managedDependency, error)
 	newObjectStore func(config.ObjectStore, int) (application.ContentReader, managedDependency, error)
 	newLookup      func(application.MetadataReader, application.ContentReader, int, int) (*application.FindDocuments, error)
-	newGeneration  func(context.Context, config.Events, int, *telemetry.DependencyObserver, application.DocumentMetadataLookup, metric.MeterProvider) (generationRuntime, error)
+	newGeneration  func(context.Context, config.Events, int, *kittelemetry.DependencyObserver, application.DocumentMetadataLookup, metric.MeterProvider) (generationRuntime, error)
 	newWorker      func(documentkafka.Settings, documentkafka.GenerateDocument, *slog.Logger) (eventWorker, error)
 	newGRPCServer  func(*slog.Logger, trace.TracerProvider, propagation.TextMapPropagator, transport.Settings, transport.FindDocuments) (grpcServer, error)
 	newConnection  func(string, telemetryProvider, config.Config) (gatewayConnection, error)
@@ -165,7 +167,7 @@ type documentMetadata interface {
 
 type databaseDependency struct {
 	pool         *pgxpool.Pool
-	poolObserver *postgres.PoolObserver
+	poolObserver *kittelemetry.PoolObserver
 }
 
 func (dependency *databaseDependency) Check(ctx context.Context) error {
@@ -238,7 +240,8 @@ func newGatewayConnection(
 		grpcgo.WithTransportCredentials(insecure.NewCredentials()),
 		grpcgo.WithStatsHandler(otelgrpc.NewClientHandler(
 			otelgrpc.WithTracerProvider(provider.TracerProvider()),
-			otelgrpc.WithMeterProvider(provider.MeterProvider()),
+			// The service's own request metrics are the serving contract.
+			otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()),
 			otelgrpc.WithPropagators(provider.GRPCPropagator()),
 		)),
 		grpcgo.WithUnaryInterceptor(gateway.ClearApplicationMetadata),
@@ -389,7 +392,6 @@ func run(
 			MaximumResponseBytes: settings.MaximumResponseBytes,
 			Observer:             observer,
 			LookupObserver:       lookupObserver,
-			MeterProvider:        provider.MeterProvider(),
 		}, find.Execute,
 	)
 	if err != nil {
@@ -488,7 +490,6 @@ func run(
 		RequestTimeout:       settings.RequestTimeout,
 		MaximumResponseBytes: settings.HTTPMaxResponseBytes,
 		TracerProvider:       provider.TracerProvider(),
-		MeterProvider:        provider.MeterProvider(),
 		Propagator:           provider.HTTPPropagator(),
 		Observer:             observer,
 	}
@@ -555,7 +556,7 @@ func (runtime *runningService) configureWorker(
 	logger *slog.Logger,
 	deps dependencies,
 	eventObserver *telemetry.EventObserver,
-	dependencyObserver *telemetry.DependencyObserver,
+	dependencyObserver *kittelemetry.DependencyObserver,
 	propagator propagation.TextMapPropagator,
 	lookup application.DocumentMetadataLookup,
 	meterProvider metric.MeterProvider,

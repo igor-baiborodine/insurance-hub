@@ -11,10 +11,15 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	servicelogger "github.com/igor-baiborodine/insurance-hub/services/document-service/internal/logger"
 )
 
-const OperationFindDocuments = "find_documents"
+const (
+	OperationFindDocuments = "find_documents"
+	documentRouteTemplate  = "/documents/{policyNumber}"
+)
 
 // RequestObserver records only fixed Document operations and bounded transport outcomes.
 type RequestObserver struct {
@@ -32,7 +37,7 @@ func NewRequestObserver(
 			"create request observer: logger and meter provider are required",
 		)
 	}
-	meter := provider.Meter("insurance-hub/service")
+	meter := provider.Meter(kittelemetry.ServiceScope)
 	requests, err := meter.Int64Counter(
 		"insurance_hub.document.requests",
 		metric.WithUnit("{request}"),
@@ -66,14 +71,17 @@ func (observer *RequestObserver) StartGRPC(ctx context.Context, operation string
 	}
 }
 
-// StartHTTP begins a bounded HTTP transport observation after trace extraction.
+// StartHTTP begins a bounded HTTP transport observation inside the HTTP server span created by
+// otelhttp. Only the selected Document route names its path template as http.route.
 func (observer *RequestObserver) StartHTTP(ctx context.Context, route string) *Request {
+	span := trace.SpanFromContext(ctx)
 	operation := "unknown"
-	if route == "GET /documents/{policyNumber}" {
+	if route == "GET "+documentRouteTemplate {
 		operation = OperationFindDocuments
+		span.SetAttributes(attribute.String("http.route", documentRouteTemplate))
 	}
 	return &Request{
-		observer: observer, started: time.Now(), span: trace.SpanFromContext(ctx),
+		observer: observer, started: time.Now(), span: span,
 		transport: "http", operation: operation, route: route,
 	}
 }
@@ -91,15 +99,15 @@ func (request *Request) Finish(ctx context.Context, status string) {
 	level := slog.LevelError
 	switch status {
 	case "OK":
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED", "NOT_FOUND", "ALREADY_EXISTS",
 		"PERMISSION_DENIED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
 		"UNIMPLEMENTED", "UNAUTHENTICATED":
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	case "CANCELLED":
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case "DEADLINE_EXCEEDED":
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case "UNKNOWN", "INTERNAL", "UNAVAILABLE", "DATA_LOSS":
 		// Retain the final transport status independently of the bounded outcome.
 	default:
@@ -113,7 +121,7 @@ func (request *Request) Finish(ctx context.Context, status string) {
 		attribute.String("rpc.response.status_code", status),
 	}
 	request.span.SetAttributes(attrs...)
-	if outcome != "success" {
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}
@@ -139,24 +147,23 @@ func (request *Request) FinishHTTP(ctx context.Context, status int) {
 	outcome, level := "internal_error", slog.LevelError
 	switch {
 	case status >= 200 && status < 300:
-		outcome, level = "success", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeSuccess, slog.LevelInfo
 	case status == 499:
-		outcome, level = "cancelled", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeCancelled, slog.LevelWarn
 	case status == 504:
-		outcome, level = "deadline_exceeded", slog.LevelWarn
+		outcome, level = kittelemetry.OutcomeDeadlineExceeded, slog.LevelWarn
 	case status >= 400 && status < 500:
-		outcome, level = "invalid_request", slog.LevelInfo
+		outcome, level = kittelemetry.OutcomeInvalidRequest, slog.LevelInfo
 	}
 	elapsed := time.Since(request.started)
 	attrs := []attribute.KeyValue{
 		attribute.String("insurance_hub.document.operation", request.operation),
 		attribute.String("insurance_hub.document.transport", request.transport),
-		attribute.String("insurance_hub.document.route", request.route),
 		attribute.String("insurance_hub.document.outcome", outcome),
 		attribute.Int("http.response.status_code", status),
 	}
 	request.span.SetAttributes(attrs...)
-	if outcome != "success" {
+	if outcome != kittelemetry.OutcomeSuccess {
 		request.span.SetAttributes(attribute.String("error.type", outcome))
 		request.span.SetStatus(codes.Error, "")
 	}

@@ -33,9 +33,9 @@ tests:
   - name: "request errors respect the two minute window and recover"
     interval: "30s"
     input_series:
-      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_outcome=\"success\"}"
+      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",insurance_hub_document_outcome=\"success\"}"
         values: "0+8x30"
-      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_outcome=\"internal_error\"}"
+      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",insurance_hub_document_outcome=\"internal_error\"}"
         values: "0+2x16 32+0x14"
     promql_expr_test:
       - expr: "count(ALERTS{alertname=\"DocumentServiceErrorRate\",alertstate=\"firing\"}) or vector(0)"
@@ -53,18 +53,31 @@ tests:
         exp_samples:
           - labels: "{}"
             value: 0
+  - name: "gateway-side failures alone do not fire the gRPC-counted error rate"
+    interval: "30s"
+    input_series:
+      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",insurance_hub_document_outcome=\"success\"}"
+        values: "0+8x30"
+      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_transport=\"http\",insurance_hub_document_outcome=\"internal_error\"}"
+        values: "0+8x30"
+    promql_expr_test:
+      - expr: "count(ALERTS{alertname=\"DocumentServiceErrorRate\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "10m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
   - name: "request alerts stay inactive below twenty requests"
     interval: "30s"
     input_series:
-      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_outcome=\"success\"}"
+      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",insurance_hub_document_outcome=\"success\"}"
         values: "0+0.4x20"
-      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_outcome=\"internal_error\"}"
+      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",insurance_hub_document_outcome=\"internal_error\"}"
         values: "0+0.1x20"
-      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",le=\"0.25\"}"
+      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",le=\"0.25\"}"
         values: "0+0x20"
-      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",le=\"1\"}"
+      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",le=\"1\"}"
         values: "0+0.5x20"
-      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",le=\"+Inf\"}"
+      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",le=\"+Inf\"}"
         values: "0+0.5x20"
     promql_expr_test:
       - expr: "count(ALERTS{alertname=~\"DocumentServiceErrorRate|DocumentHighLatency\",alertstate=\"firing\"}) or vector(0)"
@@ -75,13 +88,13 @@ tests:
   - name: "request latency respects the five minute window and recovers"
     interval: "30s"
     input_series:
-      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_outcome=\"success\"}"
+      - series: "insurance_hub_document_requests_total{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",insurance_hub_document_outcome=\"success\"}"
         values: "0+10x36"
-      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",le=\"0.25\"}"
+      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",le=\"0.25\"}"
         values: "0+1x18 18+10x18"
-      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",le=\"1\"}"
+      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",le=\"1\"}"
         values: "0+10x36"
-      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",le=\"+Inf\"}"
+      - series: "insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",insurance_hub_document_transport=\"grpc\",le=\"+Inf\"}"
         values: "0+10x36"
     promql_expr_test:
       - expr: "count(ALERTS{alertname=\"DocumentHighLatency\",alertstate=\"firing\"}) or vector(0)"
@@ -99,12 +112,12 @@ tests:
         exp_samples:
           - labels: "{}"
             value: 0
-  - name: "generation stage failure fires on the first bounded failure and recovers"
+  - name: "generation call failure fires on the first bounded failure and recovers"
     interval: "30s"
     input_series:
-      - series: "insurance_hub_document_dependencies_total{service_name=\"document-service\",insurance_hub_document_operation=\"generate_document\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_stage=\"metadata\",insurance_hub_document_outcome=\"success\"}"
+      - series: "insurance_hub_document_dependencies_total{service_name=\"document-service\",insurance_hub_document_operation=\"insert_document\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_outcome=\"success\"}"
         values: "0+1x18"
-      - series: "insurance_hub_document_dependencies_total{service_name=\"document-service\",insurance_hub_document_operation=\"generate_document\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_stage=\"metadata\",insurance_hub_document_outcome=\"error\"}"
+      - series: "insurance_hub_document_dependencies_total{service_name=\"document-service\",insurance_hub_document_operation=\"insert_document\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_outcome=\"error\"}"
         values: "0+0x2 0+1x2 2+0x14"
     promql_expr_test:
       - expr: "count(ALERTS{alertname=\"DocumentGenerationStageFailure\",alertstate=\"firing\"}) or vector(0)"
@@ -119,6 +132,19 @@ tests:
             value: 1
       - expr: "count(ALERTS{alertname=\"DocumentGenerationStageFailure\",alertstate=\"firing\"}) or vector(0)"
         eval_time: "9m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
+  - name: "failed lookup calls do not fire the generation alert"
+    interval: "30s"
+    input_series:
+      - series: "insurance_hub_document_dependencies_total{service_name=\"document-service\",insurance_hub_document_operation=\"read_document\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_outcome=\"error\"}"
+        values: "0+1x18"
+      - series: "insurance_hub_document_dependencies_total{service_name=\"document-service\",insurance_hub_document_operation=\"find_documents\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_outcome=\"error\"}"
+        values: "0+1x18"
+    promql_expr_test:
+      - expr: "count(ALERTS{alertname=\"DocumentGenerationStageFailure\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "5m"
         exp_samples:
           - labels: "{}"
             value: 0
@@ -214,30 +240,20 @@ tests:
         exp_samples:
           - labels: "{}"
             value: 0
-  - name: "enabled failed worker fires after one minute and clears"
+  - name: "cancelled registrations are not event failures"
     interval: "30s"
     input_series:
+      - series: "insurance_hub_document_events_total{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\",insurance_hub_document_outcome=\"cancelled\"}"
+        values: "0+1x18"
       - series: "insurance_hub_document_event_worker_enabled{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\"}"
         values: "1x18"
-      - series: "insurance_hub_document_event_worker_failed{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\"}"
-        values: "0x2 1x6 0x10"
     promql_expr_test:
-      - expr: "count(ALERTS{alertname=\"DocumentEventWorkerFailed\",alertstate=\"firing\"}) or vector(0)"
-        eval_time: "30s"
-        exp_samples:
-          - labels: "{}"
-            value: 0
-      - expr: "count(ALERTS{alertname=\"DocumentEventWorkerFailed\",alertstate=\"firing\"}) or vector(0)"
-        eval_time: "2m30s"
-        exp_samples:
-          - labels: "{}"
-            value: 1
-      - expr: "count(ALERTS{alertname=\"DocumentEventWorkerFailed\",alertstate=\"firing\"}) or vector(0)"
+      - expr: "count(ALERTS{alertname=\"DocumentEventFailure\",alertstate=\"firing\"}) or vector(0)"
         eval_time: "5m"
         exp_samples:
           - labels: "{}"
             value: 0
-  - name: "disabled worker suppresses failure stall and failed-state alerts"
+  - name: "disabled worker suppresses failure and stall alerts"
     interval: "30s"
     input_series:
       - series: "insurance_hub_document_events_total{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\",insurance_hub_document_outcome=\"error\"}"
@@ -246,10 +262,8 @@ tests:
         values: "0x14"
       - series: "insurance_hub_document_event_worker_in_flight_age_seconds{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\"}"
         values: "60x14"
-      - series: "insurance_hub_document_event_worker_failed{service_name=\"document-service\",insurance_hub_document_event_type=\"registered\"}"
-        values: "1x14"
     promql_expr_test:
-      - expr: "count(ALERTS{alertname=~\"DocumentEventFailure|DocumentEventStalled|DocumentEventWorkerFailed\",alertstate=\"firing\"}) or vector(0)"
+      - expr: "count(ALERTS{alertname=~\"DocumentEventFailure|DocumentEventStalled\",alertstate=\"firing\"}) or vector(0)"
         eval_time: "6m"
         exp_samples:
           - labels: "{}"
@@ -267,6 +281,69 @@ tests:
             value: 1
       - expr: "count(ALERTS{alertname=\"DocumentEventCommitFailure\",alertstate=\"firing\"}) or vector(0)"
         eval_time: "8m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
+  - name: "database pool pressure fires per pool and recovers"
+    interval: "30s"
+    input_series:
+      - series: "db_client_connection_count{service_name=\"document-service\",db_client_connection_pool_name=\"document-writer\",db_client_connection_state=\"used\"}"
+        values: "7x14 2x10"
+      - series: "db_client_connection_max{service_name=\"document-service\",db_client_connection_pool_name=\"document-writer\"}"
+        values: "8x24"
+      - series: "db_client_connection_count{service_name=\"document-service\",db_client_connection_pool_name=\"document-reader\",db_client_connection_state=\"used\"}"
+        values: "1x24"
+      - series: "db_client_connection_max{service_name=\"document-service\",db_client_connection_pool_name=\"document-reader\"}"
+        values: "8x24"
+    promql_expr_test:
+      - expr: "count(ALERTS{alertname=\"DocumentDatabasePoolPressure\",alertstate=\"firing\",db_client_connection_pool_name=\"document-writer\"}) or vector(0)"
+        eval_time: "6m"
+        exp_samples:
+          - labels: "{}"
+            value: 1
+      - expr: "count(ALERTS{alertname=\"DocumentDatabasePoolPressure\",alertstate=\"firing\",db_client_connection_pool_name=\"document-reader\"}) or vector(0)"
+        eval_time: "6m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
+      - expr: "count(ALERTS{alertname=\"DocumentDatabasePoolPressure\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "8m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
+  - name: "database pool pressure stays inactive below 80 percent"
+    interval: "30s"
+    input_series:
+      - series: "db_client_connection_count{service_name=\"document-service\",db_client_connection_pool_name=\"document-reader\",db_client_connection_state=\"used\"}"
+        values: "6x24"
+      - series: "db_client_connection_max{service_name=\"document-service\",db_client_connection_pool_name=\"document-reader\"}"
+        values: "8x24"
+    promql_expr_test:
+      - expr: "count(ALERTS{alertname=\"DocumentDatabasePoolPressure\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "10m"
+        exp_samples:
+          - labels: "{}"
+            value: 0
+  - name: "database pool timeout increase fires per pool and ages out"
+    interval: "30s"
+    input_series:
+      - series: "db_client_connection_timeouts_total{service_name=\"document-service\",db_client_connection_pool_name=\"document-reader\"}"
+        values: "0+1x12 12+0x26"
+      - series: "db_client_connection_timeouts_total{service_name=\"document-service\",db_client_connection_pool_name=\"document-writer\"}"
+        values: "0x38"
+    promql_expr_test:
+      - expr: "count(ALERTS{alertname=\"DocumentDatabasePoolTimeouts\",alertstate=\"firing\",db_client_connection_pool_name=\"document-reader\"}) or vector(0)"
+        eval_time: "5m"
+        exp_samples:
+          - labels: "{}"
+            value: 1
+      - expr: "count(ALERTS{alertname=\"DocumentDatabasePoolTimeouts\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "5m"
+        exp_samples:
+          - labels: "{}"
+            value: 1
+      - expr: "count(ALERTS{alertname=\"DocumentDatabasePoolTimeouts\",alertstate=\"firing\"}) or vector(0)"
+        eval_time: "12m"
         exp_samples:
           - labels: "{}"
             value: 0

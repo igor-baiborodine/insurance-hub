@@ -27,7 +27,7 @@ authorized Flux operation.
 
 The module identity is
 `github.com/igor-baiborodine/insurance-hub/services/document-service`. It resolves published
-Servicekit `v1.2.0` with `GOWORK=off` and no filesystem replacement or private service import. The
+Servicekit `v1.3.0` with `GOWORK=off` and no filesystem replacement or private service import. The
 service provides `DocumentService/FindDocuments`, a generated HTTP gateway and Swagger 2.0
 contract, typed PostgreSQL/MinIO configuration, safe structured logging, optional trace and metric
 export, three owned listeners, dependency-aware health and bounded signal-driven shutdown.
@@ -243,7 +243,7 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.3.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
 for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
@@ -251,17 +251,27 @@ seconds; queue saturation has a separate safe warning. The executable installs t
 diagnostic handler before enabled providers and restores the previous handler after service exit.
 
 `insurance_hub.document.requests` and `insurance_hub.document.request.duration` separately record
-bounded HTTP and gRPC transport outcomes. HTTP labels use only
-`GET /documents/{policyNumber}` or `unmatched`; gRPC records the fixed `find_documents` operation
-and final status. Lookup instruments distinguish complete and partial/omitted responses. Dependency
-instruments record PostgreSQL outcomes and actual object-fetch success or failure without counting
-inline content as object-store activity. The request, dependency and event duration histograms use
-explicit seconds-scale buckets from 5 ms through 10 s. Request paths, queries,
-payloads, raw errors, headers and instance IDs are not metric labels. The same provider connects
-the HTTP server, gRPC client and gRPC server trace. Service identity stays on the resource.
+bounded HTTP and gRPC transport outcomes under the shared `insurance-hub/service` scope, with the
+fixed `find_documents` operation (or `unknown`), the transport, the outcome and the final status.
+The HTTP server span comes from `otelhttp` and is named `GET /documents/{policyNumber}` or
+`unmatched`; only the selected route carries its path template, as `http.route`. The `otelhttp`
+and `otelgrpc` handlers record no library metrics. Lookup instruments distinguish complete and
+partial/omitted responses.
+
+ServiceKit's dependency observer records each dependency call as the client span
+`<dependency> <operation>`, `insurance_hub.document.dependencies`,
+`insurance_hub.document.dependency.duration` and a completion log. The declared calls are
+PostgreSQL `find_documents`, `find_object_key` and `insert_document`, object-store
+`read_document` and `upload_document`, and JSReport `render_policy`; any other value records
+`unknown`. Outcomes are `success`, `cancelled`, `deadline_exceeded` and `error`; a referenced
+object that is missing records `error`, and inline content is not object-store activity. The
+request, dependency and event duration histograms use ServiceKit's shared buckets from 5 ms
+through 10 s. Request paths, queries, payloads, raw errors, headers and instance IDs are not metric
+labels. The same provider connects the HTTP server, gRPC client and gRPC server trace. Service
+identity stays on the resource.
 
 Registration consumption adds `insurance_hub.document.events`, event duration and commit-failure
-counters plus bounded worker enabled, in-flight-age and failed gauges. Their only event dimension is
+counters plus bounded worker enabled and in-flight-age gauges. Their only event dimension is
 `registered` (or `unknown` for a rejected caller-supplied type), with fixed terminal outcomes.
 Policy numbers, payloads, object keys and dependency error text are never labels or log fields.
 
@@ -307,8 +317,8 @@ before readiness with an error that names PostgreSQL, MinIO or Kafka.
 
 The `go_document_reader` and `go_document_writer` roles also carry a server-side
 `statement_timeout` of `3s`, above `DB_QUERY_TIMEOUT` and below `REQUEST_TIMEOUT`, so it only
-catches a statement the service did not bound. Both pools report the `db.client.connection.*`
-metrics under `document-reader` and `document-writer`.
+catches a statement the service did not bound. ServiceKit's pool observer reports the
+`db.client.connection.*` metrics of both pools under `document-reader` and `document-writer`.
 
 An interrupt or `SIGTERM` withdraws readiness, stops new business HTTP admission and lets accepted
 HTTP handlers finish before closing the gateway connection. It then gracefully or forcibly stops
@@ -354,7 +364,8 @@ contract.
 | Go and shared libraries/tools | `go.mod`, `Makefile` | Exact matching shared pins; independent manifests and tool caches. |
 | Typed configuration and identity | `internal/config/config.go` | Same six identity dimensions and the shared ServiceKit identity policy with the fixed service name; Pod UID deployment input. Existing loopback ports preserved. |
 | Safe structured logs | `servicekit/logger`, `internal/logger/logger.go` | Shared UTC, recursive redaction, redacted error objects and trace correlation; local completion message. |
-| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy and local metric views. |
+| Trace/metric lifecycle | `servicekit/telemetry`, `internal/telemetry/telemetry.go` | Shared provider resources, bounded queue/export/cleanup, diagnostics and process instruments; shared identity policy, runtime scope, latency and pool-wait views. |
+| Dependency and pool telemetry | `servicekit/telemetry`, `internal/telemetry/dependency.go`, `internal/postgres/telemetry.go` | ServiceKit's observers own the names, units, buckets, span shape, `unknown` mapping and error status; Document declares its `insurance_hub.document` prefix, two pool names, dependency calls and readiness values. |
 | Gateway, request observation and limits | Dashboard `internal/gateway`, `internal/grpc`, `internal/telemetry/request.go` | Generated real-RPC lookup, fixed operation, safe errors and bounded transport signals. |
 | Health and lifecycle | `servicekit/lifecycle`, Dashboard `internal/service/service.go` | PostgreSQL/MinIO-aware readiness, three listener ownership, HTTP-first drain and ordered cleanup. |
 | Kafka worker | Dashboard `internal/kafka`, configuration, service lifecycle and event telemetry | The same TLS, topic and inactive-group preflight, earliest start with a fixed reset warning, range assignment, blocked-rebalance polling, commit after handling, W3C extraction and bounded shutdown mechanics. Document deliberately polls one record and invokes its render/upload/insert use case. |

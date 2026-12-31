@@ -37,10 +37,18 @@ existing Kubernetes API and RBAC path; the workload exposes no log ingress.
 Document exports bounded request, lookup, dependency and registration signals plus Go runtime and
 process instruments. Generation is a sequence, not a single success state:
 
-1. `render` proves that JSReport returned a PDF;
-2. `upload` proves that the PDF was stored in MinIO;
-3. `metadata` proves that its object key was inserted in PostgreSQL;
-4. a successful owned `lookup` proves that the stored bytes are retrievable.
+1. JSReport `render_policy` proves that JSReport returned a PDF;
+2. object-store `upload_document` proves that the PDF was stored in MinIO;
+3. PostgreSQL `find_object_key` checks for an existing registration, and `insert_document` proves
+   that the object key was inserted;
+4. a successful owned lookup (PostgreSQL `find_documents`, then object-store `read_document`)
+   proves that the stored bytes are retrievable.
+
+Each call is the client span `<dependency> <operation>` with the same dependency, operation and
+outcome on `insurance_hub_document_dependencies_total` and
+`insurance_hub_document_dependency_duration_seconds`. Outcomes are `success`, `cancelled`,
+`deadline_exceeded` and `error`; a referenced object that is missing records `error`, and an
+undeclared value records `unknown`.
 
 Registration success follows upload and metadata insertion, but it does not prove later lookup.
 A metadata failure after upload leaves an observable orphan risk. Lookup may be complete, partial
@@ -48,10 +56,12 @@ with omitted documents, or failed. Never describe render, upload, metadata regis
 available Deployment as proof of retrievability.
 
 Worker state is also explicit. Disabled means `enabled=0`; enabled idle means `enabled=1` with no
-in-flight age; in-flight means the age grows; failed means `failed=1`. Missing samples are not an
-idle state. A failed handler or commit is retried up to three times, without a
-commit, and the service keeps running; an `exhausted` outcome marks a skipped record; `failed=1` stays set until an attempt succeeds. The
-commit-failure counter starts at zero for `registered`, so the alert sees the first failure.
+in-flight age; in-flight means the age grows. A failed record shows as a `malformed`, `exhausted`
+or `error` event outcome; `cancelled` means shutdown or a lost assignment ended the attempt and the
+next owner receives the record. Missing samples are not an idle state. A failed handler or commit
+is retried up to three times, without a commit, and the service keeps running; an `exhausted`
+outcome marks a skipped record. The commit-failure counter starts at zero for `registered`, so the
+alert sees the first failure.
 These signals do not prove exactly-once processing, backlog clearance or completeness.
 The final local-dev and QA desired states require `enabled=1`. Source validation does not activate a
 shared worker, and the first shared generation observation requires a separately authorized event.
@@ -64,11 +74,13 @@ the later gauges at their last value, so read them in that order. Both PostgreSQ
 `db_client_connection_count` by `db_client_connection_state`, `db_client_connection_max`,
 `db_client_connection_wait_time_seconds` and `db_client_connection_timeouts_total`, labelled
 `db_client_connection_pool_name` `document-reader` or `document-writer`; **Database pool
-pressure** and **Database pool wait percentiles** chart them per pool. A rising wait with used
+pressure** and **PostgreSQL and pool latency** chart them per pool. A rising wait with used
 connections at the maximum, or any acquisition timeout, means that pool is saturated rather than
-the database slow.
+the database slow. `DocumentDatabasePoolPressure` (used above 80% of the maximum for five minutes)
+and `DocumentDatabasePoolTimeouts` (any acquisition timeout in five minutes) judge each pool on its
+own and carry its pool name.
 
-Labels contain only fixed operations, stages, dependencies, transports, outcomes and event type.
+Labels contain only fixed operations, dependencies, transports, outcomes, pool names and event type.
 Do not query or retain request bodies, policy numbers, object keys, PDF bytes, event values,
 credentials, arbitrary errors or other business data. The limits in
 `k8s/observability/services/document/acceptance.json` are learning-project operating limits, not
@@ -186,8 +198,7 @@ kubectl --context qa-insurance-hub -n qa-monitoring apply --dry-run=server \
 ```
 
 Confirm the exact names and namespace, dashboard immutability, rule group
-`insurance-hub-document-service`, service selector `document-service`, QA/Go filters and exclusion
-of `qa-document-api-legacy-*`. Rendering is source evidence and server dry-run is admission
+`insurance-hub-document-service`, service selector `document-service` and QA/Go filters. Rendering is source evidence and server dry-run is admission
 evidence; neither is application or delivery evidence.
 
 Only with separate authorization for these two QA monitoring objects, apply through the guarded
@@ -249,21 +260,24 @@ Dashboard service source, `k8s/observability/services/dashboard/` and the Dashbo
 observability runbooks. Do not query or mutate Dashboard runtime state. Once the common contract is
 confirmed, continue with Document.
 
-Start with request rate, error ratio, p95, availability/restarts and telemetry delivery. Separate
-HTTP from gRPC and expected from unexpected outcomes. Correlate a safe completion log's `trace_id`
+Start with request rate, error ratio, p95, availability/restarts and telemetry delivery. The error
+ratio, p95 and their alerts count `transport="grpc"`, because every request, through the gateway
+or direct, reaches the gRPC server exactly once; HTTP spans carry the route only as `http.route`.
+Separate HTTP from gRPC and expected from unexpected outcomes. Correlate a safe completion log's `trace_id`
 with Tempo; never add it as a metric label. An available Deployment with no bounded Go runtime
 sample is telemetry loss. Rising Alloy failures, drops, pending age or queue utilization identify
 shared delivery trouble; they do not by themselves prove Document loss.
 
-For generation, follow the fixed path and stop at the first failed stage:
+For generation, follow the fixed path and stop at the first failed call:
 
-1. `render` / `jsreport`: confirm bounded outcome/duration and the correlated client span;
-2. `upload` / `object_store`: confirm stored completion and preserve the object identity only in
-   protected operational state;
-3. `metadata` / `postgresql`: confirm the existence check and the insertion; on failure, preserve
-   orphan-risk evidence before retrying and do not delete or deduplicate data from this runbook;
-4. `lookup`: separate PostgreSQL metadata from object-store fetch outcomes, then distinguish
-   complete, partial/omitted and failed results.
+1. `jsreport render_policy`: confirm bounded outcome/duration and the correlated client span;
+2. `object_store upload_document`: confirm stored completion and preserve the object identity only
+   in protected operational state;
+3. `postgresql find_object_key` and `postgresql insert_document`: confirm the existence check and
+   the insertion; on failure, preserve orphan-risk evidence before retrying and do not delete or
+   deduplicate data from this runbook;
+4. lookup: separate PostgreSQL `find_documents` from object-store `read_document` outcomes, then
+   distinguish complete, partial/omitted and failed results.
 
 For Kafka or worker symptoms, compare Dashboard's configuration/TLS/topic/group, connectivity and
 assignment, commit after handling, readiness/cancellation and bounded worker-state patterns first. Then
@@ -275,14 +289,18 @@ Respond to alert families without changing thresholds to hide the symptom:
 
 - request error/latency: confirm the 20-request gate, split transport/status, then inspect lookup
   dependencies and a representative trace;
-- generation/lookup: identify the fixed stage and dependency, preserve orphan/omission evidence,
-  and do not infer retrievability from registration;
+- generation/lookup (`DocumentGenerationStageFailure`, `DocumentLookupFailure`): identify the
+  failed dependency and operation, preserve orphan/omission evidence, and do not infer
+  retrievability from registration;
+- database pool (`DocumentDatabasePoolPressure`, `DocumentDatabasePoolTimeouts`): identify the
+  pool, correlate its wait time and timeouts with slow database operations and PostgreSQL capacity,
+  and do not raise the pool limit without review;
 - dependency readiness (`DocumentDatabaseNotReady`, `DocumentObjectStoreNotReady`): confirm
   `/readyz` is 503 while `/livez` stays 200, read the readiness gauges in check order (gateway,
   PostgreSQL, object store, registration) because a failed earlier check leaves the later ones
   stale, then inspect that dependency's cluster or tenant, reader Secret, CA and NetworkPolicy;
-- worker failure/stall/commit: require enabled state, distinguish idle/in-flight/failed, preserve
-  bounded offset and stage evidence, and account for possible replay;
+- worker failure/stall/commit: require enabled state, distinguish idle from in-flight, preserve
+  bounded offset and failed-call evidence, and account for possible replay;
 - resource/unavailable/restart: inspect the exact Pod, rollout, readiness, events and image identity
   before workload recovery;
 - telemetry missing/delivery/backlog: keep the application available, inspect the Alloy-to-backend

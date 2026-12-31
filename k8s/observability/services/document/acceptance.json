@@ -12,7 +12,7 @@
     "dashboard_alerts_sha256": "2cc2136236615c9a26ac820ee198f05826f2233148de75cc3a3a7955ec72d7cc",
     "document_deployment_sha256": "ee7038ea78e402d1a3aa33139db3922695cfbb38aed9ae1f49caf00d18e2eae3",
     "document_configuration_sha256": "c4621a19ba7eef9222f6ae53f78c6973d55e70ca399675fe933a60dce41fb6f8",
-    "limitation": "These values are warning operating limits for a bounded synthetic disposable smoke and unchanged common runtime contracts. They are not production SLOs, capacity evidence or shared-environment generation acceptance. Stage-specific latency alerts are intentionally excluded because the pilot observed end-to-end paths rather than independently measured render, upload and metadata latency distributions."
+    "limitation": "These values are warning operating limits for a bounded synthetic disposable smoke and unchanged common runtime contracts. They are not production SLOs, capacity evidence or shared-environment generation acceptance. Per-call latency alerts for render, upload and metadata are intentionally excluded because the pilot observed end-to-end paths rather than independently measured latency distributions for those calls."
   },
   "workload": {
     "owner": "make -C services/document-service resource-test-integration",
@@ -44,32 +44,32 @@
   },
   "rules": {
     "DocumentServiceErrorRate": {
-      "basis": "unchanged Dashboard common request contract",
-      "threshold": 0.1,
+      "basis": "shared request contract counted on the gRPC transport, which every request crosses once",
+      "threshold": 0.05,
       "comparison": ">",
       "window": "5m",
       "for": "2m",
       "minimum_requests": 20,
       "severity": "warning",
-      "just_below": 0.1,
-      "firing": 0.11,
+      "just_below": 0.05,
+      "firing": 0.06,
       "suppression": "Fewer than 20 requests or only success/invalid_request outcomes.",
-      "recovery": "The five-minute unexpected-error ratio returns to 10% or lower.",
+      "recovery": "The five-minute unexpected-error ratio returns to 5% or lower.",
       "response": "Split failures by transport and status, inspect safe logs/traces, then follow PostgreSQL and object-store lookup dependencies."
     },
     "DocumentHighLatency": {
-      "basis": "unchanged Dashboard common request contract, supported by 1.104ms and 7.929ms Document lookup observations",
-      "threshold_seconds": 0.25,
+      "basis": "shared request contract counted on the gRPC transport, supported by 1.104ms and 7.929ms Document lookup observations",
+      "threshold_seconds": 0.5,
       "quantile": 0.95,
       "comparison": ">",
       "window": "5m",
       "for": "5m",
       "minimum_requests": 20,
       "severity": "warning",
-      "just_below_seconds": 0.25,
-      "firing_seconds": 0.3,
+      "just_below_seconds": 0.5,
+      "firing_seconds": 0.6,
       "suppression": "Fewer than 20 requests.",
-      "recovery": "The five-minute request p95 returns to 250ms or lower.",
+      "recovery": "The five-minute request p95 returns to 500ms or lower.",
       "response": "Split latency by transport and correlate PostgreSQL/object-store duration with a representative trace."
     },
     "DocumentGenerationStageFailure": {
@@ -82,9 +82,9 @@
       "severity": "warning",
       "just_below": 0,
       "firing": 1,
-      "suppression": "No render, upload or metadata operation ended in a bounded non-success outcome.",
-      "recovery": "The last bounded generation-stage failure ages out of the five-minute window.",
-      "response": "Identify the fixed render, upload or metadata stage, inspect its dependency and correlated trace, and preserve orphan-risk evidence before retry."
+      "suppression": "No render, upload or metadata call of generation ended in a bounded non-success outcome.",
+      "recovery": "The last bounded generation call failure ages out of the five-minute window.",
+      "response": "Identify the failed dependency and operation, inspect its correlated trace, and preserve orphan-risk evidence before retry."
     },
     "DocumentLookupFailure": {
       "basis": "Document-local low-traffic result contract; the pilot independently observed a partial lookup",
@@ -136,9 +136,9 @@
       "severity": "warning",
       "just_below": 0,
       "firing": 1,
-      "suppression": "The worker is disabled or no malformed/exhausted/error/cancelled registration completed in five minutes.",
+      "suppression": "The worker is disabled or no malformed/exhausted/error registration completed in five minutes; cancelled registrations are redelivered and are not failures.",
       "recovery": "The last failed registration ages out of the five-minute window.",
-      "response": "Inspect the bounded registration outcome, failing stage and Kafka readiness without exposing event values."
+      "response": "Inspect the bounded registration outcome, the failed generation call and Kafka readiness without exposing event values."
     },
     "DocumentEventStalled": {
       "basis": "unchanged Dashboard worker contract; 30s exceeds the fixed 8s render, 8s upload and 2s metadata timeout chain plus scheduling margin",
@@ -151,19 +151,7 @@
       "firing_seconds": 31,
       "suppression": "Worker enabled is zero or in-flight age is zero.",
       "recovery": "Completion or cancellation resets in-flight age to zero.",
-      "response": "Inspect render, upload, metadata and Kafka readiness with a correlated trace; preserve offset and orphan-risk evidence before restart."
-    },
-    "DocumentEventWorkerFailed": {
-      "basis": "Document-local truthful-state requirement",
-      "threshold": 1,
-      "comparison": "==",
-      "for": "1m",
-      "severity": "warning",
-      "just_below": 0,
-      "firing": 1,
-      "suppression": "The worker is disabled or its failed gauge is zero.",
-      "recovery": "A successful completion clears the failed gauge while the worker remains enabled.",
-      "response": "Inspect the last bounded worker outcome and stage diagnostics; distinguish failed from disabled and healthy idle."
+      "response": "Inspect the render, upload and metadata calls and Kafka readiness with a correlated trace; preserve offset and orphan-risk evidence before restart."
     },
     "DocumentEventCommitFailure": {
       "basis": "unchanged Dashboard weak-commit contract",

@@ -55,7 +55,7 @@ func (function observedMetadataWriterFunc) InsertObjectKey(
 	return function(ctx, policyNumber, key)
 }
 
-func TestObservedGenerationDependencies_RecordBoundedStageOutcomes(t *testing.T) {
+func TestObservedGenerationDependencies_RecordBoundedCallOutcomes(t *testing.T) {
 	const privateMarker = "private-SYN-customer"
 	failure := errors.New(privateMarker)
 	tests := []struct {
@@ -69,33 +69,33 @@ func TestObservedGenerationDependencies_RecordBoundedStageOutcomes(t *testing.T)
 		{
 			name: "success",
 			wantSignals: []string{
-				`"dependency":"jsreport","operation":"generate_document","stage":"render","outcome":"success"`,
-				`"dependency":"object_store","operation":"generate_document","stage":"upload","outcome":"success"`,
+				`"dependency":"jsreport","operation":"render_policy","outcome":"success"`,
+				`"dependency":"object_store","operation":"upload_document","outcome":"success"`,
 				// The existence check, then the insert.
-				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"success"`,
-				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"success"`,
+				`"dependency":"postgresql","operation":"find_object_key","outcome":"success"`,
+				`"dependency":"postgresql","operation":"insert_document","outcome":"success"`,
 			},
 		},
 		{
 			name: "render failure", renderError: failure, wantError: failure,
 			wantSignals: []string{
-				`"dependency":"jsreport","operation":"generate_document","stage":"render","outcome":"error"`,
+				`"dependency":"jsreport","operation":"render_policy","outcome":"error"`,
 			},
 		},
 		{
 			name: "upload failure", uploadError: failure, wantError: failure,
 			wantSignals: []string{
-				`"dependency":"jsreport","operation":"generate_document","stage":"render","outcome":"success"`,
-				`"dependency":"object_store","operation":"generate_document","stage":"upload","outcome":"error"`,
+				`"dependency":"jsreport","operation":"render_policy","outcome":"success"`,
+				`"dependency":"object_store","operation":"upload_document","outcome":"error"`,
 			},
 		},
 		{
 			name: "metadata failure", metadataError: failure, wantError: failure,
 			wantSignals: []string{
-				`"dependency":"jsreport","operation":"generate_document","stage":"render","outcome":"success"`,
-				`"dependency":"object_store","operation":"generate_document","stage":"upload","outcome":"success"`,
-				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"success"`,
-				`"dependency":"postgresql","operation":"generate_document","stage":"metadata","outcome":"error"`,
+				`"dependency":"jsreport","operation":"render_policy","outcome":"success"`,
+				`"dependency":"object_store","operation":"upload_document","outcome":"success"`,
+				`"dependency":"postgresql","operation":"find_object_key","outcome":"success"`,
+				`"dependency":"postgresql","operation":"insert_document","outcome":"error"`,
 			},
 		},
 		{
@@ -103,7 +103,7 @@ func TestObservedGenerationDependencies_RecordBoundedStageOutcomes(t *testing.T)
 			renderError: context.Canceled,
 			wantError:   context.Canceled,
 			wantSignals: []string{
-				`"dependency":"jsreport","operation":"generate_document","stage":"render","outcome":"cancelled"`,
+				`"dependency":"jsreport","operation":"render_policy","outcome":"cancelled"`,
 			},
 		},
 	}

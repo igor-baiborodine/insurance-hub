@@ -202,7 +202,6 @@ func newTestHandlerWithResponseLimit(
 		RequestTimeout:       time.Second,
 		MaximumResponseBytes: maximumResponseBytes,
 		TracerProvider:       noop.NewTracerProvider(),
-		MeterProvider:        metricnoop.NewMeterProvider(),
 		Propagator: propagation.NewCompositeTextMapPropagator(
 			propagation.TraceContext{},
 		),

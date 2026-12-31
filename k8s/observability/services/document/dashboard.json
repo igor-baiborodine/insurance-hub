@@ -72,7 +72,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(insurance_hub_document_requests_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_requests_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_document_requests_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_transport=\"grpc\",insurance_hub_document_outcome=~\"internal_error|deadline_exceeded\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_requests_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_transport=\"grpc\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "unexpected error ratio",
           "refId": "A"
         }
@@ -107,17 +107,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(insurance_hub_document_request_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_transport=\"grpc\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C"
         }
@@ -152,12 +152,12 @@
       },
       "targets": [
         {
-          "expr": "sum by (insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval]))",
+          "expr": "sum by (insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"render_policy\"}[$__rate_interval]))",
           "legendFormat": "{{insurance_hub_document_outcome}}",
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"generate_document\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"render_policy\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"render_policy\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         }
@@ -193,12 +193,12 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"render_policy\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"jsreport\",insurance_hub_document_operation=\"render_policy\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         }
@@ -234,12 +234,12 @@
       },
       "targets": [
         {
-          "expr": "sum by (insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval]))",
+          "expr": "sum by (insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"upload_document\"}[$__rate_interval]))",
           "legendFormat": "{{insurance_hub_document_outcome}}",
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"generate_document\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"upload_document\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"upload_document\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         }
@@ -275,12 +275,12 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"upload_document\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"upload_document\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         }
@@ -316,12 +316,12 @@
       },
       "targets": [
         {
-          "expr": "sum by (insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval]))",
-          "legendFormat": "{{insurance_hub_document_outcome}}",
+          "expr": "sum by (insurance_hub_document_operation, insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=~\"find_object_key|insert_document\"}[$__rate_interval]))",
+          "legendFormat": "{{insurance_hub_document_operation}} {{insurance_hub_document_outcome}}",
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=\"generate_document\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=~\"find_object_key|insert_document\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=~\"find_object_key|insert_document\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         }
@@ -357,12 +357,12 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=~\"find_object_key|insert_document\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=\"generate_document\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\",insurance_hub_document_operation=~\"find_object_key|insert_document\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         }
@@ -398,12 +398,12 @@
       },
       "targets": [
         {
-          "expr": "sum by (insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"find_documents\"}[$__rate_interval]))",
+          "expr": "sum by (insurance_hub_document_outcome) (rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"read_document\"}[$__rate_interval]))",
           "legendFormat": "{{insurance_hub_document_outcome}}",
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"find_documents\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"find_documents\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"read_document\",insurance_hub_document_outcome!=\"success\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_dependencies_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"read_document\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         }
@@ -439,12 +439,12 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"find_documents\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"read_document\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"find_documents\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"object_store\",insurance_hub_document_operation=\"read_document\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B"
         }
@@ -603,7 +603,7 @@
           "refId": "A"
         },
         {
-          "expr": "sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_outcome=~\"malformed|exhausted|error|cancelled\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
+          "expr": "sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_outcome=~\"malformed|exhausted|error\"}[$__rate_interval])) / clamp_min(sum(rate(insurance_hub_document_events_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])), 0.000001)",
           "legendFormat": "failure ratio",
           "refId": "B"
         },
@@ -613,7 +613,7 @@
           "refId": "C"
         }
       ],
-      "title": "Registration outcomes and commit failures",
+      "title": "Event rate and outcomes",
       "type": "timeseries"
     },
     {
@@ -653,7 +653,7 @@
           "refId": "B"
         }
       ],
-      "title": "Registration duration percentiles",
+      "title": "Event duration percentiles",
       "type": "timeseries"
     },
     {
@@ -693,14 +693,9 @@
           "refId": "B"
         },
         {
-          "expr": "max by (insurance_hub_document_event_type) (insurance_hub_document_event_worker_failed{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})",
-          "legendFormat": "{{insurance_hub_document_event_type}} failed",
-          "refId": "C"
-        },
-        {
           "expr": "min(insurance_hub_document_dependency_ready{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"registration\"})",
           "legendFormat": "registration ready",
-          "refId": "D"
+          "refId": "C"
         }
       ],
       "title": "Event worker state",
@@ -779,12 +774,12 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",pod!~\"qa-document-api-legacy-.*\",container=\"document-api\"}[$__rate_interval]))",
+          "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",container=\"document-api\"}[$__rate_interval]))",
           "legendFormat": "CPU cores",
           "refId": "A"
         },
         {
-          "expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",pod!~\"qa-document-api-legacy-.*\",container=\"document-api\"})",
+          "expr": "sum(container_memory_working_set_bytes{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",container=\"document-api\"})",
           "legendFormat": "working set bytes",
           "refId": "B"
         }
@@ -829,14 +824,19 @@
           "refId": "B"
         },
         {
-          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",pod!~\"qa-document-api-legacy-.*\",condition=\"true\"})",
+          "expr": "sum(kube_pod_status_ready{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",condition=\"true\"})",
           "legendFormat": "ready",
           "refId": "C"
         },
         {
-          "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",pod!~\"qa-document-api-legacy-.*\",container=\"document-api\"}[$__rate_interval]))",
+          "expr": "sum(increase(kube_pod_container_status_restarts_total{namespace=\"qa-svc\",pod=~\"qa-document-api-.*\",container=\"document-api\"}[$__rate_interval]))",
           "legendFormat": "restarts",
           "refId": "D"
+        },
+        {
+          "expr": "min(insurance_hub_document_dependency_ready{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"gateway\"})",
+          "legendFormat": "gateway ready",
+          "refId": "E"
         }
       ],
       "title": "Readiness and restarts",
@@ -999,22 +999,22 @@
       },
       "targets": [
         {
-          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\",db_client_connection_state=\"used\"})",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"used\"})",
           "legendFormat": "{{db_client_connection_pool_name}} used",
           "refId": "A"
         },
         {
-          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\",db_client_connection_state=\"idle\"})",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_count{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_state=\"idle\"})",
           "legendFormat": "{{db_client_connection_pool_name}} idle",
           "refId": "B"
         },
         {
-          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_max{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\"})",
+          "expr": "sum by (db_client_connection_pool_name) (db_client_connection_max{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"})",
           "legendFormat": "{{db_client_connection_pool_name}} maximum",
           "refId": "C"
         },
         {
-          "expr": "sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\"}[$__rate_interval]))",
+          "expr": "sum by (db_client_connection_pool_name) (increase(db_client_connection_timeouts_total{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval]))",
           "legendFormat": "{{db_client_connection_pool_name}} timeouts",
           "refId": "D"
         }
@@ -1049,12 +1049,22 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",db_client_connection_pool_name=~\"document-.*\"}[$__rate_interval])))",
-          "legendFormat": "{{db_client_connection_pool_name}} pool wait p95",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\"}[$__rate_interval])))",
+          "legendFormat": "p50 postgresql",
           "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insurance_hub_document_dependency_duration_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\",insurance_hub_document_dependency=\"postgresql\"}[$__rate_interval])))",
+          "legendFormat": "p95 postgresql",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{service_name=\"document-service\",deployment_environment_name=~\"$environment\",service_implementation=~\"$implementation\"}[$__rate_interval])))",
+          "legendFormat": "{{db_client_connection_pool_name}} pool wait p95",
+          "refId": "C"
         }
       ],
-      "title": "Database pool wait percentiles",
+      "title": "PostgreSQL and pool latency",
       "type": "timeseries"
     },
     {
@@ -1119,7 +1129,7 @@
       },
       "id": 24,
       "options": {
-        "content": "Use `trace_id` from a Document completion log to open the matching Tempo trace. Split results by the fixed `generate_document` and `find_documents` operations, then correlate render with JSReport, upload/object lookup with object storage, and metadata/metadata lookup with PostgreSQL. A rendered document is not yet stored; a stored object is not yet registered; only a successful owned lookup proves retrievability. Inspect the fixed `registered` worker outcome, duration, commit-failure and in-flight signals. Legitimate idle time has zero request/event rates, present Go runtime samples, enabled state matching configuration and zero in-flight age. Disabled mode reports enabled zero. Silence does not prove caught-up state or completeness. An available deployment without a runtime sample is missing telemetry; rising shared drop, failure, lag or queue signals indicate collection failure. Labels remain bounded and never expose policy/customer data, PDF bytes, object keys, event bodies, topics, groups, credentials, arbitrary errors or trace IDs.",
+        "content": "Use `trace_id` from a Document completion log to open the matching Tempo trace. Generation calls are JSReport `render_policy`, object-store `upload_document`, and PostgreSQL `find_object_key` and `insert_document`; lookup calls are PostgreSQL `find_documents` and object-store `read_document`. A rendered document is not yet stored; a stored object is not yet registered; only a successful owned lookup proves retrievability. Inspect the fixed `registered` worker outcome, duration, commit-failure and in-flight signals. Legitimate idle time has zero request/event rates, present Go runtime samples, enabled state matching configuration and zero in-flight age. Disabled mode reports enabled zero. Silence does not prove caught-up state or completeness. An available deployment without a runtime sample is missing telemetry; rising shared drop, failure, lag or queue signals indicate collection failure. Labels remain bounded and never expose policy/customer data, PDF bytes, object keys, event bodies, topics, groups, credentials, arbitrary errors or trace IDs.",
         "mode": "markdown"
       },
       "title": "Investigation workflow",

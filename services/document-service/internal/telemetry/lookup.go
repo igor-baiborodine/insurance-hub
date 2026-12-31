@@ -10,6 +10,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/document-service/internal/application"
 	servicelogger "github.com/igor-baiborodine/insurance-hub/services/document-service/internal/logger"
 )
@@ -29,7 +31,7 @@ func NewLookupObserver(
 			"create lookup observer: logger and meter provider are required",
 		)
 	}
-	lookups, err := provider.Meter("insurance-hub/service").Int64Counter(
+	lookups, err := provider.Meter(kittelemetry.ServiceScope).Int64Counter(
 		"insurance_hub.document.lookup.results",
 		metric.WithUnit("{lookup}"),
 	)

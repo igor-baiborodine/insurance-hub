@@ -488,9 +488,9 @@ kubectl --context qa-insurance-hub -n qa-monitoring apply --dry-run=server \
   -f "$MONITORING_EVIDENCE_DIR/candidate-dashboard.yaml"
 ```
 
-Confirm exact resource names, namespace, service/QA/Go filters, immutable dashboard setting,
-30-second intervals and the legacy Pod exclusion. Rendering is source evidence; server dry-run is
-admission evidence. Neither proves application, reconciliation or live delivery.
+Confirm exact resource names, namespace, service/QA/Go filters, immutable dashboard setting and
+30-second intervals. Rendering is source evidence; server dry-run is admission evidence. Neither
+proves application, reconciliation or live delivery.
 
 Every write requires authorization for the exact resources. When granted, apply only through the
 guarded selected-service owners:
