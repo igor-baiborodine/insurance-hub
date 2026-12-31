@@ -8,7 +8,7 @@
   - [Provision, apply and read back](#provision-apply-and-read-back)
   - [Investigation workflow](#investigation-workflow)
   - [Recovery, rollback and cleanup](#recovery-rollback-and-cleanup)
-  - [Evidence and later-ticket boundaries](#evidence-and-later-ticket-boundaries)
+  - [Evidence and boundaries](#evidence-and-boundaries)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
@@ -398,7 +398,7 @@ or ordinary Dashboard index/topic/identity from this runbook. Stop a foreground 
 Ctrl+C and verify the owning command removed its local process. Inspect an exact recorded name
 after interruption; do not use broad process or Kubernetes selectors for cleanup.
 
-## Evidence and later-ticket boundaries
+## Evidence and boundaries
 
 Retain source/base/head identities, rendered object hashes, server dry-run/apply/read-back results,
 resource UIDs, full image/source/digest chain, Flux source/applied revisions, dashboard/rule
@@ -406,6 +406,4 @@ inventories, Grafana immutability, bounded query results, alert firing/suppressi
 diagnostic links, recovery outcome and owned cleanup. Redact credentials, business data and raw
 event bodies.
 
-Issue 291 owns these monitoring assets and operating procedures. Issue 292 owns full-service
-practical load and restoration evidence. This runbook does not authorize source cleanup,
-deployment, routing or data mutation.
+This runbook does not authorize source cleanup, deployment, routing or data mutation.

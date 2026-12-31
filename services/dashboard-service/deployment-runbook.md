@@ -11,7 +11,7 @@
     - [Observe QA](#observe-qa)
     - [Promote a manifest-only QA change](#promote-a-manifest-only-qa-change)
   - [Diagnostics, stop conditions and recovery](#diagnostics-stop-conditions-and-recovery)
-  - [Evidence checklist and later ownership](#evidence-checklist-and-later-ownership)
+  - [Evidence checklist](#evidence-checklist)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
@@ -431,7 +431,7 @@ Reader rotation remains an explicit administrative action with its own confirmat
 offsets, ordinary data, shared Kafka/Elasticsearch/Alloy resources or persistent
 QA Flux ownership is outside this runbook.
 
-## Evidence checklist and later ownership
+## Evidence checklist
 
 Retain the following without credentials or business data:
 
@@ -447,6 +447,4 @@ Retain the following without credentials or business data:
 - monitoring dashboard/rule identities, bounded investigation results and any stop/recovery path;
 - owned disposable/probe cleanup and final accepted state.
 
-Issue 291 owns the monitoring and service-root operating procedures. Issue 292 owns cumulative
-practical load and full application restoration evidence. Nothing in this runbook alone authorizes
-a shared-target mutation.
+Nothing in this runbook alone authorizes a shared-target mutation.
