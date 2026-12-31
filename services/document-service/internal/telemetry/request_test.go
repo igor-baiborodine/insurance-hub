@@ -117,6 +117,9 @@ func TestRequestObserver_RecordsBoundedTransportOutcomes(t *testing.T) {
 			record["level"] != want.level {
 			t.Errorf("record %d = %v", index, record)
 		}
+		if _, found := record["route"]; found {
+			t.Errorf("record %d carries the route: %v", index, record)
+		}
 		status := record["rpc_status_code"]
 		if want.transport == "http" {
 			status = record["http_status_code"]
