@@ -223,10 +223,11 @@ class TestMetricPolicy:
         assert "k8s.pod.uid" not in result
         assert "authorization" not in result
 
-    def test_unknown_service_metric_is_removed(self) -> None:
-        assert {} == alloy_check.sanitize_datapoint(
-            "insurance_hub.alpha.unbounded", {"record_id": "x"}, self.resource
-        )
+    @pytest.mark.parametrize(
+        "metric", ("insurance_hub.alpha.unbounded", "insurance_hub.alpha.event.worker.failed")
+    )
+    def test_unknown_service_metric_is_removed(self, metric: str) -> None:
+        assert {} == alloy_check.sanitize_datapoint(metric, {"record_id": "x"}, self.resource)
 
     @pytest.mark.parametrize(
         ("metric", "dimensions"),
@@ -243,7 +244,6 @@ class TestMetricPolicy:
                 {
                     "insurance_hub.alpha.dependency": "elasticsearch",
                     "insurance_hub.alpha.operation": "replace",
-                    "insurance_hub.alpha.stage": "projection",
                     "insurance_hub.alpha.outcome": "success",
                 },
             ),
@@ -284,12 +284,18 @@ class TestMetricPolicy:
     ) -> None:
         result = alloy_check.sanitize_datapoint(
             metric,
-            dict(dimensions, record_id="forbidden", policy_number="forbidden"),
+            dict(
+                dimensions,
+                record_id="forbidden",
+                policy_number="forbidden",
+                **{"insurance_hub.alpha.stage": "projection"},
+            ),
             self.resource,
         )
         assert set(alloy_check.METRIC_RESOURCE_LABELS) | set(dimensions) == set(result)
         assert "record_id" not in result
         assert "policy_number" not in result
+        assert "insurance_hub.alpha.stage" not in result
 
     def test_services_use_the_shared_dimension_policy(self) -> None:
         for service_slug, service_domain in GO_SERVICE_CASES:
@@ -388,7 +394,6 @@ class TestSpanPolicy:
             "insurance_hub.alpha.event.type": "terminated",
             "insurance_hub.alpha.statement.outcome": "review",
             "insurance_hub.alpha.dependency": "elasticsearch",
-            "insurance_hub.alpha.stage": "projection",
             "insurance_hub.alpha.lookup.outcome": "complete",
             "insurance_hub.alpha.handshake.outcome": "accepted",
             "insurance_hub.alpha.outcome": "success",
