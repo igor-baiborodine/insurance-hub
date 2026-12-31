@@ -295,9 +295,10 @@ using the same six identity dimensions as logs. Disabled mode creates neither ex
 no collector. W3C trace context is extracted at HTTP ingress and propagated through the owned gRPC
 client and registered gRPC server; arbitrary application metadata and B3 propagation are excluded.
 
-The pinned `libs/servicekit` `v1.2.0` provider owns a nonblocking trace queue (2048 spans, 256-span
+The pinned `libs/servicekit` `v1.3.0` provider owns a nonblocking trace queue (2048 spans, 256-span
 batches, one-second batch delay), a ten-second periodic metric reader, and Go runtime instruments
-for memory, allocations, GC, goroutines and processor limit. Exporter initialization, retries,
+for memory, allocations, GC, goroutines and processor limit under the shared
+`insurance-hub/service/runtime` scope. Exporter initialization, retries,
 flush and shutdown use bounded contexts. Safe export diagnostics are rate-limited to once per 30
 seconds; queue saturation has a separate safe warning. The executable installs the shared
 diagnostic handler before enabled providers and restores the previous handler after service exit.
@@ -307,11 +308,15 @@ bounded HTTP and gRPC transport outcomes. Request instruments and their attribut
 `insurance_hub.<domain>.*` form with this module's telemetry domain; a copied service replaces it
 with its own domain as described in [COPYING.md](COPYING.md). Metric labels are limited
 to `insurance_hub.scaffold.operation`, `insurance_hub.scaffold.transport`,
-`insurance_hub.scaffold.outcome` and the final HTTP or RPC status code. The HTTP route
-(`POST /v1/example/echo` or `unmatched`) is recorded on the span only; gRPC records the fixed Echo
-operation and final status. Request paths, queries, payloads, raw errors, headers and instance IDs
-are not metric labels. The same provider connects the HTTP server, gRPC client and gRPC server
-trace. Service identity stays on the resource.
+`insurance_hub.scaffold.outcome` and the final HTTP or RPC status code. The HTTP server span is
+named after the matched route (`POST /v1/example/echo` or `unmatched`), and a matched span carries
+the `/v1/example/echo` path template as `http.route`; gRPC records the fixed Echo operation and
+final status. Request paths, queries, payloads, raw errors, headers and instance IDs are not metric
+labels, and the completion log carries the operation but no route. The same provider connects the
+HTTP server, gRPC client and gRPC server trace. Service identity stays on the resource. The
+scaffold's own instruments use the shared `insurance-hub/service` scope and the shared 5 ms to
+10 s latency buckets; the `otelhttp` and `otelgrpc` handlers record no library metrics, so the
+request metrics above are the serving contract.
 
 The service lifecycle owns provider shutdown within the overall shutdown budget.
 `Config` embeds the shared `Runtime`, `GRPC`, `HTTPServer`, and `Telemetry` setting groups. The local identity
