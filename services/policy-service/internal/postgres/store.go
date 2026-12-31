@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	kittelemetry "github.com/igor-baiborodine/insurance-hub/libs/servicekit/telemetry"
+
 	"github.com/igor-baiborodine/insurance-hub/services/policy-service/internal/application"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-service/internal/domain"
 	"github.com/igor-baiborodine/insurance-hub/services/policy-service/internal/postgres/dbgen"
@@ -100,7 +102,7 @@ type StoreSettings struct {
 	RelayTimeout   time.Duration
 	// Calls and Pool are optional; without them the store records no telemetry.
 	Calls CallObserver
-	Pool  *PoolObserver
+	Pool  *kittelemetry.PoolObserver
 }
 
 // Store reads and writes Policy aggregates through the writer pool.
@@ -288,7 +290,7 @@ func (s *Store) begin(
 	defer cancel()
 	started := time.Now()
 	tx, err := s.pool.BeginTx(acquireCtx, options)
-	s.settings.Pool.recordAcquire(ctx, acquireCtx, time.Since(started), err)
+	s.settings.Pool.RecordAcquire(ctx, acquireCtx, time.Since(started), err)
 	if err != nil {
 		return nil, beginError(acquireCtx, operation, err)
 	}

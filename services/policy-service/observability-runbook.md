@@ -55,6 +55,11 @@ collector keeps them with their bounded dimensions:
   `db_client_connection_max`, `db_client_connection_wait_time_seconds` and
   `db_client_connection_timeouts_total`, labelled `db_client_connection_pool_name="policy-writer"`.
 
+Every request, through the HTTP gateway or direct, reaches the gRPC server exactly once, so the
+error-rate and latency alerts and panels count `insurance_hub_policy_transport="grpc"`; the
+request-rate panel shows both transports. The pool panels and alerts group by
+`db_client_connection_pool_name`.
+
 Go runtime signals complete the set. The dashboard adds Pod availability, resource and restart
 views and shared Alloy delivery health. Labels never contain policy keys, routes, payloads,
 customer values, topics, groups, credentials or trace IDs.
@@ -69,7 +74,7 @@ from the broker.
 | --- | --- | --- |
 | Requests | Request rate; Service error rate; Request latency percentiles | `PolicyServiceErrorRate`, `PolicyHighLatency` |
 | Providers | Upstream RPC outcomes; Upstream RPC latency percentiles | `PolicyUpstreamRPCFailure` |
-| PostgreSQL | Database readiness; PostgreSQL call outcomes; PostgreSQL and pool latency; Database pool pressure | `PolicyDatabaseNotReady` |
+| PostgreSQL | Database readiness; PostgreSQL call outcomes; PostgreSQL and pool latency; Database pool pressure | `PolicyDatabaseNotReady`, `PolicyDatabasePoolPressure`, `PolicyDatabasePoolTimeouts` |
 | Kafka publication | Event publication outcomes; Event publication latency percentiles; Kafka publisher readiness | `PolicyEventPublicationFailure`, `PolicyKafkaNotReady` |
 | Workload | Readiness and restarts; Pod CPU and memory; Go runtime | `PolicyUnavailable`, `PolicyUnexpectedRestart`, `PolicyResourcePressure`, `PolicyTelemetryMissing` |
 | Collection | Telemetry delivery health | `PolicyTelemetryDeliveryFailure`, `PolicyTelemetryBacklog` |
@@ -360,7 +365,7 @@ sum by (insurance_hub_policy_event_type, insurance_hub_policy_outcome) (
 
 ```logql
 {service_name="policy-service",deployment_environment_name="qa",service_implementation="go"}
-  | json | outcome=~"internal_error|deadline_exceeded|cancelled|error"
+  | json | outcome=~"internal_error|deadline_exceeded|error"
     or msg="policy event publication deferred"
 ```
 
@@ -642,6 +647,7 @@ authorized operation.
 | `PolicyHighLatency` | Compare request p95 with upstream RPC p95 per provider and open a slow trace. |
 | `PolicyUpstreamRPCFailure` | [Failed provider RPC](#failed-provider-rpc). |
 | `PolicyDatabaseNotReady` | [Database readiness loss](#database-readiness-loss); expect deferred publication until it recovers. |
+| `PolicyDatabasePoolPressure`, `PolicyDatabasePoolTimeouts` | **Database pool pressure** and pool wait p95 for `policy-writer`, slow PostgreSQL calls, outbox relay load and PostgreSQL capacity; do not raise `DB_MAX_CONNS` without review. |
 | `PolicyKafkaNotReady`, `PolicyEventPublicationFailure` | [Delayed outbox publication](#delayed-outbox-publication), broker loss branch. |
 | `PolicyUnavailable`, `PolicyUnexpectedRestart` | [Release/Pod mismatch](#releasepod-mismatch), then prior container state, Pod events and safe logs. |
 | `PolicyResourcePressure` | Request and publication load, Go runtime memory, CPU throttling and the 200m/128Mi limits. |

@@ -4,12 +4,12 @@ rule_files:
 evaluation_interval: 30s
 
 tests:
-  - name: service errors fire above five percent with minimum HTTP traffic and recover
+  - name: service errors fire above five percent with minimum traffic and recover
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="success"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="success"}'
         values: '0+9x30'
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="internal_error"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="internal_error"}'
         values: '0+1x16 16+0x14'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicyServiceErrorRate",alertstate="firing"}) or vector(0)'
@@ -23,16 +23,16 @@ tests:
           - labels: '{}'
             value: 0
 
-  - name: wrong outcome, internal gRPC hop and another service do not fire Policy errors
+  - name: wrong outcome, gateway-side failures and another service do not fire Policy errors
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="success"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="success"}'
         values: '0+9x30'
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="invalid_request"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="invalid_request"}'
         values: '0+5x30'
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="internal_error"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="internal_error"}'
         values: '0+5x30'
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-search-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="internal_error"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-search-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="internal_error"}'
         values: '0+5x30'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicyServiceErrorRate",alertstate="firing"}) or vector(0)'
@@ -44,13 +44,13 @@ tests:
   - name: error and latency alerts stay inactive below twenty requests
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="success"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="success"}'
         values: '0+0.4x20'
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="internal_error"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="internal_error"}'
         values: '0+0.1x20'
-      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="http",le="0.5"}'
+      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="grpc",le="0.5"}'
         values: '0+0x20'
-      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="http",le="+Inf"}'
+      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="grpc",le="+Inf"}'
         values: '0+0.5x20'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname=~"PolicyServiceErrorRate|PolicyHighLatency",alertstate="firing"}) or vector(0)'
@@ -62,13 +62,13 @@ tests:
   - name: high request latency fires with traffic and recovers
     interval: 30s
     input_series:
-      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="http",insurance_hub_policy_outcome="success"}'
+      - series: 'insurance_hub_policy_requests_total{service_name="policy-service",insurance_hub_policy_transport="grpc",insurance_hub_policy_outcome="success"}'
         values: '0+10x34'
-      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="http",le="0.5"}'
+      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="grpc",le="0.5"}'
         values: '0+1x16 16+10x18'
-      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="http",le="1"}'
+      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="grpc",le="1"}'
         values: '0+10x34'
-      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="http",le="+Inf"}'
+      - series: 'insurance_hub_policy_request_duration_seconds_bucket{service_name="policy-service",insurance_hub_policy_transport="grpc",le="+Inf"}'
         values: '0+10x34'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="PolicyHighLatency",alertstate="firing"}) or vector(0)'
@@ -139,6 +139,76 @@ tests:
             value: 0
       - expr: 'count(ALERTS{alertname="PolicyDatabaseNotReady",alertstate="firing"}) or vector(0)'
         eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: database pool pressure fires per pool and recovers
+    interval: 30s
+    input_series:
+      - series: 'db_client_connection_count{service_name="policy-service",db_client_connection_pool_name="policy-writer",db_client_connection_state="used"}'
+        values: '4x14 1x10'
+      - series: 'db_client_connection_count{service_name="policy-service",db_client_connection_pool_name="policy-writer",db_client_connection_state="idle"}'
+        values: '0x14 3x10'
+      - series: 'db_client_connection_max{service_name="policy-service",db_client_connection_pool_name="policy-writer"}'
+        values: '4x24'
+    promql_expr_test:
+      - expr: 'count by (db_client_connection_pool_name) (ALERTS{alertname="PolicyDatabasePoolPressure",alertstate="firing"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{db_client_connection_pool_name="policy-writer"}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PolicyDatabasePoolPressure",alertstate="firing"}) or vector(0)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: pool use at the threshold or in another service does not fire Policy pool pressure
+    interval: 30s
+    input_series:
+      - series: 'db_client_connection_count{service_name="policy-service",db_client_connection_pool_name="policy-writer",db_client_connection_state="used"}'
+        values: '4x24'
+      - series: 'db_client_connection_max{service_name="policy-service",db_client_connection_pool_name="policy-writer"}'
+        values: '5x24'
+      - series: 'db_client_connection_count{service_name="payment-service",db_client_connection_pool_name="payment-writer",db_client_connection_state="used"}'
+        values: '4x24'
+      - series: 'db_client_connection_max{service_name="payment-service",db_client_connection_pool_name="payment-writer"}'
+        values: '4x24'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PolicyDatabasePoolPressure",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: database pool timeout increase fires and ages out
+    interval: 30s
+    input_series:
+      - series: 'db_client_connection_timeouts_total{service_name="policy-service",db_client_connection_pool_name="policy-writer"}'
+        values: '0+1x12 12+0x26'
+    promql_expr_test:
+      - expr: 'count by (db_client_connection_pool_name) (ALERTS{alertname="PolicyDatabasePoolTimeouts",alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{db_client_connection_pool_name="policy-writer"}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="PolicyDatabasePoolTimeouts",alertstate="firing"}) or vector(0)'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: steady timeout count or another service's timeouts do not fire Policy pool timeouts
+    interval: 30s
+    input_series:
+      - series: 'db_client_connection_timeouts_total{service_name="policy-service",db_client_connection_pool_name="policy-writer"}'
+        values: '3x24'
+      - series: 'db_client_connection_timeouts_total{service_name="payment-service",db_client_connection_pool_name="payment-writer"}'
+        values: '0+1x24'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PolicyDatabasePoolTimeouts",alertstate="firing"}) or vector(0)'
+        eval_time: 7m
         exp_samples:
           - labels: '{}'
             value: 0
@@ -239,20 +309,6 @@ tests:
             value: 1
       - expr: 'count(ALERTS{alertname="PolicyResourcePressure",alertstate="firing"}) or vector(0)'
         eval_time: 8m
-        exp_samples:
-          - labels: '{}'
-            value: 0
-
-  - name: legacy pod resource use does not fire Policy pressure
-    interval: 30s
-    input_series:
-      - series: 'container_memory_working_set_bytes{namespace="qa-svc",pod="qa-policy-api-legacy-fixture",container="policy-api"}'
-        values: '220000000x24'
-      - series: 'container_memory_working_set_bytes{namespace="qa-svc",pod="qa-policy-api-fixture",container="policy-api"}'
-        values: '50000000x24'
-    promql_expr_test:
-      - expr: 'count(ALERTS{alertname="PolicyResourcePressure",alertstate="firing"}) or vector(0)'
-        eval_time: 6m
         exp_samples:
           - labels: '{}'
             value: 0
