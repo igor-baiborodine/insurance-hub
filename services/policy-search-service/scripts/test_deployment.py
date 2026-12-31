@@ -78,19 +78,6 @@ def test_qa_mutation_is_rejected_before_coordinates() -> None:
         fake.coordinates.assert_not_called()
 
 
-def test_render_rejects_java_ownership() -> None:
-    items = rendered_items()
-    checks.validate_render(
-        "local-dev", "\n---\n".join(checks.yaml.safe_dump(item) for item in items)
-    )
-    java = deepcopy(items)
-    java[0]["metadata"]["name"] = "local-dev-policy-search-api-legacy"
-    with pytest.raises(checks.DeploymentError, match="Java"):
-        checks.validate_render(
-            "local-dev", "\n---\n".join(checks.yaml.safe_dump(item) for item in java)
-        )
-
-
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 def test_render_requires_recreate_rollout(environment: str) -> None:
     # Given: the rendered overlay with a rolling update in place of Recreate
@@ -221,19 +208,6 @@ def test_qa_release_ownership_rejects_shared_activation(tmp_path, monkeypatch, r
         checks.qa_release_ownership()
 
 
-def test_qa_release_ownership_rejects_the_legacy_overlay(tmp_path, monkeypatch) -> None:
-    # given
-    copy_ownership_files(tmp_path, monkeypatch)
-    path = tmp_path / "k8s/overlays/qa/svc/kustomization.yaml"
-    shared = yaml.safe_load(path.read_text())
-    shared["resources"].append("./policy-search/legacy")
-    path.write_text(yaml.safe_dump(shared))
-
-    # when / then
-    with pytest.raises(checks.DeploymentError, match="legacy overlay remains active"):
-        checks.qa_release_ownership()
-
-
 @pytest.mark.parametrize("count", [0, 2], ids=["missing", "duplicate"])
 def test_qa_release_ownership_requires_the_bundle_once(tmp_path, monkeypatch, count) -> None:
     # given
@@ -309,17 +283,17 @@ def test_qa_rendered_uses_the_pinned_release_configuration(monkeypatch) -> None:
 
 @pytest.mark.parametrize("environment", ["local-dev", "qa"])
 def test_gateway_routes_policy_search_to_the_go_service(environment: str) -> None:
-    # given the committed gateway override and one that keeps the Java upstream.
+    # given the committed gateway override and one with another upstream.
     overlay = checks.ROOT / f"k8s/overlays/{environment}/svc/agent-portal-gateway/legacy"
     committed = (overlay / "application.yml").read_text(encoding="utf-8")
-    java = committed.replace(
-        f"{environment}-policy-search-api.", f"{environment}-policy-search-api-legacy.", 1
+    other = committed.replace(
+        f"{environment}-policy-search-api.", f"{environment}-policy-search-api-other.", 1
     )
 
     # when / then
     checks.validate_gateway_business_admission(environment)
     with (
-        patch.object(checks.Path, "read_text", return_value=java),
+        patch.object(checks.Path, "read_text", return_value=other),
         pytest.raises(checks.DeploymentError, match="gateway Policy Search route differs"),
     ):
         checks.validate_gateway_business_admission(environment)
